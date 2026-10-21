@@ -32,11 +32,15 @@ impl GameModeConfig {
     }
 
     pub fn starting_score(&self) -> i32 {
-        25000
+        self.rule.starting_score
+    }
+
+    pub fn return_score(&self) -> i32 {
+        self.rule.return_score
     }
 
     pub fn tenpai_pool(&self) -> i32 {
-        3000
+        self.rule.noten_penalty
     }
 
     pub fn get_next_dora_tile(&self, tile: u8) -> u8 {
@@ -71,6 +75,20 @@ mod tests {
         assert_eq!(mode.starting_score(), 25000);
         assert_eq!(mode.tenpai_pool(), 3000);
         assert_eq!(mode.game_mode_id(), 2);
+    }
+
+    #[test]
+    fn test_game_mode_config_reads_rule_scores() {
+        let mode = GameModeConfig::from_game_mode(2, GameRule::default_renmei());
+        assert_eq!(mode.starting_score(), 30000);
+        assert_eq!(mode.return_score(), 30000);
+        let rule = GameRule {
+            noten_penalty: 1500,
+            ..GameRule::default_kyoukai()
+        };
+        let mode = GameModeConfig::from_game_mode(2, rule);
+        assert_eq!(mode.starting_score(), 25000);
+        assert_eq!(mode.tenpai_pool(), 1500);
     }
 
     #[test]

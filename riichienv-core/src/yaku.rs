@@ -31,7 +31,7 @@ impl Yaku {
 
 /// Ref: https://tenhou.net/1/script/tenhou.js for tenhou_id.
 /// (id, name, name_en, tenhou_id, mjsoul_id)
-/// id == mjsoul_id for all entries.
+/// id == mjsoul_id for all entries except Renhou, which MJSoul does not have.
 const YAKU_TABLE: &[(u32, &str, &str, i32, i32)] = &[
     // 1 Han
     (1, "門前清自摸和", "Menzen Tsumo", 0, 1),
@@ -89,6 +89,8 @@ const YAKU_TABLE: &[(u32, &str, &str, i32, i32)] = &[
     (48, "四暗刻単騎", "Su Ankou Tanki", 41, 48),
     (49, "国士無双十三面待ち", "Kokushi Musou 13-men", 48, 49),
     (50, "大四喜", "Dai Suusi", 49, 50),
+    // Optional yaku (GameRule::renhou), counted as a mangan
+    (51, "人和", "Renhou", 36, -1),
 ];
 
 pub fn get_yaku_by_id(id: u32) -> Option<Yaku> {
@@ -178,6 +180,12 @@ pub const ID_JUNSEI_CHUUREN: u32 = 47;
 pub const ID_SUANKO_TANKI: u32 = 48;
 pub const ID_KOKUSHI_13: u32 = 49;
 pub const ID_DAISUUSHI: u32 = 50;
+pub const ID_RENHOU: u32 = 51;
+
+/// Whether a yaku id is a yakuman (single or double).
+pub fn is_yakuman_id(id: u32) -> bool {
+    (ID_TENHO..=ID_DAISUUSHI).contains(&id)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct YakuResult {
@@ -205,6 +213,12 @@ pub struct YakuContext {
     pub ura_dora_count: u8,
     pub round_wind: u8, // 27=East, 28=South, etc.
     pub seat_wind: u8,
+    /// Open tanyao is allowed.
+    pub kuitan: bool,
+    /// Fu for a pair of the double wind (seat wind == round wind).
+    pub double_wind_pair_fu: u8,
+    /// Rinshan kaihou receives the 2 tsumo fu.
+    pub rinshan_tsumo_fu: bool,
 }
 
 impl Default for YakuContext {
@@ -225,6 +239,9 @@ impl Default for YakuContext {
             ura_dora_count: 0,
             round_wind: 27,
             seat_wind: 27,
+            kuitan: true,
+            double_wind_pair_fu: 4,
+            rinshan_tsumo_fu: true,
         }
     }
 }
@@ -349,8 +366,7 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
             apply_static_yaku(&mut res, ctx);
 
             // Tanyao
-            // Tanyao
-            if is_tanyao(hand, melds) {
+            if is_tanyao(hand, melds) && (ctx.is_menzen || ctx.kuitan) {
                 res.han += 1;
                 res.yaku_ids.push(ID_TANYAO); // Corrected to 12
                 res.yaku_names.push("Tanyao".to_string());
@@ -582,15 +598,18 @@ fn calculate_fu_with_waiting(
 ) -> u8 {
     let mut fu: u8 = 20;
     if ctx.is_tsumo {
-        fu += 2;
+        if !ctx.is_rinshan || ctx.rinshan_tsumo_fu {
+            fu += 2;
+        }
     } else if ctx.is_menzen {
         fu += 10;
     }
 
-    if div.head == ctx.round_wind {
-        fu += 2;
-    }
-    if div.head == ctx.seat_wind {
+    let round_wind_head = div.head == ctx.round_wind;
+    let seat_wind_head = div.head == ctx.seat_wind;
+    if round_wind_head && seat_wind_head {
+        fu += ctx.double_wind_pair_fu;
+    } else if round_wind_head || seat_wind_head {
         fu += 2;
     }
     if div.head >= 31 {

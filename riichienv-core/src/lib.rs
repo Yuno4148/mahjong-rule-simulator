@@ -13,6 +13,7 @@ pub mod game_variant;
 pub mod observation;
 pub mod observation_3p;
 pub mod parser;
+pub mod ranking;
 pub mod replay;
 pub mod rule;
 pub mod shanten;

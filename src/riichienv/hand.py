@@ -33,6 +33,8 @@ class Conditions:
     is_sanma: bool = False
     num_players: int = 4
 
+    renhou: bool = False
+
 
 class HandEvaluator:
     def __init__(self, tiles: list[int], melds: list[Meld] | None = None) -> None:
@@ -254,7 +256,9 @@ class HandEvaluator:
         dora_indicators: list[int] | None = None,
         conditions: Conditions | None = None,
         ura_indicators: list[int] | None = None,
+        rule: "rust_core.GameRule | None" = None,
     ) -> WinResult:
+        """Evaluate a win. Without `rule`, RiichiEnv's values are used."""
         conditions = conditions or Conditions()
         if dora_indicators is None:
             dora_indicators = []
@@ -275,7 +279,7 @@ class HandEvaluator:
             temp_tiles = sorted(self.tiles_136 + [win_tile])
             calc_obj = rust_core.HandEvaluator(temp_tiles, rust_melds)
 
-        return calc_obj.calc(win_tile, dora_inds_136, ura_inds_136, rust_conditions)
+        return calc_obj.calc(win_tile, dora_inds_136, ura_inds_136, rust_conditions, rule)
 
     def is_tenpai(self) -> bool:
         return self.calc_rust.is_tenpai()
@@ -311,6 +315,7 @@ def _to_rust_conditions(conditions: Conditions) -> "rust_core.Conditions":
         kita_count=conditions.kita_count,
         is_sanma=conditions.is_sanma,
         num_players=conditions.num_players,
+        renhou=conditions.renhou,
     )
 
 

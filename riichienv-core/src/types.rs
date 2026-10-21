@@ -207,6 +207,9 @@ pub struct Conditions {
     pub kita_count: u8,
     pub is_sanma: bool,
     pub num_players: u8,
+    /// Ron by a non-dealer before their first draw with no calls made.
+    /// Only counts as a yaku when `GameRule::renhou` is enabled.
+    pub renhou: bool,
 }
 
 impl Default for Conditions {
@@ -228,6 +231,7 @@ impl Default for Conditions {
             kita_count: 0,
             is_sanma: false,
             num_players: 4,
+            renhou: false,
         }
     }
 }
@@ -237,7 +241,7 @@ impl Default for Conditions {
 impl Conditions {
     #[allow(clippy::too_many_arguments)]
     #[new]
-    #[pyo3(signature = (tsumo=false, riichi=false, double_riichi=false, ippatsu=false, haitei=false, houtei=false, rinshan=false, chankan=false, tsumo_first_turn=false, player_wind=Wind::East, round_wind=Wind::East, riichi_sticks=0, honba=0, kita_count=0, is_sanma=false, num_players=4))]
+    #[pyo3(signature = (tsumo=false, riichi=false, double_riichi=false, ippatsu=false, haitei=false, houtei=false, rinshan=false, chankan=false, tsumo_first_turn=false, player_wind=Wind::East, round_wind=Wind::East, riichi_sticks=0, honba=0, kita_count=0, is_sanma=false, num_players=4, renhou=false))]
     pub fn py_new(
         tsumo: bool,
         riichi: bool,
@@ -255,6 +259,7 @@ impl Conditions {
         kita_count: u8,
         is_sanma: bool,
         num_players: u8,
+        renhou: bool,
     ) -> Self {
         Self {
             tsumo,
@@ -273,6 +278,7 @@ impl Conditions {
             kita_count,
             is_sanma,
             num_players,
+            renhou,
         }
     }
 }

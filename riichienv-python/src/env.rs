@@ -80,23 +80,28 @@ pub struct RiichiEnv {
 #[pymethods]
 impl RiichiEnv {
     #[new]
+    /// `game_mode` gives the number of players and the game length
+    /// ("4p-single", "4p-east", "4p-half", "3p-...", or RiichiEnv's
+    /// "4p-red-..." names with the same meaning). Red fives are set by `rule`,
+    /// which is a `GameRule` or a preset name such as "renmei".
     #[pyo3(signature = (game_mode=None, skip_mjai_logging=false, seed=None, round_wind=None, rule=None))]
     pub fn new(
         game_mode: Option<Bound<'_, PyAny>>,
         skip_mjai_logging: bool,
         seed: Option<u64>,
         round_wind: Option<u8>,
-        rule: Option<GameRule>,
+        rule: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let gt = if let Some(val) = game_mode {
             if let Ok(s) = val.extract::<String>() {
                 match s.as_str() {
-                    "4p-red-single" => 0,
-                    "4p-red-east" => 1,
-                    "4p-red-half" => 2,
-                    "3p-red-single" => 3,
-                    "3p-red-east" => 4,
-                    "3p-red-half" => 5,
+                    "4p-single" | "4p-red-single" => 0,
+                    "4p-east" | "4p-red-east" => 1,
+                    "4p-half" | "4p-red-half" => 2,
+                    "3p-single" | "3p-red-single" => 3,
+                    "3p-east" | "3p-red-east" => 4,
+                    "3p-half" | "3p-red-half" => 5,
+                    // As in RiichiEnv, other names (e.g. "default") mean a single round.
                     _ => 0,
                 }
             } else {
@@ -106,15 +111,31 @@ impl RiichiEnv {
             0
         };
 
+        let rule = match rule {
+            None => GameRule::default(),
+            Some(val) => {
+                if let Ok(name) = val.extract::<String>() {
+                    GameRule::py_preset(&name)?
+                } else {
+                    val.extract::<GameRule>()?
+                }
+            }
+        };
+
         Ok(RiichiEnv {
             variant: GameStateVariant::new(
                 gt,
                 skip_mjai_logging,
                 seed,
                 round_wind.unwrap_or(0),
-                rule.unwrap_or_default(),
+                rule,
             ),
         })
+    }
+
+    #[getter]
+    pub fn get_rule(&self) -> GameRule {
+        with_variant!(self, |s| s.rule)
     }
 
     // --- Backward-compatible state getter (4P only) ---
@@ -670,60 +691,27 @@ impl RiichiEnv {
         });
     }
 
+    /// 1-based places. Ties follow the rule (shared place or seat order).
     pub fn ranks(&self) -> Vec<usize> {
-        let np = self.variant.num_players() as usize;
-        let scores: Vec<i32> = with_variant!(self, |s| s.players.iter().map(|p| p.score).collect());
-        let mut indices: Vec<usize> = (0..np).collect();
-        indices.sort_by(|&a, &b| {
-            if scores[a] != scores[b] {
-                scores[b].cmp(&scores[a])
-            } else {
-                a.cmp(&b)
+        match &self.variant {
+            GameStateVariant::FourPlayer(s) => s.ranks(),
+            GameStateVariant::ThreePlayer(s) => {
+                let scores: Vec<i32> = s.players.iter().map(|p| p.score).collect();
+                riichienv_core::ranking::places(&scores, false)
             }
-        });
-        let mut result = vec![0; np];
-        for (rank, &pid) in indices.iter().enumerate() {
-            result[pid] = rank + 1;
         }
-        result
     }
 
-    pub fn points(&self, rule_name: &str) -> PyResult<Vec<f64>> {
-        let np = self.variant.num_players() as usize;
-        let (soten_weight, soten_base, jun_weight) = if np == 3 {
-            match rule_name {
-                "basic" => (1.0, 35000.0, vec![40.0, 0.0, -40.0]),
-                _ => {
-                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                        "Unknown preset rule for 3P: {}",
-                        rule_name
-                    )));
-                }
+    /// Points: (score - return score) / 1,000 + rank points of the rule.
+    /// 3-player games use RiichiEnv's "basic" values until 3-player rules exist.
+    pub fn points(&self) -> Vec<f64> {
+        match &self.variant {
+            GameStateVariant::FourPlayer(s) => s.points(),
+            GameStateVariant::ThreePlayer(s) => {
+                let scores: Vec<i32> = s.players.iter().map(|p| p.score).collect();
+                riichienv_core::ranking::points_3p(&scores)
             }
-        } else {
-            match rule_name {
-                "basic" => (1.0, 25000.0, vec![50.0, 10.0, -10.0, -50.0]),
-                "ouza-tyoujyo" => (0.0, 25000.0, vec![100.0, 40.0, -40.0, -100.0]),
-                "ouza-normal" => (0.0, 25000.0, vec![50.0, 20.0, -20.0, -50.0]),
-                _ => {
-                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                        "Unknown preset rule: {}",
-                        rule_name
-                    )));
-                }
-            }
-        };
-
-        let scores: Vec<i32> = with_variant!(self, |s| s.players.iter().map(|p| p.score).collect());
-        let ranks = self.ranks();
-        let mut points = vec![0.0; np];
-        for i in 0..np {
-            let score = scores[i] as f64;
-            let rank = ranks[i];
-            let uma = jun_weight[rank - 1];
-            points[i] = (score - soten_base) / 1000.0 * soten_weight + uma;
         }
-        points.into_iter().map(Ok).collect()
     }
 
     #[getter]

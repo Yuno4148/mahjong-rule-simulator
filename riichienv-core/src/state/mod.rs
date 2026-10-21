@@ -10,7 +10,7 @@ use crate::observation::Observation;
 use crate::parser::tid_to_mjai;
 use crate::replay::Action as LogAction;
 use crate::replay::MjaiEvent;
-use crate::rule::GameRule;
+use crate::rule::{GameRule, KanDora, MultipleRon};
 use crate::types::{Conditions, INITIAL_HAND_SIZE, Meld, MeldType, WinResult, Wind};
 
 pub mod event_handler;
@@ -446,7 +446,9 @@ impl GameState {
                         // one is still mid-declaration (between the reach
                         // event and its committing discard).
                         if self.players[pid as usize].score >= 1000
-                            && self.wall.drawable_count >= 4
+                            && self
+                                .rule
+                                .riichi_allowed_with_drawable(self.wall.drawable_count)
                             && !self.players[pid as usize].riichi_declared
                             && !self.players[pid as usize].riichi_stage
                         {
@@ -511,11 +513,12 @@ impl GameState {
                                     hand.clone(),
                                     melds.clone(),
                                 );
-                                let res = calc.calc(
+                                let res = calc.calc_with_rule(
                                     tile,
                                     self.wall.dora_indicators.clone(),
                                     vec![],
                                     Some(cond),
+                                    &self.rule,
                                 );
 
                                 // 42=Kokushi, 49=Kokushi13
@@ -636,11 +639,12 @@ impl GameState {
 
                             // If valid:
                             let res = if !is_furiten {
-                                calc.calc(
+                                calc.calc_with_rule(
                                     tile,
                                     self.wall.dora_indicators.clone(),
                                     vec![],
                                     Some(cond),
+                                    &self.rule,
                                 )
                             } else {
                                 crate::types::WinResult::new(
@@ -657,7 +661,10 @@ impl GameState {
                                 )
                             };
 
-                            if res.is_win && (res.yakuman || res.han >= 1) {
+                            if res.is_win
+                                && (res.yakuman || res.han >= 1)
+                                && self.atozuke_allows_win(i, &self.players[i as usize].hand)
+                            {
                                 // Add Ron action offer
                                 chankan_ronners.push(i);
                                 self.current_claims.entry(i).or_default().push(Action::new(
@@ -705,72 +712,25 @@ impl GameState {
                         } else {
                             vec![]
                         };
-                        let mut res = calc.calc(
+                        let res = calc.calc_with_rule(
                             win_tile,
                             self.wall.dora_indicators.clone(),
                             ura_indicators,
                             Some(cond.clone()),
+                            &self.rule,
                         );
-
-                        // Cap double yakuman patterns when not enabled per rule flags
-                        if res.yakuman && res.han > 13 {
-                            let mut cap = 0u32;
-                            for &y in &res.yaku {
-                                match y {
-                                    47 if !self.rule.is_junsei_chuurenpoutou_double => cap += 13,
-                                    48 if !self.rule.is_suuankou_tanki_double => cap += 13,
-                                    49 if !self.rule.is_kokushi_musou_13machi_double => cap += 13,
-                                    50 if !self.rule.is_daisuushii_double => cap += 13,
-                                    _ => {}
-                                }
-                            }
-                            if cap > 0 {
-                                res.han = res.han.saturating_sub(cap).max(13);
-                                let capped = crate::score::calculate_score(
-                                    res.han as u8,
-                                    0,
-                                    pid == self.oya,
-                                    cond.tsumo,
-                                    cond.honba,
-                                    np as u8,
-                                );
-                                res.ron_agari = capped.pay_ron;
-                                res.tsumo_agari_oya = capped.pay_tsumo_oya;
-                                res.tsumo_agari_ko = capped.pay_tsumo_ko;
-                            }
-                        }
 
                         if res.is_win {
                             let mut deltas = vec![0i32; np];
                             let mut total_win = 0;
 
                             // Check Pao
-                            let mut pao_payer = None;
-                            let mut pao_yakuman_val = 0;
-                            let mut total_yakuman_val = 0;
-
-                            if res.yakuman {
-                                for &yid in &res.yaku {
-                                    let val = match yid {
-                                        47 if self.rule.is_junsei_chuurenpoutou_double => 2,
-                                        48 if self.rule.is_suuankou_tanki_double => 2,
-                                        49 if self.rule.is_kokushi_musou_13machi_double => 2,
-                                        50 if self.rule.is_daisuushii_double => 2,
-                                        _ => 1,
-                                    };
-                                    total_yakuman_val += val;
-                                    if let Some(liable) =
-                                        self.players[pid as usize].pao.get(&(yid as u8))
-                                    {
-                                        pao_yakuman_val += val;
-                                        pao_payer = Some(*liable);
-                                    }
-                                }
-                            }
+                            let (pao_payer, pao_yakuman_val, total_yakuman_val) =
+                                self.pao_portion(pid, &res);
 
                             if pao_yakuman_val > 0 {
                                 let unit = if pid == self.oya { 48000 } else { 32000 };
-                                let honba_total = self.honba as i32 * (np as i32 - 1) * 100;
+                                let honba_total = self.honba as i32 * self.rule.honba_points;
 
                                 if let Some(pp) = pao_payer {
                                     if self.rule.yakuman_pao_is_liability_only {
@@ -904,7 +864,9 @@ impl GameState {
                         roned = true;
                     }
                     if !roned {
-                        self.players[pid as usize].missed_agari_doujun = true;
+                        if self.rule.doujun_furiten {
+                            self.players[pid as usize].missed_agari_doujun = true;
+                        }
                         if self.players[pid as usize].riichi_declared {
                             self.players[pid as usize].missed_agari_riichi = true;
                         }
@@ -952,6 +914,10 @@ impl GameState {
                 let (target_pid, win_tile) = self.last_discard.unwrap_or((self.current_player, 0));
 
                 ron_claims.sort_by_key(|&pid| (pid + np as u8 - target_pid) % np as u8);
+                if self.rule.multiple_ron == MultipleRon::Atamahane {
+                    // Head bump: only the claimant closest to the discarder wins.
+                    ron_claims.truncate(1);
+                }
 
                 let winners = ron_claims;
 
@@ -988,6 +954,7 @@ impl GameState {
                         round_wind: Wind::from(self.round_wind),
                         riichi_sticks: self.riichi_sticks,
                         honba: ron_honba,
+                        renhou: !is_chankan && self.renhou_context(w_pid),
                         ..Default::default()
                     };
 
@@ -998,40 +965,13 @@ impl GameState {
                     } else {
                         vec![]
                     };
-                    let mut res = calc.calc(
+                    let res = calc.calc_with_rule(
                         win_tile,
                         self.wall.dora_indicators.clone(),
                         ura_indicators,
                         Some(cond),
+                        &self.rule,
                     );
-
-                    // Cap double yakuman patterns when not enabled per rule flags
-                    if res.yakuman && res.han > 13 {
-                        let mut cap = 0u32;
-                        for &y in &res.yaku {
-                            match y {
-                                47 if !self.rule.is_junsei_chuurenpoutou_double => cap += 13,
-                                48 if !self.rule.is_suuankou_tanki_double => cap += 13,
-                                49 if !self.rule.is_kokushi_musou_13machi_double => cap += 13,
-                                50 if !self.rule.is_daisuushii_double => cap += 13,
-                                _ => {}
-                            }
-                        }
-                        if cap > 0 {
-                            res.han = res.han.saturating_sub(cap).max(13);
-                            let capped = crate::score::calculate_score(
-                                res.han as u8,
-                                0,
-                                w_pid == self.oya,
-                                false,
-                                ron_honba,
-                                np as u8,
-                            );
-                            res.ron_agari = capped.pay_ron;
-                            res.tsumo_agari_oya = capped.pay_tsumo_oya;
-                            res.tsumo_agari_ko = capped.pay_tsumo_ko;
-                        }
-                    }
 
                     if res.is_win {
                         let score = res.ron_agari as i32;
@@ -1039,45 +979,26 @@ impl GameState {
                         let mut pao_payer = target_pid;
                         let mut pao_amt = 0i32;
 
-                        if res.yakuman {
-                            let mut has_pao = false;
-                            let mut total_yakuman_val = 0i32;
-                            let mut pao_yakuman_val = 0i32;
+                        let (liable, pao_yakuman_val, total_yakuman_val) =
+                            self.pao_portion(w_pid, &res);
+                        if let Some(liable) = liable
+                            && pao_yakuman_val > 0
+                        {
+                            pao_payer = liable;
+                            let is_oya = w_pid == self.oya;
+                            let unit: i32 = if is_oya { 48000 } else { 32000 };
+                            let honba_ron = ron_honba as i32 * self.rule.honba_points;
 
-                            for &yid in &res.yaku {
-                                let val: i32 = match yid {
-                                    47 if self.rule.is_junsei_chuurenpoutou_double => 2,
-                                    48 if self.rule.is_suuankou_tanki_double => 2,
-                                    49 if self.rule.is_kokushi_musou_13machi_double => 2,
-                                    50 if self.rule.is_daisuushii_double => 2,
-                                    _ => 1,
-                                };
-                                total_yakuman_val += val;
-                                if let Some(liable) =
-                                    self.players[w_pid as usize].pao.get(&(yid as u8))
-                                {
-                                    has_pao = true;
-                                    pao_payer = *liable;
-                                    pao_yakuman_val += val;
-                                }
-                            }
-
-                            if has_pao {
-                                let is_oya = w_pid == self.oya;
-                                let unit: i32 = if is_oya { 48000 } else { 32000 };
-                                let honba_ron = ron_honba as i32 * (np as i32 - 1) * 100;
-
-                                // Ron with PAO: split between PAO player and deal-in player.
-                                // yakuman_pao_is_liability_only controls the split base:
-                                //   true  (MjSoul): only PAO-triggering yakuman portion split 50/50
-                                //   false (Tenhou): total yakuman split 50/50
-                                let split_base = if self.rule.yakuman_pao_is_liability_only {
-                                    pao_yakuman_val * unit
-                                } else {
-                                    total_yakuman_val * unit
-                                };
-                                pao_amt = split_base / 2 + honba_ron;
-                            }
+                            // Ron with PAO: split between PAO player and deal-in player.
+                            // yakuman_pao_is_liability_only controls the split base:
+                            //   true  (MjSoul): only PAO-triggering yakuman portion split 50/50
+                            //   false (Tenhou): total yakuman split 50/50
+                            let split_base = if self.rule.yakuman_pao_is_liability_only {
+                                pao_yakuman_val * unit
+                            } else {
+                                total_yakuman_val * unit
+                            };
+                            pao_amt = split_base / 2 + honba_ron;
                         }
 
                         let mut this_deltas = vec![0i32; np];
@@ -1230,7 +1151,7 @@ impl GameState {
                     || meld_type == MeldType::Kakan
                 {
                     let tile_val = tile / 4;
-                    if (31..=33).contains(&tile_val) {
+                    if (31..=33).contains(&tile_val) && self.rule.pao_daisangen {
                         let dragon_melds = self.players[claimer as usize]
                             .melds
                             .iter()
@@ -1242,7 +1163,7 @@ impl GameState {
                         if dragon_melds == 3 {
                             self.players[claimer as usize].pao.insert(37, discarder);
                         }
-                    } else if (27..=30).contains(&tile_val) {
+                    } else if (27..=30).contains(&tile_val) && self.rule.pao_daisuushii {
                         let wind_melds = self.players[claimer as usize]
                             .melds
                             .iter()
@@ -1313,6 +1234,24 @@ impl GameState {
                 }
             }
         }
+    }
+
+    /// Liable player and yakuman multiples (liable portion, total after the
+    /// yakuman limit) of a win.
+    fn pao_portion(&self, winner: u8, res: &WinResult) -> (Option<u8>, i32, i32) {
+        if !res.yakuman {
+            return (None, 0, 0);
+        }
+        let total = (res.han / 13) as i32;
+        let mut payer = None;
+        let mut liable_val = 0i32;
+        for &yid in &res.yaku {
+            if let Some(&liable) = self.players[winner as usize].pao.get(&(yid as u8)) {
+                liable_val += self.rule.yakuman_value(yid) as i32;
+                payer = Some(liable);
+            }
+        }
+        (payer, liable_val.min(total), total)
     }
 
     fn is_forced_tedashi(&self, pid: u8) -> bool {
@@ -1396,7 +1335,7 @@ impl GameState {
                 continue;
             }
             let (legals, missed_agari) = self._get_claim_actions_for_player(i, pid, tile);
-            if missed_agari {
+            if missed_agari && self.rule.doujun_furiten {
                 self.players[i as usize].missed_agari_doujun = true;
             }
             if !legals.is_empty() {
@@ -1456,7 +1395,12 @@ impl GameState {
             if action.action_type == ActionType::Daiminkan {
                 let (discarder, tile) = self.last_discard.expect("last_discard must be set");
                 let tile_val = tile / 4;
-                if (31..=33).contains(&tile_val) {
+                if self.rule.pao_suukantsu && self.kan_counts()[p_idx] == 4 {
+                    self.players[p_idx]
+                        .pao
+                        .insert(crate::yaku::ID_SUKANTSU as u8, discarder);
+                }
+                if (31..=33).contains(&tile_val) && self.rule.pao_daisangen {
                     let dragon_melds = self.players[p_idx]
                         .melds
                         .iter()
@@ -1468,7 +1412,7 @@ impl GameState {
                     if dragon_melds == 3 {
                         self.players[p_idx].pao.insert(37, discarder);
                     }
-                } else if (27..=30).contains(&tile_val) {
+                } else if (27..=30).contains(&tile_val) && self.rule.pao_daisuushii {
                     let wind_melds = self.players[p_idx]
                         .melds
                         .iter()
@@ -1537,12 +1481,19 @@ impl GameState {
                 self._reveal_kan_dora();
             }
 
-            // Ankan: always reveal dora immediately (before rinshan tsumo)
-            // Daiminkan/Kakan: defer dora reveal until discard (dora event before dahai)
-            if action.action_type == ActionType::Ankan {
-                self._reveal_kan_dora();
-            } else {
-                self.wall.pending_kan_dora_count += 1;
+            match self.rule.kan_dora {
+                KanDora::Disabled => {}
+                // Every kan reveals its dora before the rinshan tsumo event.
+                KanDora::Immediate => self._reveal_kan_dora(),
+                // Ankan: always reveal dora immediately (before rinshan tsumo)
+                // Daiminkan/Kakan: defer dora reveal until discard (dora event before dahai)
+                KanDora::Delayed => {
+                    if action.action_type == ActionType::Ankan {
+                        self._reveal_kan_dora();
+                    } else {
+                        self.wall.pending_kan_dora_count += 1;
+                    }
+                }
             }
 
             if !self.skip_mjai_logging {
@@ -1616,28 +1567,33 @@ impl GameState {
         let np: u8 = NP as u8;
 
         // Tobi (bankruptcy) check: game ends if any player has negative score
-        if self.players.iter().any(|p| p.score < 0) {
+        if self.rule.tobi && self.players.iter().any(|p| p.score < 0) {
             self._process_end_game();
             return;
         }
 
+        let return_score = self.rule.return_score;
         let dealer_score = self.players[self.oya as usize].score;
         let dealer_is_top = self.players.iter().enumerate().all(|(seat, player)| {
             seat == self.oya as usize
                 || dealer_score > player.score
                 || (dealer_score == player.score && self.oya as usize <= seat)
         });
-        let is_all_last_or_later = match self.game_mode {
-            1 | 4 => self.round_wind > 0 || self.oya == np - 1,
-            2 | 5 => self.round_wind > 1 || (self.round_wind == 1 && self.oya == np - 1),
-            _ => false,
+        // Round wind of the last scheduled round (East for tonpuusen, South for hanchan).
+        let last_wind = match self.game_mode {
+            1 | 4 => Some(0),
+            2 | 5 => Some(1),
+            _ => None,
         };
+        let is_all_last_or_later = last_wind
+            .is_some_and(|w| self.round_wind > w || (self.round_wind == w && self.oya == np - 1));
         // Abortive draws repeat without applying agari-yame or tenpai-yame.
-        if !is_abortive_draw
+        if self.rule.agari_yame
+            && !is_abortive_draw
             && is_renchan
             && is_all_last_or_later
             && dealer_is_top
-            && dealer_score >= 30000
+            && dealer_score >= return_score
         {
             self._process_end_game();
             return;
@@ -1663,36 +1619,24 @@ impl GameState {
             }
         }
 
-        match self.game_mode {
-            1 | 4 => {
-                // TODO: Delete 4, 5, 3
+        match last_wind {
+            Some(last_wind) => {
+                // After the last scheduled round the game ends, unless the
+                // sudden-death extension continues it while nobody has reached
+                // the return score (for at most one extra round wind).
                 let max_score = self.players.iter().map(|p| p.score).max().unwrap_or(0);
-                if !is_abortive_draw
-                    && !is_renchan
-                    && next_round_wind >= 1
-                    && (max_score >= 30000 || next_round_wind > 1)
+                if !is_renchan
+                    && next_round_wind > last_wind
+                    && (!self.rule.nishi_iri
+                        || max_score >= return_score
+                        || next_round_wind > last_wind + 1)
                 {
                     self._process_end_game();
                     return;
                 }
             }
-            2 | 5 => {
-                let max_score = self.players.iter().map(|p| p.score).max().unwrap_or(0);
-                if !is_abortive_draw
-                    && !is_renchan
-                    && next_round_wind >= 2
-                    && (max_score >= 30000 || next_round_wind > 2)
-                {
-                    self._process_end_game();
-                    return;
-                }
-            }
-            0 | 3 => {
-                self._process_end_game();
-                return;
-            }
-            _ => {
-                if next_round_wind >= 1 {
+            None => {
+                if matches!(self.game_mode, 0 | 3) || next_round_wind >= 1 {
                     self._process_end_game();
                     return;
                 }
@@ -1888,15 +1832,11 @@ impl GameState {
         let mut nagashi_winners = Vec::new();
 
         if reason == "exhaustive_draw" {
-            for (i, p) in self.players.iter().enumerate() {
-                let calc =
-                    crate::hand_evaluator::HandEvaluator::new(p.hand.clone(), p.melds.clone());
-                if calc.is_tenpai() {
-                    tenpai[i] = true;
-                }
+            for (i, tp) in tenpai.iter_mut().enumerate() {
+                *tp = self.is_tenpai_for_rule(i as u8);
             }
             for (i, p) in self.players.iter().enumerate() {
-                if p.nagashi_eligible {
+                if p.nagashi_eligible && self.rule.nagashi_mangan {
                     nagashi_winners.push(i as u8);
                 }
             }
@@ -1934,7 +1874,7 @@ impl GameState {
                     }
                 }
             } else {
-                let tenpai_pool = 3000;
+                let tenpai_pool = self.mode.tenpai_pool();
                 let num_tp = tenpai.iter().filter(|&&t| t).count();
                 if num_tp > 0 && num_tp < np {
                     let pk = tenpai_pool / num_tp as i32;
@@ -1982,8 +1922,14 @@ impl GameState {
 
         // Nagashi mangan replaces the payments, but renchan still depends on
         // dealer tenpai as in any other exhaustive draw.
+        let is_abortive = matches!(
+            reason,
+            "kyushu_kyuhai" | "sufuurenta" | "suukansansen" | "suucha_riichi" | "sanchaho"
+        );
         let is_renchan = if reason == "exhaustive_draw" {
             tenpai[self.oya as usize]
+        } else if is_abortive {
+            self.rule.renchan_on_abortive_draw
         } else {
             true
         };
@@ -2040,7 +1986,8 @@ impl GameState {
         let turns_ok = self.players.iter().all(|p| p.discards.len() == 1);
         let melds_empty = self.players.iter().all(|p| p.melds.is_empty());
 
-        if turns_ok
+        if self.rule.suufon_renda
+            && turns_ok
             && melds_empty
             && let Some(first_tile) = self.players[0].discards.first()
         {
@@ -2057,14 +2004,15 @@ impl GameState {
 
         // 2. Suukansansen (4 Kans)
         let kan_counts = self.kan_counts();
-        if kan_counts.iter().sum::<usize>() >= 4
+        if self.rule.suukan_sanra
+            && kan_counts.iter().sum::<usize>() >= 4
             && kan_counts.iter().filter(|&&count| count > 0).count() > 1
         {
             return Some("suukansansen");
         }
 
         // 3. Suucha Riichi (Four Riichis)
-        if self.players.iter().all(|p| p.riichi_declared) {
+        if self.rule.suucha_riichi && self.players.iter().all(|p| p.riichi_declared) {
             return Some("suucha_riichi");
         }
 
@@ -2100,6 +2048,9 @@ impl GameState {
 
     fn _get_ura_indicators(&self) -> Vec<u8> {
         let mut indicators = Vec::new();
+        if !self.rule.ura_dora {
+            return indicators;
+        }
         for i in 0..self.wall.dora_indicators.len() {
             let idx = (5 + 2 * i).saturating_sub(self.wall.rinshan_draw_count as usize);
             if idx < self.wall.tiles.len() {
@@ -2111,6 +2062,9 @@ impl GameState {
 
     pub fn _get_ura_markers(&self) -> Vec<String> {
         let mut markers = Vec::new();
+        if !self.rule.ura_dora {
+            return markers;
+        }
         for i in 0..self.wall.dora_indicators.len() {
             let idx = (5 + 2 * i).saturating_sub(self.wall.rinshan_draw_count as usize); // Ura is next to front.
             // Original: `self.wall[5 + 2*i]`
@@ -2123,8 +2077,12 @@ impl GameState {
 
     pub(crate) fn _process_end_game(&mut self) {
         // Single-round mode exposes hand settlement, including any unclaimed
-        // pot. A completed match awards that pot to the top-ranked seat.
-        if !matches!(self.game_mode, 0 | 3) && self.riichi_sticks > 0 {
+        // pot. A completed match awards that pot to the top-ranked seat when
+        // the rule says so; otherwise it stays unclaimed.
+        if !matches!(self.game_mode, 0 | 3)
+            && self.riichi_sticks > 0
+            && self.rule.leftover_deposit_to_top
+        {
             let top = self
                 .players
                 .iter()
@@ -2147,6 +2105,18 @@ impl GameState {
             ev.insert("type".to_string(), Value::String("end_game".to_string()));
             self._push_mjai_event(Value::Object(ev));
         }
+    }
+
+    /// 1-based final places under the rule's tie handling.
+    pub fn ranks(&self) -> Vec<usize> {
+        let scores: Vec<i32> = self.players.iter().map(|p| p.score).collect();
+        crate::ranking::ranks(&scores, &self.rule)
+    }
+
+    /// Points: (score - return score) / 1,000 + rank points of the rule.
+    pub fn points(&self) -> Vec<f64> {
+        let scores: Vec<i32> = self.players.iter().map(|p| p.score).collect();
+        crate::ranking::points(&scores, &self.rule)
     }
 
     pub fn apply_mjai_event(&mut self, event: MjaiEvent) {

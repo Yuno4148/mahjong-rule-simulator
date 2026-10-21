@@ -10,6 +10,44 @@ pub struct Score {
     pub pay_tsumo_ko: u32,
 }
 
+/// Scoring settings taken from the game rule.
+#[derive(Debug, Clone, Copy)]
+pub struct ScoreOptions {
+    /// Round 4 han 30 fu and 3 han 60 fu up to mangan.
+    pub kiriage_mangan: bool,
+    /// Points per honba: the ron total, split evenly between payers on tsumo.
+    pub honba_points: u32,
+}
+
+impl Default for ScoreOptions {
+    fn default() -> Self {
+        Self {
+            kiriage_mangan: false,
+            honba_points: 300,
+        }
+    }
+}
+
+/// Basic points (fu * 2^(han + 2), or the limit hand value) for a hand.
+/// `han` of 13 or more means yakuman multiples (13, 26, 39, ...).
+pub fn base_points(han: u8, fu: u8, kiriage_mangan: bool) -> u32 {
+    if han >= 5 {
+        return match han {
+            5 => 2000,                     // Mangan
+            6 | 7 => 3000,                 // Haneman
+            8..=10 => 4000,                // Baiman
+            11 | 12 => 6000,               // Sanbaiman
+            _ => 8000 * (han as u32 / 13), // Yakuman (13, 26, 39, ...)
+        };
+    }
+    let fu = round_up_fu(fu);
+    if kiriage_mangan && ((han == 4 && fu == 30) || (han == 3 && fu == 60)) {
+        return 2000;
+    }
+    let bp = (fu as u32) * (2u32.pow(2 + han as u32));
+    bp.min(2000)
+}
+
 pub fn calculate_score(
     han: u8,
     fu: u8,
@@ -19,24 +57,7 @@ pub fn calculate_score(
     num_players: u8,
 ) -> Score {
     let np = num_players as u32;
-    let mut s = if han >= 5 {
-        let base_points = match han {
-            5 => 2000,                     // Mangan
-            6 | 7 => 3000,                 // Haneman
-            8..=10 => 4000,                // Baiman
-            11 | 12 => 6000,               // Sanbaiman
-            _ => 8000 * (han as u32 / 13), // Yakuman (13, 26, 39, ...)
-        };
-        make_score_result(base_points, is_oya, is_tsumo, np)
-    } else {
-        let fu = round_up_fu(fu);
-        let bp = (fu as u32) * (2u32.pow(2 + han as u32));
-        if bp > 2000 {
-            make_score_result(2000, is_oya, is_tsumo, np)
-        } else {
-            make_score_result(bp, is_oya, is_tsumo, np)
-        }
-    };
+    let mut s = make_score_result(base_points(han, fu, false), is_oya, is_tsumo, np);
 
     // Add Honba
     if is_tsumo {
@@ -47,6 +68,37 @@ pub fn calculate_score(
         let honba_ron = honba * 100 * (np - 1);
         s.pay_ron += honba_ron;
         s.total += honba_ron;
+    }
+    s
+}
+
+/// Same as [`calculate_score`], with kiriage mangan and the honba value from the rule.
+pub fn calculate_score_with_options(
+    han: u8,
+    fu: u8,
+    is_oya: bool,
+    is_tsumo: bool,
+    honba: u32,
+    num_players: u8,
+    options: ScoreOptions,
+) -> Score {
+    let np = num_players as u32;
+    let mut s = make_score_result(
+        base_points(han, fu, options.kiriage_mangan),
+        is_oya,
+        is_tsumo,
+        np,
+    );
+
+    let honba_total = honba * options.honba_points;
+    if is_tsumo {
+        let per_payer = honba_total / (np - 1);
+        s.pay_tsumo_oya += per_payer;
+        s.pay_tsumo_ko += per_payer;
+        s.total += per_payer * (np - 1);
+    } else {
+        s.pay_ron += honba_total;
+        s.total += honba_total;
     }
     s
 }

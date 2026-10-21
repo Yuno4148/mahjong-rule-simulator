@@ -1,6 +1,7 @@
 #![allow(clippy::useless_conversion)]
 use crate::agari;
 use crate::errors::RiichiResult;
+use crate::rule::GameRule;
 use crate::score;
 use crate::types::{Conditions, Hand, Meld, MeldType, WinResult, Wind};
 use crate::yaku;
@@ -74,12 +75,34 @@ impl HandEvaluator {
         }
     }
 
+    /// Evaluate a win with RiichiEnv's values: red fives count, double
+    /// yakuman patterns always count double, and kazoe yakuman applies.
     pub fn calc(
         &self,
         win_tile: u8,
         dora_indicators: Vec<u8>,
         ura_indicators: Vec<u8>,
         conditions: Option<Conditions>,
+    ) -> WinResult {
+        let rule = GameRule {
+            is_kokushi_musou_13machi_double: true,
+            is_suuankou_tanki_double: true,
+            is_junsei_chuurenpoutou_double: true,
+            is_daisuushii_double: true,
+            ..GameRule::default_tenhou()
+        };
+        self.calc_with_rule(win_tile, dora_indicators, ura_indicators, conditions, &rule)
+    }
+
+    /// Evaluate a win under a game rule (red fives, ippatsu, renhou, kuitan,
+    /// fu details, kiriage mangan, kazoe yakuman, double yakuman, honba).
+    pub fn calc_with_rule(
+        &self,
+        win_tile: u8,
+        dora_indicators: Vec<u8>,
+        ura_indicators: Vec<u8>,
+        conditions: Option<Conditions>,
+        rule: &GameRule,
     ) -> WinResult {
         let win_tile_136 = win_tile;
         let conditions = conditions.unwrap_or_default();
@@ -108,21 +131,28 @@ impl HandEvaluator {
         }
 
         let mut ura_dora_count = 0;
-        for &indicator_136 in &ura_indicators {
-            let next_tile_34 = get_next_tile(indicator_136 / 4);
-            ura_dora_count += full_hand_14.counts[next_tile_34 as usize];
+        if rule.ura_dora {
+            for &indicator_136 in &ura_indicators {
+                let next_tile_34 = get_next_tile(indicator_136 / 4);
+                ura_dora_count += full_hand_14.counts[next_tile_34 as usize];
+            }
         }
 
-        let mut aka_dora = self.aka_dora_count;
-        if current_total == 13 && (win_tile_136 == 16 || win_tile_136 == 52 || win_tile_136 == 88) {
-            aka_dora += 1;
+        let mut aka_dora = 0;
+        if rule.aka_dora {
+            aka_dora = self.aka_dora_count;
+            if current_total == 13
+                && (win_tile_136 == 16 || win_tile_136 == 52 || win_tile_136 == 88)
+            {
+                aka_dora += 1;
+            }
         }
 
         let ctx = yaku::YakuContext {
             is_tsumo: conditions.tsumo,
             is_reach: conditions.riichi,
             is_daburu_reach: conditions.double_riichi,
-            is_ippatsu: conditions.ippatsu,
+            is_ippatsu: conditions.ippatsu && rule.ippatsu,
             is_haitei: conditions.haitei,
             is_houtei: conditions.houtei,
             is_rinshan: conditions.rinshan,
@@ -134,45 +164,91 @@ impl HandEvaluator {
             round_wind: 27 + conditions.round_wind as u8,
             seat_wind: 27 + conditions.player_wind as u8,
             is_menzen: self.melds.iter().all(|m| !m.opened),
+            kuitan: rule.kuitan,
+            double_wind_pair_fu: rule.double_wind_pair_fu,
+            rinshan_tsumo_fu: rule.rinshan_tsumo_fu,
         };
 
-        let _divisions = agari::find_divisions(&hand_14);
         let yaku_res = yaku::calculate_yaku(&hand_14, &self.melds, &ctx, win_tile_34);
 
         let is_oya = conditions.player_wind == Wind::East;
-        // Kazoe yakuman: cap han at 13 for scoring (single yakuman)
-        let scoring_han = if yaku_res.yakuman_count == 0 && yaku_res.han >= 13 {
-            13
+        let is_yakuman = yaku_res.yakuman_count > 0;
+        let mut han = yaku_res.han as u32;
+        let mut fu = yaku_res.fu as u32;
+        let mut yaku_ids = yaku_res.yaku_ids;
+        let mut scoring_han = if is_yakuman {
+            let multiple: u32 = yaku_ids
+                .iter()
+                .filter(|&&id| yaku::is_yakuman_id(id))
+                .map(|&id| rule.yakuman_value(id))
+                .sum();
+            han = 13 * rule.cap_yakuman(multiple);
+            han
+        } else if han >= 13 {
+            // Kazoe yakuman scores as a single yakuman, otherwise as sanbaiman.
+            if rule.kazoe_yakuman { 13 } else { 12 }
         } else {
-            yaku_res.han
+            han
         };
-        let score_res = score::calculate_score(
-            scoring_han,
-            yaku_res.fu,
+        let has_yaku = yaku_ids
+            .iter()
+            .any(|&id| id != yaku::ID_DORA && id != yaku::ID_AKADORA && id != yaku::ID_URADORA);
+        let mut is_win = (has_yaku || is_yakuman) && han >= 1;
+
+        // Renhou is a mangan that does not combine with other yaku; a hand
+        // worth more without it keeps its own value.
+        if rule.renhou
+            && conditions.renhou
+            && !conditions.tsumo
+            && !is_yakuman
+            && (!is_win
+                || score::base_points(scoring_han as u8, fu as u8, rule.kiriage_mangan) < 2000)
+        {
+            yaku_ids = vec![yaku::ID_RENHOU];
+            han = 5;
+            scoring_han = 5;
+            fu = fu.max(30);
+            is_win = true;
+        }
+
+        let score_res = score::calculate_score_with_options(
+            scoring_han as u8,
+            fu as u8,
             is_oya,
             conditions.tsumo,
             conditions.honba,
             4, // Always 4 players
+            score::ScoreOptions {
+                kiriage_mangan: rule.kiriage_mangan,
+                honba_points: rule.honba_points.max(0) as u32,
+            },
         );
-        let has_yaku = yaku_res
-            .yaku_ids
-            .iter()
-            .any(|&id| id != yaku::ID_DORA && id != yaku::ID_AKADORA && id != yaku::ID_URADORA);
-
-        let official_yaku: Vec<u32> = yaku_res.yaku_ids.into_iter().collect();
 
         WinResult {
-            is_win: (has_yaku || yaku_res.yakuman_count > 0) && yaku_res.han >= 1,
-            yakuman: yaku_res.yakuman_count > 0,
+            is_win,
+            yakuman: is_yakuman,
             ron_agari: score_res.pay_ron,
             tsumo_agari_oya: score_res.pay_tsumo_oya,
             tsumo_agari_ko: score_res.pay_tsumo_ko,
-            yaku: official_yaku,
-            han: yaku_res.han as u32,
-            fu: yaku_res.fu as u32,
+            yaku: yaku_ids,
+            han,
+            fu,
             pao_payer: None,
             has_win_shape: true,
         }
+    }
+
+    /// Whether winning on `wait` (a tile type) gives a yaku other than dora,
+    /// by ron or by tsumo, without situational yaku.
+    pub fn has_yaku_on_wait(&self, wait: u8, conditions: &Conditions, rule: &GameRule) -> bool {
+        [false, true].iter().any(|&tsumo| {
+            let cond = Conditions {
+                tsumo,
+                ..conditions.clone()
+            };
+            self.calc_with_rule(wait * 4, vec![], vec![], Some(cond), rule)
+                .is_win
+        })
     }
 
     pub fn is_tenpai(&self) -> bool {
@@ -232,7 +308,8 @@ impl HandEvaluator {
         Self::new(tiles_136, melds)
     }
 
-    #[pyo3(signature = (win_tile, dora_indicators=vec![], ura_indicators=vec![], conditions=None))]
+    /// Without `rule`, RiichiEnv's values are used (see `calc`).
+    #[pyo3(signature = (win_tile, dora_indicators=vec![], ura_indicators=vec![], conditions=None, rule=None))]
     #[pyo3(name = "calc")]
     pub fn calc_py(
         &self,
@@ -240,8 +317,14 @@ impl HandEvaluator {
         dora_indicators: Vec<u8>,
         ura_indicators: Vec<u8>,
         conditions: Option<Conditions>,
+        rule: Option<GameRule>,
     ) -> WinResult {
-        self.calc(win_tile, dora_indicators, ura_indicators, conditions)
+        match rule {
+            Some(rule) => {
+                self.calc_with_rule(win_tile, dora_indicators, ura_indicators, conditions, &rule)
+            }
+            None => self.calc(win_tile, dora_indicators, ura_indicators, conditions),
+        }
     }
 
     #[pyo3(name = "is_tenpai")]

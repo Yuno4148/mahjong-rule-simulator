@@ -122,6 +122,7 @@ fn to_conditions(bc: &BenchConditions) -> Conditions {
         kita_count: bc.kita_count,
         is_sanma: bc.is_sanma,
         num_players: bc.num_players,
+        renhou: false,
     }
 }
 

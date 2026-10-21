@@ -389,7 +389,8 @@ class TestSanmaSerialization:
 class TestSanmaScoring:
     def test_points_basic(self):
         env, _ = _create_sanma_env()
-        pts = env.points("basic")
+        # 3-player rule settings are pending; points() keeps RiichiEnv's "basic".
+        pts = env.points()
         assert len(pts) == 3
         assert pts == [40.0, 0.0, -40.0]
 

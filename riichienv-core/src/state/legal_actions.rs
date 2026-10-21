@@ -1,10 +1,194 @@
+use std::collections::BTreeSet;
+
 use crate::action::{Action, ActionType, Phase};
+use crate::agari::{self, Mentsu};
+use crate::hand_evaluator::HandEvaluator;
+use crate::rule::GameRule;
 use crate::state::GameState;
-use crate::types::{Conditions, Meld, MeldType, Wind, is_terminal_tile};
+use crate::types::{Conditions, Hand, Meld, MeldType, Wind, is_terminal_tile};
 
 pub trait GameStateLegalActions {
     fn _get_legal_actions_internal(&self, pid: u8) -> Vec<Action>;
     fn _get_claim_actions_for_player(&self, i: u8, pid: u8, tile: u8) -> (Vec<Action>, bool);
+}
+
+/// All standard decompositions of `closed` + `wait`, with `extra` added to
+/// every body, normalised so they can be compared as a set.
+fn division_set(closed: &Hand, wait: u8, extra: Option<Mentsu>) -> BTreeSet<(u8, Vec<(u8, u8)>)> {
+    let mut hand = closed.clone();
+    hand.add(wait);
+    agari::find_divisions(&hand)
+        .into_iter()
+        .map(|div| {
+            let mut body: Vec<(u8, u8)> = div
+                .body
+                .iter()
+                .chain(extra.iter())
+                .map(|m| match *m {
+                    Mentsu::Koutsu(t) => (0, t),
+                    Mentsu::Shuntsu(t) => (1, t),
+                })
+                .collect();
+            body.sort();
+            (div.head, body)
+        })
+        .collect()
+}
+
+/// Yaku han (no dora) for winning on `wait`, or 0 when it is not a win.
+fn yaku_han_on_wait(calc: &HandEvaluator, wait: u8, cond: &Conditions, rule: &GameRule) -> u32 {
+    let rule = GameRule {
+        aka_dora: false,
+        ..*rule
+    };
+    let res = calc.calc_with_rule(wait * 4, vec![], vec![], Some(cond.clone()), &rule);
+    if res.is_win { res.han } else { 0 }
+}
+
+impl GameState {
+    fn seat_wind(&self, pid: u8) -> Wind {
+        Wind::from((pid + 4 - self.oya) % 4)
+    }
+
+    /// Without atozuke an open hand may only win when every wait has a yaku.
+    pub(crate) fn atozuke_allows_win(&self, pid: u8, hand_13: &[u8]) -> bool {
+        let p = &self.players[pid as usize];
+        if self.rule.atozuke || p.melds.iter().all(|m| !m.opened) {
+            return true;
+        }
+        let calc = HandEvaluator::new(hand_13.to_vec(), p.melds.clone());
+        let cond = Conditions {
+            player_wind: self.seat_wind(pid),
+            round_wind: Wind::from(self.round_wind),
+            ..Default::default()
+        };
+        calc.get_waits_u8()
+            .iter()
+            .all(|&w| calc.has_yaku_on_wait(w, &cond, &self.rule))
+    }
+
+    /// Renhou context: a non-dealer's ron before their first draw, no calls made.
+    pub(crate) fn renhou_context(&self, pid: u8) -> bool {
+        pid != self.oya
+            && self.is_first_turn
+            && self.players[pid as usize].discards.is_empty()
+            && self.players.iter().all(|p| p.melds.is_empty())
+    }
+
+    /// Tenpai for the noten penalty and renchan, honouring formal tenpai.
+    pub(crate) fn is_tenpai_for_rule(&self, pid: u8) -> bool {
+        let p = &self.players[pid as usize];
+        let calc = HandEvaluator::new(p.hand.clone(), p.melds.clone());
+        let waits = calc.get_waits_u8();
+        if waits.is_empty() {
+            return false;
+        }
+        if self.rule.formal_tenpai || p.riichi_declared {
+            return true;
+        }
+        let cond = Conditions {
+            player_wind: self.seat_wind(pid),
+            round_wind: Wind::from(self.round_wind),
+            ..Default::default()
+        };
+        waits
+            .iter()
+            .any(|&w| calc.has_yaku_on_wait(w, &cond, &self.rule))
+    }
+
+    /// Ankan actions a riichi player may declare under the rule.
+    fn riichi_ankan_actions(&self, pid: u8, counts: &[u8; 34]) -> Vec<Action> {
+        let rule = &self.rule;
+        let mut legals = Vec::new();
+        let Some(drawn) = self.drawn_tile else {
+            return legals;
+        };
+        if !rule.riichi_ankan {
+            return legals;
+        }
+        let p = &self.players[pid as usize];
+        let candidates: Vec<u8> = if rule.riichi_ankan_drawn_tile_only {
+            vec![drawn / 4]
+        } else {
+            (0..34u8).collect()
+        };
+
+        let mut hand_pre = p.hand.clone();
+        if let Some(pos) = hand_pre.iter().position(|&x| x == drawn) {
+            hand_pre.remove(pos);
+        }
+        let calc_pre = HandEvaluator::new(hand_pre, p.melds.clone());
+        let mut waits_pre = calc_pre.get_waits_u8();
+        waits_pre.sort();
+        let cond = Conditions {
+            riichi: true,
+            player_wind: self.seat_wind(pid),
+            round_wind: Wind::from(self.round_wind),
+            ..Default::default()
+        };
+
+        for t34 in candidates {
+            if counts[t34 as usize] != 4 {
+                continue;
+            }
+            let lowest = t34 * 4;
+            let mut hand_post = p.hand.clone();
+            hand_post.retain(|&x| x / 4 != t34);
+            let mut melds_post = p.melds.clone();
+            melds_post.push(Meld::new(
+                MeldType::Ankan,
+                vec![lowest, lowest + 1, lowest + 2, lowest + 3],
+                false,
+                -1,
+                None,
+            ));
+            let calc_post = HandEvaluator::new(hand_post, melds_post);
+            let mut waits_post = calc_post.get_waits_u8();
+            waits_post.sort();
+
+            if waits_post.is_empty() {
+                continue;
+            }
+            if rule.riichi_ankan_keep_waits && waits_pre != waits_post {
+                continue;
+            }
+            if rule.riichi_ankan_keep_mentsu {
+                let same = waits_pre == waits_post
+                    && waits_pre.iter().all(|&w| {
+                        division_set(&calc_pre.hand, w, None)
+                            == division_set(&calc_post.hand, w, Some(Mentsu::Koutsu(t34)))
+                    });
+                if !same {
+                    continue;
+                }
+            }
+            if rule.riichi_ankan_keep_yaku {
+                let keeps = waits_pre
+                    .iter()
+                    .filter(|w| waits_post.contains(w))
+                    .all(|&w| {
+                        [false, true].iter().all(|&tsumo| {
+                            let cond = Conditions {
+                                tsumo,
+                                ..cond.clone()
+                            };
+                            yaku_han_on_wait(&calc_post, w, &cond, rule)
+                                >= yaku_han_on_wait(&calc_pre, w, &cond, rule)
+                        })
+                    });
+                if !keeps {
+                    continue;
+                }
+            }
+            legals.push(Action::new(
+                ActionType::Ankan,
+                Some(lowest),
+                vec![lowest, lowest + 1, lowest + 2, lowest + 3],
+                Some(pid),
+            ));
+        }
+        legals
+    }
 }
 
 impl GameStateLegalActions for GameState {
@@ -49,17 +233,26 @@ impl GameStateLegalActions for GameState {
                     hand.remove(idx);
                 }
                 let calc = crate::hand_evaluator::HandEvaluator::new(
-                    hand,
+                    hand.clone(),
                     self.players[pid_us].melds.clone(),
                 );
-                let res = calc.calc(tile, self.wall.dora_indicators.clone(), vec![], Some(cond));
-                if res.is_win && (res.yakuman || res.han >= 1) {
-                    legals.push(Action::new(
-                        ActionType::Tsumo,
-                        Some(tile),
-                        vec![],
-                        Some(pid),
-                    ));
+                let res = calc.calc_with_rule(
+                    tile,
+                    self.wall.dora_indicators.clone(),
+                    vec![],
+                    Some(cond),
+                    &self.rule,
+                );
+                if res.is_win
+                    && (res.yakuman || res.han >= 1)
+                    && self.atozuke_allows_win(pid, &hand)
+                {
+                    let tsumo = Action::new(ActionType::Tsumo, Some(tile), vec![], Some(pid));
+                    // Without riichi_skip_win a riichi player cannot pass on a win.
+                    if !self.rule.riichi_skip_win && self.players[pid_us].riichi_declared {
+                        return vec![tsumo];
+                    }
+                    legals.push(tsumo);
                 }
             }
 
@@ -110,7 +303,9 @@ impl GameStateLegalActions for GameState {
                 }
 
                 if self.players[pid_us].score >= 1000
-                    && self.wall.drawable_count >= 4
+                    && self
+                        .rule
+                        .riichi_allowed_with_drawable(self.wall.drawable_count)
                     && self.players[pid_us].melds.iter().all(|m| !m.opened)
                 {
                     let mut can_riichi = false;
@@ -174,50 +369,9 @@ impl GameStateLegalActions for GameState {
                         }
                     }
                 } else if self.players[pid_us].riichi_declared {
-                    // Ankan is only allowed after riichi is declared (not during riichi_stage)
-                    // and only if it doesn't change the waits
-                    if let Some(t) = self.drawn_tile {
-                        let t34 = t / 4;
-                        if counts[t34 as usize] == 4 {
-                            // Check waits
-                            let mut hand_pre = self.players[pid_us].hand.clone();
-                            if let Some(pos) = hand_pre.iter().position(|&x| x == t) {
-                                hand_pre.remove(pos);
-                            }
-                            let calc_pre = crate::hand_evaluator::HandEvaluator::new(
-                                hand_pre,
-                                self.players[pid_us].melds.clone(),
-                            );
-                            let mut waits_pre = calc_pre.get_waits();
-                            waits_pre.sort();
-
-                            let mut hand_post = self.players[pid_us].hand.clone();
-                            hand_post.retain(|&x| x / 4 != t34);
-                            let mut melds_post = self.players[pid_us].melds.clone();
-                            let lowest = t34 * 4;
-                            melds_post.push(Meld::new(
-                                MeldType::Ankan,
-                                vec![lowest, lowest + 1, lowest + 2, lowest + 3],
-                                false,
-                                -1,
-                                None,
-                            ));
-                            let calc_post =
-                                crate::hand_evaluator::HandEvaluator::new(hand_post, melds_post);
-                            let mut waits_post = calc_post.get_waits();
-                            waits_post.sort();
-
-                            if waits_pre == waits_post && !waits_pre.is_empty() {
-                                let consume = vec![lowest, lowest + 1, lowest + 2, lowest + 3];
-                                legals.push(Action::new(
-                                    ActionType::Ankan,
-                                    Some(lowest),
-                                    consume,
-                                    Some(pid),
-                                ));
-                            }
-                        }
-                    }
+                    // Ankan is only allowed after riichi is declared (not during
+                    // riichi_stage), under the rule's conditions.
+                    legals.extend(self.riichi_ankan_actions(pid, &counts));
                 }
             }
 
@@ -228,7 +382,8 @@ impl GameStateLegalActions for GameState {
             // In original GameState, melds was [Vec<Meld>; 4]. so self.melds.iter().all... checked all 4 vectors.
             let no_calls = self.players.iter().all(|p| p.melds.is_empty());
 
-            if self.is_first_turn
+            if self.rule.kyuushu_kyuuhai
+                && self.is_first_turn
                 && self.players[pid_us].discards.is_empty()
                 && self.drawn_tile.is_some()
                 && no_calls
@@ -252,6 +407,14 @@ impl GameStateLegalActions for GameState {
         } else if self.phase == Phase::WaitResponse {
             if let Some(acts) = self.current_claims.get(&pid) {
                 legals.extend(acts.clone());
+                // Without riichi_skip_win a riichi player cannot pass on a win.
+                if !self.rule.riichi_skip_win
+                    && self.players[pid_us].riichi_declared
+                    && acts.iter().any(|a| a.action_type == ActionType::Ron)
+                {
+                    legals.retain(|a| a.action_type == ActionType::Ron);
+                    return legals;
+                }
             }
             // Always offer Pass
             legals.push(Action::new(ActionType::Pass, None, vec![], Some(pid)));
@@ -292,6 +455,7 @@ impl GameStateLegalActions for GameState {
                 tsumo_first_turn: false,
                 riichi_sticks: self.riichi_sticks,
                 honba: self.honba as u32,
+                renhou: self.renhou_context(i),
                 ..Default::default()
             };
 
@@ -308,8 +472,14 @@ impl GameStateLegalActions for GameState {
             }
 
             if !is_furiten {
-                let res = calc.calc(tile, self.wall.dora_indicators.clone(), vec![], Some(cond));
-                if res.is_win {
+                let res = calc.calc_with_rule(
+                    tile,
+                    self.wall.dora_indicators.clone(),
+                    vec![],
+                    Some(cond),
+                    &self.rule,
+                );
+                if res.is_win && self.atozuke_allows_win(i, hand) {
                     legals.push(Action::new(ActionType::Ron, Some(tile), vec![], Some(i)));
                 } else if res.has_win_shape {
                     missed_agari = true;

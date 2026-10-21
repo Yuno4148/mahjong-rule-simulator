@@ -930,6 +930,7 @@ impl GameState3P {
                         kita_count: self.players[w_pid as usize].kita_tiles.len() as u8,
                         is_sanma: true,
                         num_players: NP as u8,
+                        ..Default::default()
                     };
 
                     let calc =

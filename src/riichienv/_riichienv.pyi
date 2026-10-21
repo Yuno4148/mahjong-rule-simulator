@@ -197,6 +197,7 @@ class Conditions:
     kita_count: int
     is_sanma: bool
     num_players: int
+    renhou: bool
     def __init__(
         self,
         tsumo: bool = False,
@@ -215,6 +216,7 @@ class Conditions:
         kita_count: int = 0,
         is_sanma: bool = False,
         num_players: int = 4,
+        renhou: bool = False,
     ): ...
 
 class Yaku:
@@ -260,7 +262,12 @@ class WinResultContextIterator:
 class HandEvaluator:
     def __init__(self, tiles: list[int], melds: list[Meld] = []): ...
     def calc(
-        self, win_tile: int, dora_indicators: list[int], ura_indicators: list[int], conditions: Conditions
+        self,
+        win_tile: int,
+        dora_indicators: list[int],
+        ura_indicators: list[int],
+        conditions: Conditions,
+        rule: GameRule | None = None,
     ) -> WinResult: ...
     def is_tenpai(self) -> bool: ...
     def get_waits(self) -> list[int]: ...
@@ -871,7 +878,6 @@ class RiichiEnv:
     pending_kan_dora_count: int
     pending_oya_won: bool
     player_event_counts: list[int]
-    points: list[int]
     riichi_pending_acceptance: int | None
     riichi_stage: list[int]
     rinshan_draw_count: int
@@ -890,12 +896,17 @@ class RiichiEnv:
         skip_mjai_logging: bool = False,
         seed: int | None = None,
         round_wind: int | None = None,
-        rule: GameRule | None = None,
-    ) -> None: ...
+        rule: GameRule | str | None = None,
+    ) -> None:
+        """game_mode: "4p-single" / "4p-east" / "4p-half" (or RiichiEnv's "4p-red-..." names).
+        rule: a GameRule or a preset name ("renmei", "saikouisen", "kyoukai", "wrc", "tenhou", "mjsoul")."""
     @property
     def game_mode(self) -> int: ...
+    @property
+    def rule(self) -> GameRule: ...
     def scores(self) -> list[int]: ...
-    def points(self) -> list[int]: ...
+    def points(self) -> list[float]:
+        """(score - return score) / 1000 + rank points, from the rule."""
     def ranks(self) -> list[int]: ...
     def reset(
         self, oya: int | None = None, honba: int | None = None, *args: Any, **kwargs: Any

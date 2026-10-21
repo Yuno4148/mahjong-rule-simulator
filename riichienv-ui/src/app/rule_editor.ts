@@ -162,11 +162,7 @@ export class RuleEditor {
                 this.error = String(e);
             }
         }
-        if (this.error) {
-            this.showMessage(`このルールは使えません：${this.error}`, true);
-        } else {
-            this.showMessage(`練習で使うルール：${this.displayName()}`, false);
-        }
+        this.showMessage(this.error ? `このルールは使えません：${this.error}` : '', !!this.error);
         this.onChange?.();
     }
 
@@ -177,7 +173,7 @@ export class RuleEditor {
 
     private save(name: string) {
         if (!name) {
-            this.showMessage('保存する名前を入れてください', true);
+            this.showMessage('名前がありません', true);
             return;
         }
         if (this.error) {
@@ -290,7 +286,7 @@ export class RuleEditor {
         const mode = el('select');
         for (const [value, label] of [
             ['fixed', '固定'],
-            ['floating', '浮き沈み（持ち点以上の人数ごと）'],
+            ['floating', '浮き沈み'],
         ]) {
             const opt = el('option', label);
             opt.value = value;
@@ -333,9 +329,7 @@ export class RuleEditor {
             this.changed(true);
         };
         this.fillers.push(show);
-        const note = el('div', '単位は千点。オカは順位点に含める');
-        note.className = 'note';
-        wrap.append(mode, fixed, floating, note);
+        wrap.append(mode, fixed, floating);
         return wrap;
     }
 }

@@ -77,7 +77,7 @@ export class PracticeScreen {
         this.seedInput = el('input');
         this.seedInput.type = 'number';
         this.seedInput.min = '0';
-        this.seedInput.placeholder = '空欄なら毎回変わる';
+        this.seedInput.placeholder = 'ランダム';
         const start = el('button', '対局を始める');
         start.onclick = () => this.start();
         this.ruleLabel = el('span');
@@ -93,7 +93,7 @@ export class PracticeScreen {
             this.ruleLabel,
         );
 
-        this.prompt = el('div', '「対局を始める」を押してください');
+        this.prompt = el('div');
         this.prompt.className = 'prompt';
         this.actions = el('div');
         this.actions.className = 'action-buttons';
@@ -116,15 +116,13 @@ export class PracticeScreen {
     /** Show the rule the next game will use. */
     refreshRule() {
         const rule = this.currentRule();
-        this.ruleLabel.textContent = rule.json
-            ? `ルール：${rule.name}`
-            : 'ルールの設定画面で、使えるルールにしてください';
+        this.ruleLabel.textContent = rule.json ? `ルール：${rule.name}` : 'ルールが使えません';
     }
 
     private start() {
         const rule = this.currentRule();
         if (!rule.json) {
-            this.setPrompt('ルールの設定画面で、使えるルールにしてください');
+            this.setPrompt('ルールが使えません');
             return;
         }
         const seed = this.seedInput.value === '' ? Math.floor(Math.random() * 2 ** 32) : Number(this.seedInput.value);
@@ -219,13 +217,6 @@ export class PracticeScreen {
                 btn.onclick = () => this.resolveChoice?.(a);
                 this.actions.append(btn);
             }
-            this.setPrompt(
-                canDiscard
-                    ? legal.length > legal.filter((a) => a.action.action_type === 'Discard').length
-                        ? '捨てる牌をクリックするか、ボタンを選んでください'
-                        : '捨てる牌をクリックしてください'
-                    : '鳴き・アガリを選ぶか、「見送り」を押してください',
-            );
         });
     }
 
@@ -240,7 +231,7 @@ export class PracticeScreen {
         if (action) {
             this.resolveChoice(action);
         } else if (this.legal.some((a) => a.action.action_type === 'Discard')) {
-            this.setPrompt('その牌は捨てられません。ほかの牌を選んでください');
+            this.setPrompt('その牌は捨てられません');
         }
     }
 
@@ -270,7 +261,6 @@ export class PracticeScreen {
                 resolve();
             };
             this.actions.replaceChildren(btn);
-            this.setPrompt('局の結果です');
         });
     }
 
@@ -309,7 +299,6 @@ export class PracticeScreen {
         this.result.replaceChildren(el('h2', '対局の結果'), table, buttons);
         this.result.hidden = false;
         this.actions.replaceChildren();
-        this.setPrompt('対局が終わりました');
         this.result.scrollIntoView({ behavior: 'smooth' });
     }
 

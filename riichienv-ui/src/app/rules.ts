@@ -33,7 +33,7 @@ export const RULE_ITEMS: RuleItem[] = [
         ],
     },
     { no: '2', title: '順位点', fields: [{ kind: 'uma' }] },
-    { no: '3', title: '赤ドラ', fields: [{ kind: 'toggle', key: 'aka_dora', label: `${ON}（5萬・5筒・5索 各1枚）` }] },
+    { no: '3', title: '赤ドラ', fields: [{ kind: 'toggle', key: 'aka_dora', label: ON }] },
     {
         no: '4',
         title: '役の有無',
@@ -46,9 +46,9 @@ export const RULE_ITEMS: RuleItem[] = [
                 label: '人和',
                 options: [
                     ['Disabled', 'なし'],
-                    ['Mangan', 'あり（4翻の役）'],
-                    ['Baiman', 'あり（8翻の役）'],
-                    ['Yakuman', 'あり（役満）'],
+                    ['Mangan', '4翻'],
+                    ['Baiman', '8翻'],
+                    ['Yakuman', '役満'],
                 ],
             },
         ],
@@ -63,8 +63,8 @@ export const RULE_ITEMS: RuleItem[] = [
                 key: 'kan_dora',
                 options: [
                     ['Disabled', 'なし'],
-                    ['Immediate', 'あり（すぐめくる）'],
-                    ['Delayed', 'あり（暗槓はすぐ、明槓・加槓は嶺上ツモの後にめくる）'],
+                    ['Immediate', '即乗り'],
+                    ['Delayed', '暗槓は即乗り、明槓・加槓は後乗り'],
                 ],
             },
         ],
@@ -77,7 +77,7 @@ export const RULE_ITEMS: RuleItem[] = [
                 kind: 'select',
                 key: 'riichi_without_draw',
                 options: [
-                    ['Forbidden', 'なし（山の残り4枚以上が条件）'],
+                    ['Forbidden', 'なし'],
                     ['ExceptHoutei', 'あり（河底牌は不可）'],
                     ['Allowed', 'あり（河底牌でも可）'],
                 ],
@@ -98,7 +98,7 @@ export const RULE_ITEMS: RuleItem[] = [
     {
         no: '9',
         title: 'リーチ後のアガリ見送り',
-        fields: [{ kind: 'toggle', key: 'riichi_skip_win', label: `${ON}（以後フリテン）` }],
+        fields: [{ kind: 'toggle', key: 'riichi_skip_win', label: ON }],
     },
     { no: '10', title: '喰いタン', fields: [{ kind: 'toggle', key: 'kuitan', label: ON }] },
     { no: '11', title: '後付け', fields: [{ kind: 'toggle', key: 'atozuke', label: ON }] },
@@ -148,7 +148,7 @@ export const RULE_ITEMS: RuleItem[] = [
     {
         no: '19',
         title: '数え役満',
-        fields: [{ kind: 'toggle', key: 'kazoe_yakuman', label: `${ON}（13翻以上は役満の点数）` }],
+        fields: [{ kind: 'toggle', key: 'kazoe_yakuman', label: ON }],
     },
     {
         no: '20',
@@ -207,7 +207,7 @@ export const RULE_ITEMS: RuleItem[] = [
     {
         no: '28',
         title: '西入',
-        fields: [{ kind: 'toggle', key: 'nishi_iri', label: `${ON}（サドンデス。東風戦では南入）` }],
+        fields: [{ kind: 'toggle', key: 'nishi_iri', label: `${ON}（サドンデス）` }],
     },
     {
         no: '29',
@@ -244,14 +244,14 @@ export const RULE_ITEMS: RuleItem[] = [
             {
                 kind: 'toggle',
                 key: 'yakuman_pao_is_liability_only',
-                label: '包の対象の役満の分だけを包の者が払う（雀魂）',
+                label: '包の対象の役満の分のみ',
             },
         ],
     },
     {
         no: '',
         title: '親の第一打の記録',
-        fields: [{ kind: 'toggle', key: 'dealer_first_discard_is_tedashi', label: '手出しとして記録する（雀魂）' }],
+        fields: [{ kind: 'toggle', key: 'dealer_first_discard_is_tedashi', label: '手出しとして記録' }],
     },
 ];
 
@@ -259,9 +259,9 @@ export const RULE_ITEMS: RuleItem[] = [
 export const UMA_KEYS = ['uma', 'floating_uma'];
 
 export const PRESET_LABELS: Record<string, string> = {
-    renmei: '連盟（日本プロ麻雀連盟公式ルール）',
+    renmei: '連盟公式',
     saikouisen: '最高位戦',
-    kyoukai: '協会（日本プロ麻雀協会）',
+    kyoukai: '協会',
     wrc: 'WRC',
     tenhou: '天鳳',
     mjsoul: '雀魂',

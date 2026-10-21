@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>麻雀ルール可変シミュレーター</title>
+    <title>麻雀シミュレーター</title>
     <style>
         :root {
             --bg: #14172b;
@@ -35,11 +35,6 @@
             padding: 8px 16px;
             background: var(--panel);
             border-bottom: 1px solid var(--line);
-        }
-
-        header h1 {
-            font-size: 16px;
-            margin: 0 16px 0 0;
         }
 
         button,
@@ -134,12 +129,6 @@
             flex-wrap: wrap;
             gap: 4px 8px;
             align-items: center;
-            margin-top: 4px;
-        }
-
-        .note {
-            color: var(--muted);
-            font-size: 12px;
             margin-top: 4px;
         }
 
@@ -249,7 +238,6 @@
 
 <body>
     <header>
-        <h1>麻雀ルール可変シミュレーター</h1>
         <button data-tab="rule">ルールの設定</button>
         <button data-tab="practice">練習</button>
     </header>

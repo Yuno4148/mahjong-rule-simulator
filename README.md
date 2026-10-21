@@ -6,6 +6,27 @@
 - 要件：[docs/requirements.md](docs/requirements.md)
 - 設計：[docs/design.md](docs/design.md)
 
+## 使い方（Python）
+
+```python
+from riichienv import GameRule, RiichiEnv
+
+env = RiichiEnv(game_mode="4p-half", seed=1, rule="renmei")   # プリセットの名前で渡す
+obs = env.reset()
+while not env.done():
+    actions = {pid: o.legal_actions()[0] for pid, o in obs.items() if o.legal_actions()}
+    obs = env.step(actions)
+print(env.scores(), env.ranks(), env.points())
+
+rule = GameRule.preset("kyoukai")    # 独自ルールはプリセットから項目を書き換えて作る
+rule.aka_dora = True
+rule.save("my_rule.json")            # JSON に保存し、GameRule.load("my_rule.json") で読み込む
+env = RiichiEnv(game_mode="4p-half", seed=1, rule=GameRule.load("my_rule.json"))
+```
+
+プリセットの名前は `renmei`（連盟）、`saikouisen`（最高位戦）、`kyoukai`（協会）、`wrc`、`tenhou`、`mjsoul`。
+設定項目の一覧は [docs/design.md](docs/design.md) の2章にある。
+
 ## 開発環境
 
 ```bash

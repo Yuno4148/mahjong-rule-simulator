@@ -29,6 +29,11 @@ def tid_to_mpsz(tid: int) -> str:
         return f"{num}z"
 
 
+def t34_to_mjai(t34: int) -> str:
+    """MJAI string of a tile type (0-33). Fives are always the ordinary five."""
+    return tid_to_mjai(t34 * 4 + 1 if t34 in (4, 13, 22) else t34 * 4)
+
+
 def tid_to_mjai(tid: int) -> str:
     """
     Convert 136-based tile ID to MJAI string (e.g. E, 5p, 5pr).

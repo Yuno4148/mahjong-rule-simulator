@@ -405,8 +405,8 @@ class MetadataInjector:
 
         waits = []
         for t34 in wait_tids:
-            # Convert 34-tile ID to MJAI string (use *4 to get base 136 ID)
-            waits.append(cvt.tid_to_mjai(t34 * 4))
+            # A wait is a tile type, never a red five.
+            waits.append(cvt.t34_to_mjai(t34))
 
         return waits
 

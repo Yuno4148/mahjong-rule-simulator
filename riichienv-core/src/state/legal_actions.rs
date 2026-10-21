@@ -131,17 +131,12 @@ impl GameState {
             if counts[t34 as usize] != 4 {
                 continue;
             }
-            let lowest = t34 * 4;
+            let mut consume: Vec<u8> = p.hand.iter().copied().filter(|&x| x / 4 == t34).collect();
+            consume.sort();
             let mut hand_post = p.hand.clone();
             hand_post.retain(|&x| x / 4 != t34);
             let mut melds_post = p.melds.clone();
-            melds_post.push(Meld::new(
-                MeldType::Ankan,
-                vec![lowest, lowest + 1, lowest + 2, lowest + 3],
-                false,
-                -1,
-                None,
-            ));
+            melds_post.push(Meld::new(MeldType::Ankan, consume.clone(), false, -1, None));
             let calc_post = HandEvaluator::new(hand_post, melds_post);
             let mut waits_post = calc_post.get_waits_u8();
             waits_post.sort();
@@ -182,8 +177,8 @@ impl GameState {
             }
             legals.push(Action::new(
                 ActionType::Ankan,
-                Some(lowest),
-                vec![lowest, lowest + 1, lowest + 2, lowest + 3],
+                Some(consume[0]),
+                consume,
                 Some(pid),
             ));
         }
@@ -339,14 +334,17 @@ impl GameStateLegalActions for GameState {
                 }
 
                 if !self.players[pid_us].riichi_declared && !self.players[pid_us].riichi_stage {
-                    // Ankan
+                    // Ankan of the four tiles actually held
                     for (t_val, &c) in counts.iter().enumerate() {
                         if c == 4 {
-                            let lowest = (t_val * 4) as u8;
-                            let consume = vec![lowest, lowest + 1, lowest + 2, lowest + 3];
+                            let consume: Vec<u8> = hand
+                                .iter()
+                                .filter(|&&t| t as usize / 4 == t_val)
+                                .copied()
+                                .collect();
                             legals.push(Action::new(
                                 ActionType::Ankan,
-                                Some(lowest),
+                                Some(consume[0]),
                                 consume,
                                 Some(pid),
                             ));

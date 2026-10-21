@@ -6,7 +6,7 @@ import {
     calculateWaits,
     type MeldInput,
     mjaiToTileId,
-    tileIdToMjai,
+    t34ToMjai,
 } from './wasm/bridge';
 import { isWasmReady } from './wasm/loader';
 
@@ -269,7 +269,7 @@ export class GameState {
             if (tileIds.length === expectedLen) {
                 const waits34 = calculateWaits(tileIds, meldInputs);
                 if (Array.isArray(waits34) && waits34.length > 0) {
-                    p.waits = waits34.map((t34) => tileIdToMjai(t34 * 4)).filter((s): s is string => s !== null);
+                    p.waits = waits34.map((t34) => t34ToMjai(t34)).filter((s): s is string => s !== null);
                 }
             }
         }
@@ -562,7 +562,7 @@ export class GameState {
                                 const waits34 = calculateWaits(tileIds, meldInputs);
                                 if (Array.isArray(waits34) && waits34.length > 0) {
                                     p.waits = waits34
-                                        .map((t34) => tileIdToMjai(t34 * 4))
+                                        .map((t34) => t34ToMjai(t34))
                                         .filter((s): s is string => s !== null);
                                 }
                             }

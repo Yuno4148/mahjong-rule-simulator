@@ -33,6 +33,7 @@ export interface ConditionsInput {
     rinshan?: boolean;
     chankan?: boolean;
     tsumo_first_turn?: boolean;
+    renhou?: boolean;
     player_wind?: number;
     round_wind?: number;
     honba?: number;
@@ -61,6 +62,8 @@ export function calculateWaits(tiles136: number[], melds: MeldInput[] = []): num
 
 /**
  * Calculate score for a winning hand.
+ * `ruleJson`: GameRule JSON of a four-player game. Without it the score follows
+ * RiichiEnv (Tenhou values with the double yakuman flags of `conditions`).
  */
 export function calculateScore(
     tiles136: number[],
@@ -69,6 +72,7 @@ export function calculateScore(
     doraIndicators: number[],
     uraIndicators: number[],
     conditions: ConditionsInput,
+    ruleJson?: string,
 ): ScoreResult | null {
     if (!isWasmReady()) return null;
     const wasm = getWasm()!;
@@ -80,6 +84,7 @@ export function calculateScore(
             JSON.stringify(doraIndicators),
             JSON.stringify(uraIndicators),
             JSON.stringify(conditions),
+            ruleJson,
         );
     } catch (e) {
         console.warn('[WASM] calculateScore failed:', e);
@@ -103,13 +108,21 @@ export function mjaiToTileId(mjai: string): number | null {
 
 /**
  * Convert 136-encoding tile ID to MJAI tile string.
+ * `redFives`: whether the game uses red fives (5mr/5pr/5sr).
  */
-export function tileIdToMjai(tid: number): string | null {
+export function tileIdToMjai(tid: number, redFives: boolean): string | null {
     if (!isWasmReady()) return null;
     const wasm = getWasm()!;
     try {
-        return wasm.tile_id_to_mjai(tid);
+        return wasm.tile_id_to_mjai(tid, redFives);
     } catch (_e) {
         return null;
     }
+}
+
+/**
+ * MJAI string of a tile type (34-encoding). A tile type is never a red five.
+ */
+export function t34ToMjai(t34: number): string | null {
+    return tileIdToMjai(t34 * 4, false);
 }

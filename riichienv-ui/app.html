@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>麻雀ルール可変シミュレーター</title>
+    <style>
+        :root {
+            --bg: #14172b;
+            --panel: #1f2440;
+            --line: #39416e;
+            --text: #e8eaf6;
+            --muted: #a3a9cc;
+            --accent: #ffd54f;
+            --error: #ff6b6b;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif;
+            font-size: 14px;
+        }
+
+        header {
+            display: flex;
+            gap: 4px;
+            align-items: center;
+            padding: 8px 16px;
+            background: var(--panel);
+            border-bottom: 1px solid var(--line);
+        }
+
+        header h1 {
+            font-size: 16px;
+            margin: 0 16px 0 0;
+        }
+
+        button,
+        select,
+        input {
+            font: inherit;
+            color: var(--text);
+            background: var(--bg);
+            border: 1px solid var(--line);
+            border-radius: 4px;
+            padding: 4px 8px;
+        }
+
+        button {
+            cursor: pointer;
+        }
+
+        button:hover:not(:disabled) {
+            border-color: var(--accent);
+        }
+
+        button:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+
+        header button.active {
+            background: var(--line);
+            border-color: var(--accent);
+        }
+
+        main {
+            padding: 16px;
+        }
+
+        .toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+
+        .rule-status {
+            margin: 8px 0 16px;
+            color: var(--accent);
+        }
+
+        .rule-status.error {
+            color: var(--error);
+        }
+
+        .rule-form {
+            display: grid;
+            gap: 4px;
+            max-width: 960px;
+        }
+
+        .rule-item {
+            display: grid;
+            grid-template-columns: 220px 1fr;
+            gap: 8px;
+            padding: 8px;
+            background: var(--panel);
+            border-radius: 4px;
+        }
+
+        .rule-title {
+            font-weight: bold;
+        }
+
+        .rule-fields {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 20px;
+            align-items: center;
+        }
+
+        .rule-field {
+            display: inline-flex;
+            gap: 4px;
+            align-items: center;
+        }
+
+        .rule-field input[type="number"],
+        .uma-row input {
+            width: 80px;
+        }
+
+        .uma-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px 8px;
+            align-items: center;
+            margin-top: 4px;
+        }
+
+        .note {
+            color: var(--muted);
+            font-size: 12px;
+            margin-top: 4px;
+        }
+
+        @media (max-width: 640px) {
+            .rule-item {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1>麻雀ルール可変シミュレーター</h1>
+        <button data-tab="rule">ルールの設定</button>
+    </header>
+    <main>
+        <section data-screen="rule" hidden></section>
+    </main>
+    <script src="dist/app.js"></script>
+</body>
+
+</html>

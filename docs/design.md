@@ -13,7 +13,8 @@ RiichiEnv（https://github.com/smly/RiichiEnv 、コミット `479c1fa`、Apache
 | 本体（Rust） | `riichienv-core/` | ルール設定、対局の状態と進行、役・符・点数、観測、順位と順位点 |
 | Python 用の部品（Rust） | `riichienv-python/` | 本体を Python から呼ぶ口（PyO3） |
 | Python のパッケージ | `src/riichienv/` | Python から使う `riichienv` パッケージ |
-| WASM 用の部品・GUI | （後回し） | `riichienv-wasm`・`riichienv-ui` は GUI を作るときに取り込む |
+| WASM 用の部品（Rust） | `riichienv-wasm/` | 本体をブラウザから呼ぶ口（wasm-bindgen） |
+| GUI（TypeScript） | `riichienv-ui/` | ルールの設定、練習、動作確認、牌譜の閲覧の画面 |
 
 学習コードは Python 用の部品を、GUI は WASM 用の部品を通して、同じ本体のルール設定と対局処理を使う。牌譜は MJAI の形でやり取りする。
 
@@ -170,7 +171,7 @@ Python からは、RiichiEnv と同じ関数で対局を進める。違うのは
 - 三人打ちは当面、RiichiEnv の動きのままとする（持ち点35,000、聴牌料2,000、赤あり、ポイントは「basic」）。
 - 人間が練習するときの相手は、いったんデフォルトのままとする。デフォルトは RiichiEnv の既定の相手（合法な行動からランダムに1つを選ぶ）とし、ブラウザの中で動かす。
 
-## 8. GUI（案・確認待ち）
+## 8. GUI
 
 RiichiEnv の GUI（`riichienv-ui`、TypeScript）を土台にし、アーティファクトの「三麻牌譜ビューア」の良い点を取り込む。対局はすべてブラウザの中で、WASM にした本体で進める。ローカルで動かし、外部には公開しない。
 
@@ -189,11 +190,13 @@ RiichiEnv の GUI（`riichienv-ui`、TypeScript）を土台にし、アーティ
 
 ### 8.2 WASM の口
 
-| 口 | すること |
-| --- | --- |
-| ルール | プリセットの一覧と取得、JSON の検証（本体の `GameRule` をそのまま使う） |
-| 対局 | 対局を作る（対局の長さ、seed、ルール）、席ごとの合法な行動の取得、行動を進める、牌譜（MJAI イベント）の取得、点数・順位・ポイントの取得 |
-| 待ち・点数 | 今の口に、ルールを渡す引数を足す（牌譜の閲覧で、ルールどおりの役と点数を表示するため） |
+| 口 | すること | 名前（`riichienv-wasm/src/lib.rs`） |
+| --- | --- | --- |
+| ルール | プリセットの一覧と取得、JSON の検証（本体の `GameRule` をそのまま使う） | `rule_preset_names()`、`rule_preset(name)`、`rule_normalize(json)` |
+| 対局 | 対局を作る（対局の長さ、seed、ルール）、席ごとの合法な行動の取得、行動を進める、牌譜（MJAI イベント）の取得、点数・順位・ポイントの取得 | `new Game(game_mode, seed, rule_json)`、`observe(席)`（合法な行動と、その席に見えるまだ渡していないイベント）、`step(行動の JSON)`、`done()`、`active_players()`、`mjai_log()`、`scores()`、`ranks()`、`points()` |
+| 待ち・点数 | 点数の口に、ルールを渡す引数を足す（牌譜の閲覧で、ルールどおりの役と点数を表示するため）。待ちは牌の形だけで決まりルールに左右されないため、待ちの口は今のままとする（確認待ち）。牌の表記の口には赤ドラの有無を渡す | `calc_score(…, rule_json)`、`calc_waits(…)`、`tile_id_to_mjai(tid, red_fives)` |
+
+対局の口は Python の `RiichiEnv` と同じ進め方にする。各席は `observe` で得た合法な行動から1つを選び、選んだ行動をまとめて `step` に渡す。局と局の間で誰にも合法な行動がないときは、空の行動（`{}`）で `step` を呼ぶ。`observe` が返すイベントは、本体の席ごとの牌譜（他家の手牌とツモを `?` で伏せたもの）である。合法な行動には MJAI の形の表記を添え、画面は牌の番号から表記を作らない（赤5の判断を本体に任せるため）。
 
 ### 8.3 画面
 

@@ -292,6 +292,9 @@ pub struct WinResult {
     pub tsumo_agari_oya: u32,
     pub tsumo_agari_ko: u32,
     pub yaku: Vec<u32>,
+    /// Han of each yaku in `yaku`, in the same order; a yakuman counts 13 for
+    /// each time the rule values it. Empty for three-player hands.
+    pub yaku_han: Vec<u32>,
     pub han: u32,
     pub fu: u32,
     pub pao_payer: Option<u8>,
@@ -319,6 +322,7 @@ impl WinResult {
             tsumo_agari_oya,
             tsumo_agari_ko,
             yaku,
+            yaku_han: Vec::new(),
             han,
             fu,
             pao_payer,

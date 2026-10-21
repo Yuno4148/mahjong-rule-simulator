@@ -183,6 +183,7 @@ impl HandEvaluator3P {
             tsumo_agari_oya: score_res.pay_tsumo_oya,
             tsumo_agari_ko: score_res.pay_tsumo_ko,
             yaku: official_yaku,
+            yaku_han: Vec::new(),
             han: yaku_res.han as u32,
             fu: yaku_res.fu as u32,
             pao_payer: None,

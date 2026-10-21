@@ -99,6 +99,13 @@ fn play_checking(
             .collect();
         s.step(&actions);
         assert!(s.last_error.is_none(), "seed {seed}: {:?}", s.last_error);
+        // The han of each yaku adds up to the han of the win.
+        for res in s.win_results.values().chain(s.last_win_results.values()) {
+            assert_eq!(res.yaku.len(), res.yaku_han.len());
+            if !res.yakuman {
+                assert_eq!(res.yaku_han.iter().sum::<u32>(), res.han, "seed {seed}");
+            }
+        }
     }
     assert!(s.is_done, "seed {seed}: game did not finish");
     s

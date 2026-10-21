@@ -981,6 +981,7 @@ export class GameState {
                     fu: wasmResult.fu,
                     points: points,
                     yaku: wasmResult.yaku,
+                    yaku_han: wasmResult.yaku_han,
                 };
             }
             // If WASM failed, res.score retains its original meta value (fallback)

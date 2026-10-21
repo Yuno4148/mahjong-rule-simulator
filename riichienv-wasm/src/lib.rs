@@ -99,6 +99,8 @@ struct ScoreResult {
     tsumo_agari_oya: u32,
     tsumo_agari_ko: u32,
     yaku: Vec<u32>,
+    /// Han of each yaku in `yaku` (13 for each time a yakuman counts).
+    yaku_han: Vec<u32>,
 }
 
 fn apply_double_yakuman_rules(score: &mut ScoreResult, conditions: &ConditionsInput) {
@@ -107,13 +109,17 @@ fn apply_double_yakuman_rules(score: &mut ScoreResult, conditions: &ConditionsIn
     }
 
     let mut cap = 0u32;
-    for &y in &score.yaku {
-        match y {
-            yaku::ID_JUNSEI_CHUUREN if !conditions.is_junsei_chuurenpoutou_double => cap += 13,
-            yaku::ID_SUANKO_TANKI if !conditions.is_suuankou_tanki_double => cap += 13,
-            yaku::ID_KOKUSHI_13 if !conditions.is_kokushi_musou_13machi_double => cap += 13,
-            yaku::ID_DAISUUSHI if !conditions.is_daisuushii_double => cap += 13,
-            _ => {}
+    for (&y, han) in score.yaku.iter().zip(score.yaku_han.iter_mut()) {
+        let single = match y {
+            yaku::ID_JUNSEI_CHUUREN => !conditions.is_junsei_chuurenpoutou_double,
+            yaku::ID_SUANKO_TANKI => !conditions.is_suuankou_tanki_double,
+            yaku::ID_KOKUSHI_13 => !conditions.is_kokushi_musou_13machi_double,
+            yaku::ID_DAISUUSHI => !conditions.is_daisuushii_double,
+            _ => false,
+        };
+        if single {
+            cap += 13;
+            *han = 13;
         }
     }
 
@@ -223,6 +229,7 @@ fn score_hand(
         tsumo_agari_oya: result.tsumo_agari_oya,
         tsumo_agari_ko: result.tsumo_agari_ko,
         yaku: result.yaku,
+        yaku_han: result.yaku_han,
     };
     // A rule already applies its own double yakuman settings.
     if rule.is_none() {
@@ -450,6 +457,7 @@ mod tests {
             tsumo_agari_oya: 32000,
             tsumo_agari_ko: 16000,
             yaku: vec![yaku_id],
+            yaku_han: vec![26],
         }
     }
 
@@ -464,6 +472,7 @@ mod tests {
         apply_double_yakuman_rules(&mut score, &conditions);
 
         assert_eq!(score.han, 13);
+        assert_eq!(score.yaku_han, vec![13]);
         assert_eq!(score.ron_agari, 32000);
     }
 
@@ -479,6 +488,7 @@ mod tests {
         apply_double_yakuman_rules(&mut score, &conditions);
 
         assert_eq!(score.han, 26);
+        assert_eq!(score.yaku_han, vec![26]);
         assert_eq!(score.ron_agari, 64000);
     }
 
@@ -505,6 +515,7 @@ mod tests {
         // Tenhou: red five counted, 4 han 30 fu without kiriage.
         let tenhou = riichi_pinfu_ron(Some(&preset_json("tenhou")));
         assert_eq!((tenhou.han, tenhou.fu, tenhou.ron_agari), (4, 30, 7700));
+        assert_eq!(tenhou.yaku_han.iter().sum::<u32>(), 4);
         assert_eq!(riichi_pinfu_ron(None).ron_agari, 7700);
 
         // Saikouisen: no red fives, so 3 han.

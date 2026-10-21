@@ -11,6 +11,7 @@ export interface MjaiEvent {
             fu: number;
             points: number;
             yaku: number[];
+            yaku_han?: number[];
         };
         [key: string]: any;
     };

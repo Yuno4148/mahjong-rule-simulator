@@ -243,6 +243,7 @@ class WinResult:
     tsumo_agari_oya: int
     tsumo_agari_ko: int
     yaku: list[int]
+    yaku_han: list[int]
     han: int
     fu: int
     pao_payer: int | None

@@ -16,6 +16,8 @@ export interface ScoreResult {
     tsumo_agari_oya: number;
     tsumo_agari_ko: number;
     yaku: number[];
+    /** Han of each yaku in `yaku` (13 for each time a yakuman counts). */
+    yaku_han: number[];
 }
 
 export interface MeldInput {

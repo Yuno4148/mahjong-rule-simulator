@@ -192,8 +192,21 @@ pub struct YakuResult {
     pub han: u8,
     pub fu: u8,
     pub yaku_ids: Vec<u32>,
+    /// Han of each regular yaku (and dora) in `yaku_ids`, in the same order.
+    /// Yakuman are counted by `yakuman_count` instead.
+    pub yaku_han: Vec<u8>,
+    /// Recorded by the three-player evaluation only.
     pub yaku_names: Vec<String>,
     pub yakuman_count: u8,
+}
+
+impl YakuResult {
+    /// Count a regular yaku, or dora of one kind, worth `han`.
+    fn add(&mut self, id: u32, han: u8) {
+        self.han += han;
+        self.yaku_ids.push(id);
+        self.yaku_han.push(han);
+    }
 }
 
 #[derive(Debug)]
@@ -281,14 +294,10 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                 best_res.han += 26;
                 best_res.yakuman_count += 2;
                 best_res.yaku_ids.push(ID_KOKUSHI_13);
-                best_res
-                    .yaku_names
-                    .push("Kokushi Musou 13-wait".to_string());
             } else {
                 best_res.han += 13;
                 best_res.yakuman_count += 1;
                 best_res.yaku_ids.push(ID_KOKUSHI);
-                best_res.yaku_names.push("Kokushi Musou".to_string());
             }
             return best_res;
         }
@@ -296,29 +305,19 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
             if best_res.yakuman_count > 0 {
                 return best_res;
             }
-            best_res.han = 2;
             best_res.fu = 25;
-            best_res.yaku_ids.push(ID_CHITOITSU);
-            best_res.yaku_names.push("Chiitoitsu".to_string());
+            best_res.add(ID_CHITOITSU, 2);
 
             if is_tanyao(hand, melds) {
-                best_res.han += 1;
-                best_res.yaku_ids.push(12);
-                best_res.yaku_names.push("Tanyao".to_string());
+                best_res.add(ID_TANYAO, 1);
             }
             if is_chinitsu(hand, melds) {
-                best_res.han += 6;
-                best_res.yaku_ids.push(29);
-                best_res.yaku_names.push("Chinitsu".to_string());
+                best_res.add(ID_CHINITSU, 6);
             } else if is_honitsu(hand, melds) {
-                best_res.han += 3;
-                best_res.yaku_ids.push(27);
-                best_res.yaku_names.push("Honitsu".to_string());
+                best_res.add(ID_HONITSU, 3);
             }
             if is_honroutou(hand, melds) {
-                best_res.han += 2;
-                best_res.yaku_ids.push(24);
-                best_res.yaku_names.push("Honroutou".to_string());
+                best_res.add(ID_HONROUTO, 2);
             }
 
             apply_static_yaku(&mut best_res, ctx);
@@ -367,16 +366,12 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
 
             // Tanyao
             if is_tanyao(hand, melds) && (ctx.is_menzen || ctx.kuitan) {
-                res.han += 1;
-                res.yaku_ids.push(ID_TANYAO); // Corrected to 12
-                res.yaku_names.push("Tanyao".to_string());
+                res.add(ID_TANYAO, 1);
             }
 
             // Pinfu check
             if check_pinfu(div, melds, ctx, wg_idx, win_tile) {
-                res.han += 1;
-                res.yaku_ids.push(ID_PINFU);
-                res.yaku_names.push("Pinfu".to_string());
+                res.add(ID_PINFU, 1);
                 res.fu = if ctx.is_tsumo { 20 } else { 30 };
             } else {
                 res.fu = calculate_fu_with_waiting(div, melds, ctx, wg_idx, win_tile);
@@ -396,7 +391,6 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                         .filter(|m| m.tiles[0] == t && m.meld_type != crate::types::MeldType::Chi)
                         .count();
                 if count > 0 {
-                    res.han += count as u8;
                     let id = match t {
                         31 => ID_HAKU,
                         32 => ID_HATSU,
@@ -411,8 +405,7 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                             } // Jikaze iteration
                         }
                     };
-                    res.yaku_ids.push(id);
-                    res.yaku_names.push("Yakuhai".to_string());
+                    res.add(id, count as u8);
                 }
             }
 
@@ -446,9 +439,7 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                     + (if div.head == 32 { 1 } else { 0 })
                     + (if div.head == 33 { 1 } else { 0 });
                 if dragon_koutsu_count == 2 && dragon_pair_count == 1 {
-                    res.han += 2;
-                    res.yaku_ids.push(ID_SHOSANGEN);
-                    res.yaku_names.push("Shousangen".to_string());
+                    res.add(ID_SHOSANGEN, 2);
                 }
             }
 
@@ -463,9 +454,7 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                     .filter(|m| m.meld_type != crate::types::MeldType::Chi)
                     .count();
             if koutsu_total == 4 {
-                res.han += 2;
-                res.yaku_ids.push(ID_TOITOI);
-                res.yaku_names.push("Toitoi".to_string());
+                res.add(ID_TOITOI, 2);
             }
 
             // San Ankou
@@ -485,9 +474,7 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                 }
             }
             if closed_koutsu_count == 3 {
-                res.han += 2;
-                res.yaku_ids.push(ID_SANANKOU);
-                res.yaku_names.push("San Ankou".to_string());
+                res.add(ID_SANANKOU, 2);
             }
 
             // San Kantsu
@@ -500,9 +487,7 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                 })
                 .count();
             if kantsu_count == 3 {
-                res.han += 2;
-                res.yaku_ids.push(ID_SANKANTSU);
-                res.yaku_names.push("San Kantsu".to_string());
+                res.add(ID_SANKANTSU, 2);
             }
 
             // Iipeiko / Ryanpeikou (Closed only)
@@ -525,57 +510,37 @@ pub fn calculate_yaku(hand: &Hand, melds: &[Meld], ctx: &YakuContext, win_tile: 
                     }
                 }
                 if identical_pairs == 2 {
-                    res.han += 3;
-                    res.yaku_ids.push(ID_RYANPEIKO);
-                    res.yaku_names.push("Ryanpeikou".to_string());
+                    res.add(ID_RYANPEIKO, 3);
                 } else if identical_pairs == 1 {
-                    res.han += 1;
-                    res.yaku_ids.push(ID_IPEIKO);
-                    res.yaku_names.push("Iipeiko".to_string());
+                    res.add(ID_IPEIKO, 1);
                 }
             }
 
             // Ittsu / Sanshoku Doujun
             if check_ittsu(div, melds) {
-                res.han += if ctx.is_menzen { 2 } else { 1 };
-                res.yaku_ids.push(ID_ITTSU);
-                res.yaku_names.push("Ittsu".to_string());
+                res.add(ID_ITTSU, if ctx.is_menzen { 2 } else { 1 });
             }
             if is_sanshoku_doujun(div, melds) {
-                res.han += if ctx.is_menzen { 2 } else { 1 };
-                res.yaku_ids.push(ID_SANSHOKU);
-                res.yaku_names.push("Sanshoku Doujun".to_string());
+                res.add(ID_SANSHOKU, if ctx.is_menzen { 2 } else { 1 });
             }
             if is_sanshoku_doukou(div, melds) {
-                res.han += 2;
-                res.yaku_ids.push(ID_SANSHOKU_DOKO);
-                res.yaku_names.push("Sanshoku Doukou".to_string());
+                res.add(ID_SANSHOKU_DOKO, 2);
             }
 
             // Honitsu / Chinitsu
             if is_chinitsu(hand, melds) {
-                res.han += if ctx.is_menzen { 6 } else { 5 };
-                res.yaku_ids.push(ID_CHINITSU);
-                res.yaku_names.push("Chinitsu".to_string());
+                res.add(ID_CHINITSU, if ctx.is_menzen { 6 } else { 5 });
             } else if is_honitsu(hand, melds) {
-                res.han += if ctx.is_menzen { 3 } else { 2 };
-                res.yaku_ids.push(ID_HONITSU);
-                res.yaku_names.push("Honitsu".to_string());
+                res.add(ID_HONITSU, if ctx.is_menzen { 3 } else { 2 });
             }
 
             // Chantai / Junchan / Honroutou
             if is_honroutou(hand, melds) {
-                res.han += 2;
-                res.yaku_ids.push(ID_HONROUTO);
-                res.yaku_names.push("Honroutou".to_string());
+                res.add(ID_HONROUTO, 2);
             } else if is_junchan(div, melds) {
-                res.han += if ctx.is_menzen { 3 } else { 2 };
-                res.yaku_ids.push(ID_JUNCHAN);
-                res.yaku_names.push("Junchan".to_string());
+                res.add(ID_JUNCHAN, if ctx.is_menzen { 3 } else { 2 });
             } else if is_chantai(div, melds) {
-                res.han += if ctx.is_menzen { 2 } else { 1 };
-                res.yaku_ids.push(ID_CHANTA);
-                res.yaku_names.push("Chantai".to_string());
+                res.add(ID_CHANTA, if ctx.is_menzen { 2 } else { 1 });
             }
 
             // Static Yaku and Dora are handled by apply_static_yaku (already called at start of loop)
@@ -877,49 +842,38 @@ fn is_chinitsu(hand: &Hand, melds: &[Meld]) -> bool {
 fn apply_static_yaku(res: &mut YakuResult, ctx: &YakuContext) {
     // Riichi
     if ctx.is_reach && !ctx.is_daburu_reach {
-        res.han += 1;
-        res.yaku_ids.push(ID_RIICHI);
+        res.add(ID_RIICHI, 1);
     }
     if ctx.is_daburu_reach {
-        res.han += 2;
-        res.yaku_ids.push(ID_DOUBLE_RIICHI);
+        res.add(ID_DOUBLE_RIICHI, 2);
     }
     if ctx.is_ippatsu {
-        res.han += 1;
-        res.yaku_ids.push(ID_IPPATSU);
+        res.add(ID_IPPATSU, 1);
     }
     if ctx.is_menzen && ctx.is_tsumo {
-        res.han += 1;
-        res.yaku_ids.push(ID_TSUMO);
+        res.add(ID_TSUMO, 1);
     }
     if ctx.is_haitei && ctx.is_tsumo {
-        res.han += 1;
-        res.yaku_ids.push(ID_HAITEI);
+        res.add(ID_HAITEI, 1);
     }
     if ctx.is_houtei && !ctx.is_tsumo {
-        res.han += 1;
-        res.yaku_ids.push(ID_HOUTEI);
+        res.add(ID_HOUTEI, 1);
     }
     if ctx.is_rinshan && ctx.is_tsumo {
-        res.han += 1;
-        res.yaku_ids.push(ID_RINSHAN);
+        res.add(ID_RINSHAN, 1);
     }
     if ctx.is_chankan && !ctx.is_tsumo {
-        res.han += 1;
-        res.yaku_ids.push(ID_CHANKAN);
+        res.add(ID_CHANKAN, 1);
     }
 
     if ctx.dora_count > 0 {
-        res.han += ctx.dora_count;
-        res.yaku_ids.push(ID_DORA);
+        res.add(ID_DORA, ctx.dora_count);
     }
     if ctx.aka_dora > 0 {
-        res.han += ctx.aka_dora;
-        res.yaku_ids.push(ID_AKADORA);
+        res.add(ID_AKADORA, ctx.aka_dora);
     }
     if ctx.ura_dora_count > 0 {
-        res.han += ctx.ura_dora_count;
-        res.yaku_ids.push(ID_URADORA);
+        res.add(ID_URADORA, ctx.ura_dora_count);
     }
 }
 
@@ -944,21 +898,18 @@ fn apply_yakuman(
     if is_tsuu_iisou(hand, melds) {
         yakuman_count += 1;
         res.yaku_ids.push(ID_TSUISO);
-        res.yaku_names.push("Tsuu iisou".to_string());
     }
 
     // Chinroutou (All Terminals)
     if is_chinroutou(hand, melds) {
         yakuman_count += 1;
         res.yaku_ids.push(ID_CHINROUTO);
-        res.yaku_names.push("Chinroutou".to_string());
     }
 
     // Ryuu iisou (All Green)
     if is_ryuu_iisou(hand, melds) {
         yakuman_count += 1;
         res.yaku_ids.push(ID_RYUISOU);
-        res.yaku_names.push("Ryuu iisou".to_string());
     }
 
     // Su Kantsu (Four Kans)
@@ -974,7 +925,6 @@ fn apply_yakuman(
     {
         yakuman_count += 1;
         res.yaku_ids.push(ID_SUKANTSU);
-        res.yaku_names.push("Su Kantsu".to_string());
     }
 
     // Chuuren Poutou
@@ -985,11 +935,9 @@ fn apply_yakuman(
             if is_9_wait {
                 yakuman_count += 2;
                 res.yaku_ids.push(ID_JUNSEI_CHUUREN);
-                res.yaku_names.push("Chuuren Poutou 9-wait".to_string());
             } else {
                 yakuman_count += 1;
                 res.yaku_ids.push(ID_CHUUREN);
-                res.yaku_names.push("Chuuren Poutou".to_string());
             }
         }
     }
@@ -1000,11 +948,9 @@ fn apply_yakuman(
             // Oya (East)
             yakuman_count += 1;
             res.yaku_ids.push(ID_TENHO);
-            res.yaku_names.push("Tenhou".to_string());
         } else {
             yakuman_count += 1;
             res.yaku_ids.push(ID_CHIHO);
-            res.yaku_names.push("Chiihou".to_string());
         }
     }
 
@@ -1028,11 +974,9 @@ fn apply_yakuman(
         if wg_idx.is_none() {
             yakuman_count += 2;
             res.yaku_ids.push(ID_SUANKO_TANKI); // Su Ankou Tanki
-            res.yaku_names.push("Su Ankou Tanki".to_string());
         } else {
             yakuman_count += 1;
             res.yaku_ids.push(ID_SUANKO);
-            res.yaku_names.push("Su Ankou".to_string());
         }
     }
 
@@ -1053,7 +997,6 @@ fn apply_yakuman(
     if haku_koutsu && hatsu_koutsu && chun_koutsu {
         yakuman_count += 1;
         res.yaku_ids.push(ID_DAISANGEN);
-        res.yaku_names.push("Daisangen".to_string());
     }
 
     // Winds
@@ -1075,11 +1018,9 @@ fn apply_yakuman(
     if wind_koutsu_count == 4 {
         yakuman_count += 2; // Double Yakuman
         res.yaku_ids.push(ID_DAISUUSHI);
-        res.yaku_names.push("Daisushii".to_string());
     } else if wind_koutsu_count == 3 && wind_pair_count == 1 {
         yakuman_count += 1;
         res.yaku_ids.push(ID_SHOUSUUSHI);
-        res.yaku_names.push("Shousushii".to_string());
     }
 
     if yakuman_count > 0 {

@@ -175,6 +175,7 @@ impl HandEvaluator {
         let mut han = yaku_res.han as u32;
         let fu = yaku_res.fu as u32;
         let mut yaku_ids = yaku_res.yaku_ids;
+        let mut yaku_han: Vec<u32> = yaku_res.yaku_han.iter().map(|&h| h as u32).collect();
         let mut yakuman_multiple: u32 = yaku_ids
             .iter()
             .filter(|&&id| yaku::is_yakuman_id(id))
@@ -188,8 +189,10 @@ impl HandEvaluator {
                 Renhou::Mangan | Renhou::Baiman => {
                     // A yakuman hand does not count regular yaku.
                     if !is_yakuman {
-                        han += if rule.renhou == Renhou::Mangan { 4 } else { 8 };
+                        let renhou_han = if rule.renhou == Renhou::Mangan { 4 } else { 8 };
+                        han += renhou_han;
                         yaku_ids.push(yaku::ID_RENHOU);
+                        yaku_han.push(renhou_han);
                     }
                 }
                 Renhou::Yakuman => {
@@ -212,6 +215,12 @@ impl HandEvaluator {
         } else {
             han
         };
+        if is_yakuman {
+            yaku_han = yaku_ids
+                .iter()
+                .map(|&id| 13 * rule.yakuman_value(id))
+                .collect();
+        }
         let has_yaku = yaku_ids
             .iter()
             .any(|&id| id != yaku::ID_DORA && id != yaku::ID_AKADORA && id != yaku::ID_URADORA);
@@ -237,6 +246,7 @@ impl HandEvaluator {
             tsumo_agari_oya: score_res.pay_tsumo_oya,
             tsumo_agari_ko: score_res.pay_tsumo_ko,
             yaku: yaku_ids,
+            yaku_han,
             han,
             fu,
             pao_payer: None,

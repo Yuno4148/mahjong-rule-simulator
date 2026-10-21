@@ -224,8 +224,10 @@ export class ResultRenderer {
             } else {
                 // 4. Yaku List - Updated Style
                 if (score.yaku && score.yaku.length > 0) {
-                    // Sort by ID ascending (copy to avoid mutation)
-                    const sortedYaku = [...score.yaku].sort((a: number, b: number) => a - b);
+                    // Pair each yaku with its han when known, sorted by ID ascending
+                    const sortedYaku = score.yaku
+                        .map((id: number, i: number) => [id, score.yaku_han?.[i]])
+                        .sort((a: number[], b: number[]) => a[0] - b[0]);
 
                     const yakuList = document.createElement('ul');
                     yakuList.className = 're-yaku-list';
@@ -241,9 +243,21 @@ export class ResultRenderer {
                         lineHeight: '1.8',
                     });
 
-                    sortedYaku.forEach((yId: number) => {
+                    sortedYaku.forEach(([yId, yHan]: number[]) => {
                         const li = document.createElement('li');
-                        li.textContent = YAKU_MAP[yId] || `役 ${yId}`;
+                        Object.assign(li.style, {
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            breakInside: 'avoid',
+                        });
+                        const name = document.createElement('span');
+                        name.textContent = YAKU_MAP[yId] || `役 ${yId}`;
+                        li.appendChild(name);
+                        if (yHan !== undefined) {
+                            const han = document.createElement('span');
+                            han.textContent = ResultRenderer.hanText(yHan, !!score.yakuman);
+                            li.appendChild(han);
+                        }
                         li.style.borderBottom = '1px dotted #555';
                         li.style.marginBottom = '5px';
                         yakuList.appendChild(li);
@@ -464,6 +478,13 @@ export class ResultRenderer {
         btn.appendChild(svg);
 
         return btn;
+    }
+
+    /** Han of one yaku; in a yakuman win each yakuman counts 13 for each time it counts. */
+    private static hanText(han: number, yakuman: boolean): string {
+        if (!yakuman) return `${han}翻`;
+        const times = han / 13;
+        return times === 1 ? '役満' : times === 2 ? 'ダブル役満' : `${times}倍役満`;
     }
 
     private static getLimitInfo(

@@ -1395,3 +1395,104 @@ fn item29_leftover_deposit() {
     assert_eq!(scores(&s), sc);
     assert_eq!(s.riichi_sticks, 2, "nobody receives the deposit");
 }
+
+// ---------------------------------------------------------------------------
+// Han of each yaku in a win result
+// ---------------------------------------------------------------------------
+
+fn han_by_yaku(res: &riichienv_core::types::WinResult) -> HashMap<u32, u32> {
+    assert_eq!(res.yaku.len(), res.yaku_han.len());
+    res.yaku
+        .iter()
+        .copied()
+        .zip(res.yaku_han.iter().copied())
+        .collect()
+}
+
+#[test]
+fn win_result_gives_the_han_of_each_yaku() {
+    let tenhou = GameRule::default_tenhou();
+    // Riichi, tanyao, pinfu, three dora (indicator 4p) and a red 5p, ron on 4s.
+    let res = eval(
+        "234m406p678s23s55p",
+        vec![],
+        id(21, 3),
+        riichi_ron(),
+        vec![id(12, 0)],
+        vec![],
+        &tenhou,
+    );
+    let expected = HashMap::from([
+        (yaku::ID_RIICHI, 1),
+        (yaku::ID_TANYAO, 1),
+        (yaku::ID_PINFU, 1),
+        (yaku::ID_DORA, 3),
+        (yaku::ID_AKADORA, 1),
+    ]);
+    assert_eq!(han_by_yaku(&res), expected);
+    assert_eq!(res.han, 7);
+
+    // Open hand: haku, ittsu and honitsu lose a han (honitsu 2, ittsu 1).
+    let res = eval(
+        "123m456m789m1z",
+        vec![pon(31, 1)],
+        id(27, 3),
+        Conditions {
+            player_wind: Wind::South,
+            ..Default::default()
+        },
+        vec![],
+        vec![],
+        &tenhou,
+    );
+    let expected = HashMap::from([
+        (yaku::ID_HAKU, 1),
+        (yaku::ID_ITTSU, 1),
+        (yaku::ID_HONITSU, 2),
+    ]);
+    assert_eq!(han_by_yaku(&res), expected);
+    assert_eq!(res.han, 4);
+
+    // A yakuman counts 13 for each time the rule values it.
+    let tanki = |rule: &GameRule| {
+        let res = eval(
+            "111m222m333m444p5p",
+            vec![],
+            id(13, 3),
+            Conditions {
+                player_wind: Wind::South,
+                ..Default::default()
+            },
+            vec![],
+            vec![],
+            rule,
+        );
+        han_by_yaku(&res)[&yaku::ID_SUANKO_TANKI]
+    };
+    assert_eq!(tanki(&tenhou), 13);
+    assert_eq!(tanki(&GameRule::default_mjsoul()), 26);
+
+    // Renhou of 4 or 8 han.
+    let cond = Conditions {
+        renhou: true,
+        player_wind: Wind::South,
+        ..Default::default()
+    };
+    for (renhou, han) in [(Renhou::Mangan, 4), (Renhou::Baiman, 8)] {
+        let rule = GameRule {
+            renhou,
+            ..GameRule::default_wrc()
+        };
+        let res = eval(
+            "234m456p678s23s55p",
+            vec![],
+            id(21, 3),
+            cond.clone(),
+            vec![],
+            vec![],
+            &rule,
+        );
+        assert_eq!(han_by_yaku(&res)[&yaku::ID_RENHOU], han);
+        assert_eq!(res.yaku_han.iter().sum::<u32>(), res.han);
+    }
+}

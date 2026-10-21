@@ -106,9 +106,7 @@ export abstract class BaseViewer {
             width: `${layoutInfo.viewAreaWidth}px`,
             height: `${layoutInfo.viewAreaHeight}px`,
             position: 'relative',
-            backgroundColor: layoutInfo.controlsPlacement === 'overlay' ? '#000' : undefined,
             flexShrink: '0',
-            overflow: layoutInfo.controlsPlacement === 'overlay' ? 'hidden' : undefined,
             outline: 'none',
         });
         viewArea.tabIndex = 0;
@@ -124,17 +122,7 @@ export abstract class BaseViewer {
             justifyContent: 'center',
             zIndex: '500',
         });
-        if (layoutInfo.controlsPlacement === 'overlay') {
-            Object.assign(controls.style, {
-                position: 'absolute',
-                bottom: '20%',
-                right: '20%',
-                maxWidth: '360px',
-            });
-            viewArea.appendChild(controls);
-        } else {
-            contentWrapper.appendChild(controls);
-        }
+        contentWrapper.appendChild(controls);
 
         // Debug panel
         this.debugPanel = document.createElement('div');
@@ -163,10 +151,7 @@ export abstract class BaseViewer {
         this.updateImmediate();
     }
 
-    /**
-     * Return layout dimensions, and whether the controls sit below the table or
-     * over it. Called before viewArea is created.
-     */
+    /** Return layout dimensions. Called before viewArea is created. */
     protected abstract getLayoutInfo(
         gc: GameConfig,
         log: MjaiEvent[],
@@ -175,7 +160,6 @@ export abstract class BaseViewer {
         contentHeight: number;
         viewAreaWidth: number;
         viewAreaHeight: number;
-        controlsPlacement: 'below' | 'overlay';
     };
 
     /** Create and return the renderer, attached to the given viewArea. */

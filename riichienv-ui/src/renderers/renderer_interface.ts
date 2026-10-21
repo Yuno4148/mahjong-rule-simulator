@@ -19,7 +19,4 @@ export interface IRenderer {
 
     /** Render the current board state. */
     render(state: BoardState, debugPanel?: HTMLElement): void;
-
-    /** Optional: resize the rendered board to fit a given width. */
-    resize?(width: number): void;
 }

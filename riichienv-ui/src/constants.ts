@@ -76,7 +76,6 @@ export const CALL_LABELS: { [key: string]: string } = {
 
 export const COLORS = {
     // Felt table: a radial gradient from the centre to the edge, inside a dark rim.
-    boardBackground: '#1d5642',
     boardCenter: '#25684f',
     boardEdge: '#123b2f',
     boardRim: '#0b2620',
@@ -88,30 +87,6 @@ export const COLORS = {
     centerInfoHover: 'rgba(5, 22, 17, 0.88)',
 
     highlightBoard: '#0f1744',
-    highlightButton: '#2a3c85',
-    activeButtonBg: '#0f1744',
 
     tableBorder: '#2a3c85',
-    text: '#ffffff',
-    activePlayerBar: '#ffd700',
-
-    riverContainer: '#fff',
-
-    callChiiBg: 'rgba(34, 139, 34, 0.85)',
-    callPonBg: 'rgba(30, 80, 180, 0.85)',
-    callKanBg: 'rgba(120, 50, 180, 0.85)',
-    callReachBg: 'rgba(220, 120, 20, 0.90)',
-    callHoraBg: 'rgba(200, 30, 30, 0.90)',
-    callDefaultBg: 'rgba(0, 0, 0, 0.6)',
-};
-
-export const CALL_TYPES: { [key: string]: { label: string; cssClass?: string } } = {
-    chi: { label: 'Chii', cssClass: 'call-chii' },
-    pon: { label: 'Pon', cssClass: 'call-pon' },
-    kan: { label: 'Kan', cssClass: 'call-kan' },
-    ankan: { label: 'Kan', cssClass: 'call-kan' },
-    daiminkan: { label: 'Kan', cssClass: 'call-kan' },
-    kakan: { label: 'Kan', cssClass: 'call-kan' },
-    reach: { label: 'Riichi', cssClass: 'call-reach' },
-    kita: { label: 'Pei', cssClass: 'call-kan' },
 };

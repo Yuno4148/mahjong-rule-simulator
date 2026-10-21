@@ -9,17 +9,17 @@ A standalone, web-based UI for RiichiEnv featuring 2D/3D replay viewers and a li
   - `src/riichi_viewer.ts`: High-level API (`RiichiViewer.mount()`) with event system.
   - `src/base_viewer.ts`: Abstract base class shared by `Viewer` (2D) and `Viewer3D`.
   - `src/viewer.ts`: 2D replay viewer.
-  - `src/viewer_3d.ts`: 3D replay viewer.
+  - `src/viewer_3d.ts`: 3D replay viewer (the 2D viewer with `renderer_3d.ts`).
   - `src/live_viewer.ts`: Live game viewer (incremental event processing).
   - `src/live_controller.ts`: Keyboard/UI controller for live mode.
   - `src/game_state.ts`: Game state management with WASM-accelerated wait calculation.
   - `src/config.ts`: Layout configuration for 3P/4P games.
   - `src/renderers/`: Renderer implementations.
     - `renderer_2d.ts`: 2D renderer.
-    - `renderer_3d.ts`: 3D renderer (CSS 3D transforms).
-    - `tile_renderer.ts`, `hand_renderer.ts`, `river_renderer.ts`, `center_renderer.ts`, `info_renderer.ts`, `result_renderer.ts`: Sub-renderers.
+    - `renderer_3d.ts`: 3D renderer: the 2D board tilted, with its text parts kept flat.
+    - `tile_renderer.ts`, `hand_renderer.ts`, `river_renderer.ts`, `center_renderer.ts`, `result_renderer.ts`: Sub-renderers.
   - `src/wasm/`: WASM integration layer (`loader.ts`, `bridge.ts`).
-  - `src/styles.ts`, `src/styles_3d.ts`: CSS styles for 2D/3D modes.
+  - `src/styles.ts`: CSS styles.
 - `riichienv-mahjong-tiles-regular/`: SVG tile assets.
 - `scripts/`: Build scripts (`gen_tiles.js`, `gen_sprite.js`, `build-wasm.sh`, `compress.js`).
 - `dist/viewer.js`: Bundled IIFE format (registers globals on `window`).

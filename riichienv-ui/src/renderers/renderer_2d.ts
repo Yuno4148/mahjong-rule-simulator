@@ -11,9 +11,11 @@ import { TileRenderer } from './tile_renderer';
 
 export class Renderer2D implements IRenderer {
     container: HTMLElement;
-    private boardElement: HTMLElement | null = null;
+    protected boardElement: HTMLElement | null = null;
     private layout: LayoutConfig;
     viewpoint: number = 0;
+    /** Transform of the board, centred in the container; Renderer3D adds the tilt. */
+    protected boardTransform = 'translate(-50%, -50%)';
 
     // Persistent DOM slots to avoid full destruction/rebuild
     private centerSlot: HTMLElement | null = null;
@@ -39,12 +41,6 @@ export class Renderer2D implements IRenderer {
     onViewpointChange: ((pIdx: number) => void) | null = null;
     onCenterClick: (() => void) | null = null;
 
-    resize(width: number) {
-        if (!this.boardElement) return;
-        const scale = width / this.layout.boardSize;
-        this.boardElement.style.transform = `translate(-50%, -50%) scale(${scale})`;
-    }
-
     /** Ensure persistent board structure exists. Creates slots on first call. Rebuilds if player count changes. */
     private ensureBoardStructure(pc: number): void {
         if (this.boardElement && this.centerSlot && this.playerWrappers.length === pc) return;
@@ -69,8 +65,7 @@ export class Renderer2D implements IRenderer {
                 position: 'absolute',
                 top: '50%',
                 left: '50%',
-                transform: 'translate(-50%, -50%)',
-                transformOrigin: 'center center',
+                transform: this.boardTransform,
             });
             this.container.appendChild(this.boardElement);
         }
@@ -167,8 +162,10 @@ export class Renderer2D implements IRenderer {
         state.players.forEach((p, i) => {
             const relIndex = (i - this.viewpoint + pc) % pc;
 
-            // Update wrapper transform (may change with viewpoint)
-            this.playerWrappers[i].style.transform = `rotate(${angles[relIndex]}deg)`;
+            // Update wrapper transform (may change with viewpoint). The parts of
+            // the seat inherit its angle as --seat-angle (read by Renderer3D).
+            this.playerWrappers[i].style.setProperty('--seat-angle', `${angles[relIndex]}deg`);
+            this.playerWrappers[i].style.transform = 'rotate(var(--seat-angle))';
 
             // Build new content for the player div
             const children: HTMLElement[] = [];
@@ -205,6 +202,7 @@ export class Renderer2D implements IRenderer {
             // Wait Indicator Logic
             if (p.waits && p.waits.length > 0) {
                 const wDiv = document.createElement('div');
+                wDiv.className = 'wait-indicator';
                 Object.assign(wDiv.style, {
                     position: 'absolute',
                     top: '130px',

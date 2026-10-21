@@ -5,7 +5,7 @@ import type { IRenderer } from './renderers/renderer_interface';
 import type { MjaiEvent, PlayerConfig } from './types';
 
 export class Viewer extends BaseViewer {
-    /** Create a Viewer from an HTMLElement directly (no URL parsing, no containerId). */
+    /** Create a viewer of this class from an HTMLElement directly (no URL parsing, no containerId). */
     static fromElement(
         el: HTMLElement,
         log: MjaiEvent[],
@@ -20,7 +20,8 @@ export class Viewer extends BaseViewer {
         Viewer._pendingElement = el;
         Viewer._pendingPlayers = players;
         try {
-            return new Viewer('__fromElement__', log, initialStep, perspective, freeze, config, layout, players);
+            // biome-ignore lint/complexity/noThisInStatic: Viewer3D.fromElement creates a Viewer3D.
+            return new this('__fromElement__', log, initialStep, perspective, freeze, config, layout, players);
         } finally {
             Viewer._pendingElement = undefined;
             Viewer._pendingLayout = undefined;
@@ -78,19 +79,22 @@ export class Viewer extends BaseViewer {
         }
     }
 
+    /** The layout given to the constructor, or the one for the player count. */
+    protected static layoutFor(gc: GameConfig): LayoutConfig {
+        return Viewer._pendingLayout ?? (gc.playerCount === 3 ? createLayoutConfig3P() : createLayoutConfig4P());
+    }
+
     protected getLayoutInfo(gc: GameConfig, _log: MjaiEvent[]) {
-        const lc = Viewer._pendingLayout ?? (gc.playerCount === 3 ? createLayoutConfig3P() : createLayoutConfig4P());
+        const lc = Viewer.layoutFor(gc);
         return {
             contentWidth: lc.contentWidth,
             contentHeight: lc.contentHeight,
             viewAreaWidth: lc.viewAreaSize,
             viewAreaHeight: lc.viewAreaSize,
-            controlsPlacement: 'below' as const,
         };
     }
 
     protected createRenderer(viewArea: HTMLElement, gc: GameConfig, _log: MjaiEvent[]): IRenderer {
-        const lc = Viewer._pendingLayout ?? (gc.playerCount === 3 ? createLayoutConfig3P() : createLayoutConfig4P());
-        return new Renderer2D(viewArea, lc);
+        return new Renderer2D(viewArea, Viewer.layoutFor(gc));
     }
 }

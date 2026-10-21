@@ -86,7 +86,7 @@ export class Viewer3D extends BaseViewer {
             contentHeight: lc.contentHeight,
             viewAreaWidth: lc.viewAreaWidth,
             viewAreaHeight: lc.viewAreaHeight,
-            sidebarStyle: 'grid' as const,
+            controlsPlacement: 'overlay' as const,
         };
     }
 

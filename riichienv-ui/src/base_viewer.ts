@@ -1,17 +1,6 @@
 import { createGameConfig3P, createGameConfig4P, detectPlayerCount, type GameConfig } from './config';
-import { COLORS } from './constants';
 import { ReplayController } from './controller';
 import { GameState } from './game_state';
-import {
-    ICON_ARROW_LEFT,
-    ICON_ARROW_RIGHT,
-    ICON_CHEVRON_DOUBLE_LEFT,
-    ICON_CHEVRON_DOUBLE_RIGHT,
-    ICON_CHEVRON_LEFT,
-    ICON_CHEVRON_RIGHT,
-    ICON_EYE,
-    ICON_PLAY_PAUSE,
-} from './icons';
 import type { IRenderer } from './renderers/renderer_interface';
 import type { MjaiEvent, PlayerConfig } from './types';
 import { initWasm } from './wasm/loader';
@@ -61,13 +50,13 @@ export abstract class BaseViewer {
         const gc = this.resolveGameConfig(init);
         this.gameState = new GameState(init.log, gc, init.players);
 
-        // Build DOM skeleton (without renderer-specific parts)
+        // Build DOM skeleton (without renderer-specific parts). Outside the
+        // table nothing is painted, as in the practice screen.
         container.innerHTML = '';
         Object.assign(container.style, {
             display: 'block',
             maxWidth: '100%',
             overflow: 'hidden',
-            backgroundColor: '#000',
             margin: '0',
             padding: '0',
             border: 'none',
@@ -83,7 +72,6 @@ export abstract class BaseViewer {
             display: 'flex',
             justifyContent: 'center',
             alignItems: 'flex-start',
-            backgroundColor: '#000',
         });
         container.appendChild(scrollContainer);
 
@@ -100,8 +88,8 @@ export abstract class BaseViewer {
         const contentWrapper = document.createElement('div');
         Object.assign(contentWrapper.style, {
             display: 'flex',
-            flexDirection: 'row',
-            alignItems: 'flex-start',
+            flexDirection: 'column',
+            alignItems: 'center',
             position: 'absolute',
             top: '0',
             left: '0',
@@ -118,55 +106,34 @@ export abstract class BaseViewer {
             width: `${layoutInfo.viewAreaWidth}px`,
             height: `${layoutInfo.viewAreaHeight}px`,
             position: 'relative',
-            backgroundColor: layoutInfo.sidebarStyle === 'grid' ? '#000' : COLORS.boardBackground,
+            backgroundColor: layoutInfo.controlsPlacement === 'overlay' ? '#000' : undefined,
             flexShrink: '0',
-            overflow: layoutInfo.sidebarStyle === 'grid' ? 'hidden' : undefined,
+            overflow: layoutInfo.controlsPlacement === 'overlay' ? 'hidden' : undefined,
             outline: 'none',
         });
-        if (layoutInfo.sidebarStyle === 'column') {
-            viewArea.style.boxShadow = '0 0 20px rgba(0,0,0,0.5)';
-        }
         viewArea.tabIndex = 0;
         contentWrapper.appendChild(viewArea);
         this.viewArea = viewArea;
 
-        // Create sidebar
-        const rightSidebar = document.createElement('div');
-        if (layoutInfo.sidebarStyle === 'grid') {
-            Object.assign(rightSidebar.style, {
+        // Create the row of controls, below the table
+        const controls = document.createElement('div');
+        Object.assign(controls.style, {
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '8px',
+            justifyContent: 'center',
+            zIndex: '500',
+        });
+        if (layoutInfo.controlsPlacement === 'overlay') {
+            Object.assign(controls.style, {
                 position: 'absolute',
                 bottom: '20%',
                 right: '20%',
-                backgroundColor: 'rgba(0,0,0,0.65)',
-                display: 'grid',
-                gridTemplateColumns: 'auto repeat(2, auto)',
-                gap: '6px',
-                padding: '8px',
-                alignItems: 'center',
-                justifyItems: 'center',
-                flexShrink: '0',
-                zIndex: '500',
-                borderRadius: '10px',
-                backdropFilter: 'blur(4px)',
+                maxWidth: '360px',
             });
-            viewArea.appendChild(rightSidebar);
+            viewArea.appendChild(controls);
         } else {
-            Object.assign(rightSidebar.style, {
-                width: '40px',
-                backgroundColor: '#000000ff',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-                padding: '10px 10px',
-                marginTop: '20px',
-                alignItems: 'center',
-                flexShrink: '0',
-                zIndex: '500',
-                height: 'auto',
-                borderRadius: '0 12px 12px 0',
-                marginLeft: '0px',
-            });
-            contentWrapper.appendChild(rightSidebar);
+            contentWrapper.appendChild(controls);
         }
 
         // Debug panel
@@ -188,7 +155,7 @@ export abstract class BaseViewer {
             this.renderer.viewpoint = init.perspective;
         }
 
-        this.setupControls(rightSidebar);
+        this.setupControls(controls);
         this.setupInitialSeek(init.initialStep);
         this.setupResize(layoutInfo.contentWidth, layoutInfo.contentHeight, scaleWrapper, contentWrapper);
         this.setupRendererCallbacks();
@@ -196,7 +163,10 @@ export abstract class BaseViewer {
         this.updateImmediate();
     }
 
-    /** Return layout dimensions and sidebar style. Called before viewArea is created. */
+    /**
+     * Return layout dimensions, and whether the controls sit below the table or
+     * over it. Called before viewArea is created.
+     */
     protected abstract getLayoutInfo(
         gc: GameConfig,
         log: MjaiEvent[],
@@ -205,7 +175,7 @@ export abstract class BaseViewer {
         contentHeight: number;
         viewAreaWidth: number;
         viewAreaHeight: number;
-        sidebarStyle: 'column' | 'grid';
+        controlsPlacement: 'below' | 'overlay';
     };
 
     /** Create and return the renderer, attached to the given viewArea. */
@@ -217,126 +187,26 @@ export abstract class BaseViewer {
         return pc === 3 ? createGameConfig3P() : createGameConfig4P();
     }
 
-    private createBtn(_id: string, svgContent: string, tooltip: string): HTMLDivElement {
-        const btn = document.createElement('div');
-        btn.className = 'icon-btn';
-        btn.title = tooltip;
-
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('fill', 'none');
-        svg.setAttribute('stroke', 'currentColor');
-        svg.setAttribute('stroke-width', '1.5');
-        svg.style.width = '28px';
-        svg.style.height = '28px';
-        svg.innerHTML = svgContent;
-
-        btn.appendChild(svg);
-        return btn;
-    }
-
-    private createLabeledBtn(id: string, svgContent: string, label: string): HTMLDivElement {
-        const wrapper = document.createElement('div');
-        Object.assign(wrapper.style, {
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '2px',
-            cursor: 'pointer',
-        });
-
-        const btn = this.createBtn(id, svgContent, label);
-        wrapper.appendChild(btn);
-
-        const lbl = document.createElement('div');
-        Object.assign(lbl.style, {
-            fontSize: '10px',
-            color: '#aaa',
-            textAlign: 'center',
-            fontFamily: 'sans-serif',
-            lineHeight: '1',
-        });
-        lbl.textContent = label;
-        wrapper.appendChild(lbl);
-
-        return wrapper;
-    }
-
-    private setupControls(rightSidebar: HTMLElement) {
+    private setupControls(controls: HTMLElement) {
         if (!this.isFrozen) {
-            // Left options box (Debug + Auto)
-            const optionsBox = document.createElement('div');
-            Object.assign(optionsBox.style, {
-                position: 'absolute',
-                left: '10px',
-                bottom: '20%',
-                backgroundColor: 'rgba(0,0,0,0.65)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-                padding: '10px',
-                alignItems: 'center',
-                zIndex: '500',
-                borderRadius: '10px',
-                backdropFilter: 'blur(4px)',
-            });
-
-            const logWrapper = this.createLabeledBtn('btn-log', ICON_EYE, 'Debug');
-            // Re-wire click to use the actual btn for toggle state
-            const logBtn = logWrapper.querySelector('.icon-btn') as HTMLElement;
-            logWrapper.onclick = (e) => {
-                e.stopPropagation();
-                this.controller.toggleLog(logBtn, this.debugPanel);
+            const addButton = (label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 're-btn';
+                btn.textContent = label;
+                btn.onclick = () => onClick(btn);
+                controls.appendChild(btn);
+                return btn;
             };
-            optionsBox.appendChild(logWrapper);
-
-            const autoWrapper = this.createLabeledBtn('btn-auto', ICON_PLAY_PAUSE, 'Auto');
-            const autoBtn = autoWrapper.querySelector('.icon-btn') as HTMLElement;
-            autoWrapper.onclick = (e) => {
-                e.stopPropagation();
-                this.controller.toggleAutoPlay(autoBtn);
-            };
-            optionsBox.appendChild(autoWrapper);
-
-            this.viewArea.appendChild(optionsBox);
-
-            // Right sidebar (navigation only)
-            const createRowLabel = (text: string): HTMLElement => {
-                const lbl = document.createElement('div');
-                Object.assign(lbl.style, {
-                    fontSize: '13px',
-                    color: '#aaa',
-                    fontFamily: 'sans-serif',
-                    whiteSpace: 'nowrap',
-                    paddingRight: '4px',
-                });
-                lbl.textContent = text;
-                return lbl;
-            };
-
-            rightSidebar.appendChild(createRowLabel('Round'));
-            const btnPKyoku = this.createBtn('btn-pkyoku', ICON_CHEVRON_DOUBLE_LEFT, 'Prev Kyoku');
-            btnPKyoku.onclick = () => this.controller.prevKyoku();
-            rightSidebar.appendChild(btnPKyoku);
-            const btnNKyoku = this.createBtn('btn-nkyoku', ICON_CHEVRON_DOUBLE_RIGHT, 'Next Kyoku');
-            btnNKyoku.onclick = () => this.controller.nextKyoku();
-            rightSidebar.appendChild(btnNKyoku);
-
-            rightSidebar.appendChild(createRowLabel('Turn'));
-            const btnPTurn = this.createBtn('btn-pturn', ICON_ARROW_LEFT, 'Prev Turn');
-            btnPTurn.onclick = () => this.controller.prevTurn();
-            rightSidebar.appendChild(btnPTurn);
-            const btnNTurn = this.createBtn('btn-nturn', ICON_ARROW_RIGHT, 'Next Turn');
-            btnNTurn.onclick = () => this.controller.nextTurn();
-            rightSidebar.appendChild(btnNTurn);
-
-            rightSidebar.appendChild(createRowLabel('Step'));
-            const btnPrev = this.createBtn('btn-prev', ICON_CHEVRON_LEFT, 'Prev Step');
-            btnPrev.onclick = () => this.controller.stepBackward();
-            rightSidebar.appendChild(btnPrev);
-            const btnNext = this.createBtn('btn-next', ICON_CHEVRON_RIGHT, 'Next Step');
-            btnNext.onclick = () => this.controller.stepForward();
-            rightSidebar.appendChild(btnNext);
+            // A turn (巡) is the next or previous draw of the player at the bottom.
+            addButton('前の局', () => this.controller.prevKyoku());
+            addButton('1巡戻る', () => this.controller.prevTurn());
+            addButton('1手戻る', () => this.controller.stepBackward());
+            addButton('1手進む', () => this.controller.stepForward());
+            addButton('1巡進む', () => this.controller.nextTurn());
+            addButton('次の局', () => this.controller.nextKyoku());
+            addButton('自動再生', (btn) => this.controller.toggleAutoPlay(btn)).dataset.control = 'auto';
+            addButton('デバッグ', (btn) => this.controller.toggleLog(btn, this.debugPanel));
 
             this.controller = new ReplayController(this);
             this.controller.setupKeyboardControls(this.viewArea);
@@ -345,7 +215,7 @@ export abstract class BaseViewer {
             this.viewArea.addEventListener('mouseenter', () => this.viewArea.focus());
             this.viewArea.addEventListener('click', () => this.viewArea.focus());
         } else {
-            rightSidebar.style.display = 'none';
+            controls.style.display = 'none';
         }
     }
 

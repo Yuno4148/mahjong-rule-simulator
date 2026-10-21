@@ -85,7 +85,7 @@ export class Viewer extends BaseViewer {
             contentHeight: lc.contentHeight,
             viewAreaWidth: lc.viewAreaSize,
             viewAreaHeight: lc.viewAreaSize,
-            sidebarStyle: 'column' as const,
+            controlsPlacement: 'below' as const,
         };
     }
 

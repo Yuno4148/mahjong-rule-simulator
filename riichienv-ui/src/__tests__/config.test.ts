@@ -140,8 +140,8 @@ describe('LayoutConfig', () => {
 
         it('should have correct content dimensions', () => {
             layout = createLayoutConfig4P();
-            expect(layout.contentWidth).toBe(970);
-            expect(layout.contentHeight).toBe(900);
+            expect(layout.contentWidth).toBe(880);
+            expect(layout.contentHeight).toBe(944);
         });
 
         it('should have correct view area size', () => {

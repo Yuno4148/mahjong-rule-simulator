@@ -4,7 +4,6 @@ import { VIEWER_CSS } from '../styles';
 import type { BoardState } from '../types';
 import { CenterRenderer } from './center_renderer';
 import { HandRenderer } from './hand_renderer';
-import { InfoRenderer } from './info_renderer';
 import type { IRenderer } from './renderer_interface';
 import { ResultRenderer } from './result_renderer';
 import { RiverRenderer } from './river_renderer';
@@ -256,19 +255,6 @@ export class Renderer2D implements IRenderer {
             const riverDiv = RiverRenderer.renderRiver(p.discards, activeWaits, riverDAnim);
             riverRow.appendChild(riverDiv);
             children.push(riverRow);
-
-            // Info Box, for players with a name
-            if (state.playerNames[i]) {
-                const infoBox = InfoRenderer.renderPlayerInfo(
-                    p,
-                    i,
-                    this.viewpoint,
-                    state.currentActor,
-                    this.onViewpointChange || (() => {}),
-                    state.playerNames[i],
-                );
-                children.push(infoBox);
-            }
 
             // Hand
             let hasDraw = false;

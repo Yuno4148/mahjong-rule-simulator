@@ -85,6 +85,7 @@ export const COLORS = {
     modalBackground: '#0f1744',
     tableHeaderBackground: '#0f1744',
     centerInfoBackground: 'rgba(5, 22, 17, 0.72)',
+    centerInfoHover: 'rgba(5, 22, 17, 0.88)',
 
     highlightBoard: '#0f1744',
     highlightButton: '#2a3c85',

@@ -29,9 +29,9 @@ export interface LayoutConfig {
     boardSize: number;
     /** Rotation angles (degrees) for each player position relative to viewpoint. */
     playerAngles: number[];
-    /** Overall content area width (board + sidebar). */
+    /** Overall content area width (the view area). */
     contentWidth: number;
-    /** Overall content area height. */
+    /** Overall content area height (the view area, then the row of controls). */
     contentHeight: number;
     /** View area dimension (board container). */
     viewAreaSize: number;
@@ -55,8 +55,8 @@ export function createLayoutConfig4P(): LayoutConfig {
     return {
         boardSize: 800,
         playerAngles: [0, -90, 180, 90],
-        contentWidth: 970,
-        contentHeight: 900,
+        contentWidth: 880,
+        contentHeight: 944,
         viewAreaSize: 880,
     };
 }
@@ -79,8 +79,8 @@ export function createLayoutConfig3P(): LayoutConfig {
     return {
         boardSize: 800,
         playerAngles: [0, -90, 180],
-        contentWidth: 970,
-        contentHeight: 900,
+        contentWidth: 880,
+        contentHeight: 944,
         viewAreaSize: 880,
     };
 }

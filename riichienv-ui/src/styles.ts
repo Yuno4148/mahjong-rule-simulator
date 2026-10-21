@@ -58,22 +58,6 @@ export const VIEWER_CSS = `
         height: 85% !important;
     }
     
-    @keyframes blink-yellow {
-        0% { opacity: 1; }
-        50% { opacity: 0.4; }
-        100% { opacity: 1; }
-    }
-
-    .active-player-bar {
-        height: 4px;
-        width: 100%;
-        background-color: #ffd700;
-        margin-top: 4px;
-        border-radius: 2px;
-        animation: blink-yellow 1s infinite;
-        box-shadow: 0 0 5px #ffd700;
-    }
-    
     .river-container {
         display: flex;
         flex-direction: column;
@@ -99,7 +83,7 @@ export const VIEWER_CSS = `
         transition: background-color 0.2s;
     }
     .center-info:hover {
-        background-color: ${COLORS.highlightBoard} !important;
+        background-color: ${COLORS.centerInfoHover} !important;
     }
 
     @keyframes tsumo-enter {
@@ -164,26 +148,6 @@ export const VIEWER_CSS = `
         to { opacity: 1; }
     }
 
-    .player-info-box {
-        background: rgba(0,0,0,0.6);
-        padding: 8px;
-        border-radius: 6px;
-        color: white;
-        text-align: center;
-        min-width: 80px;
-        z-index: 20;
-        margin-left: 20px;
-        transition: background-color 0.2s;
-        cursor: pointer;
-    }
-    .player-info-box:hover {
-        background-color: #444 !important;
-    }
-    .active-viewpoint {
-        border: 2px solid #aaa;
-        background: rgba(0,0,0,0.8);
-    }
-
     @keyframes popIn {
         0% {
             opacity: 0;
@@ -237,10 +201,31 @@ export const VIEWER_CSS = `
         background: rgba(255, 255, 255, 0.2);
     }
     .active-btn {
-        background: rgba(200, 180, 0, 0.3) !important;
-        border-color: #e0c800 !important;
-        box-shadow: 0 0 6px rgba(224, 200, 0, 0.5);
-        color: #ffdd00 !important;
+        background: var(--accent, #0e6a51) !important;
+        border-color: var(--accent, #0e6a51) !important;
+        color: var(--accent-ink, #ffffff) !important;
+    }
+
+    /* Buttons of the log viewer, as the buttons of the practice screen. */
+    .re-btn {
+        display: inline-flex;
+        align-items: center;
+        font: 700 16px var(--f-ui, "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif);
+        color: var(--ink, #16201b);
+        background: var(--panel, #ffffff);
+        border: 1px solid var(--line, #d3dcd7);
+        border-radius: 999px;
+        padding: 10px 20px;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+        cursor: pointer;
+        white-space: nowrap;
+    }
+    .re-btn:hover {
+        border-color: var(--accent, #0e6a51);
+    }
+    .re-btn:focus-visible {
+        outline: 2px solid var(--accent, #0e6a51);
+        outline-offset: 2px;
     }
 
     .debug-panel {

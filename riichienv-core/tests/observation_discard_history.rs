@@ -2,7 +2,9 @@ use riichienv_core::replay::{Action as LogAction, MjaiEvent};
 use riichienv_core::rule::GameRule;
 
 macro_rules! discard_history_tests {
-    ($name:ident, $state:path, $mode:expr, $np:expr) => {
+    // `$always_tedashi`: the dealer's first discard is tedashi whatever the rule
+    // says (four-player games).
+    ($name:ident, $state:path, $mode:expr, $np:expr, $always_tedashi:expr) => {
         mod $name {
             use super::*;
             type State = $state;
@@ -103,7 +105,7 @@ macro_rules! discard_history_tests {
                                 // Calls interrupt first-turn status even without a discard.
                                 state.is_first_turn = !interrupted;
                                 let tile = state.drawn_tile.unwrap();
-                                let tedashi = forced && !interrupted;
+                                let tedashi = (forced || $always_tedashi) && !interrupted;
                                 assert_eq!(state.get_observation(dealer).forced_tedashi, tedashi);
                                 for observer in 0..$np {
                                     if observer != dealer {
@@ -156,8 +158,14 @@ macro_rules! discard_history_tests {
     };
 }
 
-discard_history_tests!(four_player, riichienv_core::state::GameState, 0, 4);
-discard_history_tests!(three_player, riichienv_core::state_3p::GameState3P, 3, 3);
+discard_history_tests!(four_player, riichienv_core::state::GameState, 0, 4, true);
+discard_history_tests!(
+    three_player,
+    riichienv_core::state_3p::GameState3P,
+    3,
+    3,
+    false
+);
 
 #[test]
 fn old_serialized_rules_keep_the_previous_discard_convention() {

@@ -16,7 +16,8 @@ def test_riichi_autoplay():
     # If P0 has no Tsumo/Ankan/Kakan, it should auto-discard (PASS)
     # and P1 should become active
 
-    # Force Env state
+    # Force Env state: a later turn, not the dealer's first discard
+    env.is_first_turn = False
     env.current_player = 3
     env.discards[3].append(0)  # dummy
     # Mock P0 hand to be garbage (no wins)

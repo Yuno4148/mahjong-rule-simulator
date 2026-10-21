@@ -1,4 +1,5 @@
-"""Mahjong Soul treats the dealer's uninterrupted initial hand as all tedashi."""
+"""Mahjong Soul treats the dealer's uninterrupted initial hand as all tedashi.
+Four-player games always do; three-player games follow the rule."""
 
 import base64
 import json
@@ -33,6 +34,11 @@ def setup_env(players, dealer, preset, drawn=53, opening=None, rule=None):
     assert env.drawn_tile == drawn
     assert sorted(env.hands[dealer]) == sorted(hand)
     return env, observations
+
+
+def dealer_tedashi(players, preset):
+    """Whether the dealer's first discard is always tedashi."""
+    return preset == "mjsoul" or players == 4
 
 
 def discard(env, actor, tile):
@@ -87,7 +93,7 @@ def test_dealer_initial_discard_metadata(players, dealer, preset, drawn, discard
     env, _ = setup_env(players, dealer, preset, drawn)
     tile = drawn if discard_drawn else 44
     discard(env, dealer, tile)
-    tedashi = preset == "mjsoul" or not discard_drawn
+    tedashi = dealer_tedashi(players, preset) or not discard_drawn
     check_history(env, players, dealer, tile, tedashi, tile if tedashi else None)
 
 
@@ -107,7 +113,7 @@ def test_later_draws_remain_tsumogiri(players, preset):
     env.reset(oya=0)
     tile = env.drawn_tile
     discard(env, 0, tile)
-    tedashi = preset == "mjsoul"
+    tedashi = dealer_tedashi(players, preset)
     check_history(env, players, 0, tile, tedashi, tile if tedashi else None)
 
 
@@ -133,7 +139,8 @@ def test_initial_discard_convention_is_configurable(players, forced):
     assert "dealer_first_discard_is_tedashi=" in repr(rule)
     env, _ = setup_env(players, 0, "tenhou", rule=rule)
     discard(env, 0, 53)
-    check_history(env, players, 0, 53, forced, 53 if forced else None)
+    tedashi = forced or players == 4
+    check_history(env, players, 0, 53, tedashi, 53 if tedashi else None)
 
 
 @pytest.mark.parametrize("preset", ["mjsoul", "tenhou"])
@@ -144,10 +151,9 @@ def test_initial_discard_sequence_candidates_match_metadata(preset):
     restored = Observation.deserialize_from_base64(obs.serialize_to_base64())
     for view in (obs, restored):
         assert view.drawn_tile == 52
-        assert view.forced_tedashi is (preset == "mjsoul")
+        assert view.forced_tedashi
         candidates = list(memoryview(view.encode_seq_candidates()).cast("H"))
-        moqie = 0 if preset == "mjsoul" else 1
-        assert [10, moqie, 2, 3] in [candidates[i : i + 4] for i in range(0, len(candidates), 4)]
+        assert [10, 0, 2, 3] in [candidates[i : i + 4] for i in range(0, len(candidates), 4)]
 
 
 @pytest.mark.parametrize("players", [3, 4])

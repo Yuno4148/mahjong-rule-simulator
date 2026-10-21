@@ -82,6 +82,7 @@ class TestMjaiProtocol:
             active_players=[0],
             drawn_tile=19,
         )
+        env.is_first_turn = False  # a later draw, not the dealer's first discard
         obs = env.get_observation(0)
 
         # Tsumogiri=True must select the action whose tile is the drawn tile (19).

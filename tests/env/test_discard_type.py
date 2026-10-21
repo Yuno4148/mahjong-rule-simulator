@@ -10,9 +10,10 @@ class TestDiscardType:
         env = RiichiEnv(seed=42)
         env.reset()
 
-        # Force a known state
+        # Force a known state: a later turn, not the dealer's first discard
         # P0 Hands
         # Make P0 turn
+        env.is_first_turn = False
         env.current_player = 0
         env.phase = Phase.WaitAct
 

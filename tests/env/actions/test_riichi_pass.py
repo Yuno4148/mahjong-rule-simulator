@@ -28,6 +28,7 @@ class TestRiichiPassAction:
             ],
             drawn_tile=10,
         )
+        env.is_first_turn = False  # a later draw, not the dealer's first discard
         player_id = 0
         obs_dict = env.get_observations([player_id])
         obs = obs_dict[player_id]

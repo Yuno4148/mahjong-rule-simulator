@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { PRESET_LABELS, RULE_ITEMS, ruleKeys } from '../app/rules';
+import { PRESET_LABELS, RULE_ITEMS, ruleKeys, UNLISTED_KEYS } from '../app/rules';
 // Built by `npm run build:wasm`.
 import * as wasm from '../wasm/pkg/riichienv_wasm';
 
@@ -9,9 +9,9 @@ beforeAll(() => {
 });
 
 describe('rule items', () => {
-    it('edit every GameRule item once', () => {
+    it('edit every GameRule item of the 30 items once', () => {
         const keys = Object.keys(JSON.parse(wasm.rule_preset('tenhou')));
-        expect([...ruleKeys()].sort()).toEqual([...keys].sort());
+        expect([...ruleKeys(), ...UNLISTED_KEYS].sort()).toEqual([...keys].sort());
     });
 
     it('have a label for every preset and every preset value', () => {

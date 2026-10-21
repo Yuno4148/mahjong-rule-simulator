@@ -161,6 +161,7 @@ pub struct GameRule {
     pub pao_daisuushii: bool,
     pub pao_suukantsu: bool,
     /// MJSoul payment: the liable player pays only the liable yakuman portion.
+    /// Read by three-player games only: four-player games always pay this way.
     pub yakuman_pao_is_liability_only: bool,
 
     // 22. Ron on an ankan for kokushi musou.
@@ -194,6 +195,7 @@ pub struct GameRule {
 
     /// Treat the dealer's uninterrupted initial 14 tiles as hand tiles when
     /// recording a discard. This does not change the first-draw win context.
+    /// Read by three-player games only: four-player games always do this.
     pub dealer_first_discard_is_tedashi: bool,
 }
 

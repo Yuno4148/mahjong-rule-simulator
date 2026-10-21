@@ -761,45 +761,38 @@ impl GameState {
                                 let honba_total = self.honba as i32 * self.rule.honba_points;
 
                                 if let Some(pp) = pao_payer {
-                                    if self.rule.yakuman_pao_is_liability_only {
-                                        // Majsoul: PAO pays PAO portion only, non-PAO split normally
-                                        let pao_amt = pao_yakuman_val * unit + honba_total;
-                                        let non_pao_yakuman_val =
-                                            total_yakuman_val - pao_yakuman_val;
+                                    // The liable player pays the liable yakuman only (as MJSoul);
+                                    // other yakuman are paid as a normal tsumo.
+                                    let pao_amt = pao_yakuman_val * unit + honba_total;
+                                    let non_pao_yakuman_val = total_yakuman_val - pao_yakuman_val;
 
-                                        deltas[pp as usize] -= pao_amt;
-                                        total_win += pao_amt;
+                                    deltas[pp as usize] -= pao_amt;
+                                    total_win += pao_amt;
 
-                                        if non_pao_yakuman_val > 0 {
-                                            if pid == self.oya {
-                                                let share = non_pao_yakuman_val * 16000;
-                                                for i in 0..np as u8 {
-                                                    if i != pid {
-                                                        deltas[i as usize] -= share;
-                                                        total_win += share;
-                                                    }
+                                    if non_pao_yakuman_val > 0 {
+                                        if pid == self.oya {
+                                            let share = non_pao_yakuman_val * 16000;
+                                            for i in 0..np as u8 {
+                                                if i != pid {
+                                                    deltas[i as usize] -= share;
+                                                    total_win += share;
                                                 }
-                                            } else {
-                                                let oya_pay = non_pao_yakuman_val * 16000;
-                                                let ko_pay = non_pao_yakuman_val * 8000;
-                                                for i in 0..np as u8 {
-                                                    if i != pid {
-                                                        if i == self.oya {
-                                                            deltas[i as usize] -= oya_pay;
-                                                            total_win += oya_pay;
-                                                        } else {
-                                                            deltas[i as usize] -= ko_pay;
-                                                            total_win += ko_pay;
-                                                        }
+                                            }
+                                        } else {
+                                            let oya_pay = non_pao_yakuman_val * 16000;
+                                            let ko_pay = non_pao_yakuman_val * 8000;
+                                            for i in 0..np as u8 {
+                                                if i != pid {
+                                                    if i == self.oya {
+                                                        deltas[i as usize] -= oya_pay;
+                                                        total_win += oya_pay;
+                                                    } else {
+                                                        deltas[i as usize] -= ko_pay;
+                                                        total_win += ko_pay;
                                                     }
                                                 }
                                             }
                                         }
-                                    } else {
-                                        // Tenhou: PAO pays ALL yakuman (full amount)
-                                        let full_amt = total_yakuman_val * unit + honba_total;
-                                        deltas[pp as usize] -= full_amt;
-                                        total_win += full_amt;
                                     }
                                 }
                             } else {
@@ -1007,8 +1000,7 @@ impl GameState {
                         let mut pao_payer = target_pid;
                         let mut pao_amt = 0i32;
 
-                        let (liable, pao_yakuman_val, total_yakuman_val) =
-                            self.pao_portion(w_pid, &res);
+                        let (liable, pao_yakuman_val, _) = self.pao_portion(w_pid, &res);
                         if let Some(liable) = liable
                             && pao_yakuman_val > 0
                         {
@@ -1017,16 +1009,9 @@ impl GameState {
                             let unit: i32 = if is_oya { 48000 } else { 32000 };
                             let honba_ron = ron_honba as i32 * self.rule.honba_points;
 
-                            // Ron with PAO: split between PAO player and deal-in player.
-                            // yakuman_pao_is_liability_only controls the split base:
-                            //   true  (MjSoul): only PAO-triggering yakuman portion split 50/50
-                            //   false (Tenhou): total yakuman split 50/50
-                            let split_base = if self.rule.yakuman_pao_is_liability_only {
-                                pao_yakuman_val * unit
-                            } else {
-                                total_yakuman_val * unit
-                            };
-                            pao_amt = split_base / 2 + honba_ron;
+                            // Ron with PAO: the liable player and the deal-in player
+                            // split the liable yakuman (as MJSoul).
+                            pao_amt = pao_yakuman_val * unit / 2 + honba_ron;
                         }
 
                         let mut this_deltas = vec![0i32; np];
@@ -1284,11 +1269,9 @@ impl GameState {
         (payer, liable_val.min(total), total)
     }
 
+    /// The dealer's first discard is from the 14 dealt tiles (as MJSoul).
     fn is_forced_tedashi(&self, pid: u8) -> bool {
-        self.rule.dealer_first_discard_is_tedashi
-            && pid == self.oya
-            && self.is_first_turn
-            && self.players[pid as usize].discards.is_empty()
+        pid == self.oya && self.is_first_turn && self.players[pid as usize].discards.is_empty()
     }
 
     fn _resolve_discard(&mut self, pid: u8, tile: u8, tsumogiri: bool) {

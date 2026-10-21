@@ -237,23 +237,10 @@ export const RULE_ITEMS: RuleItem[] = [
             },
         ],
     },
-    {
-        no: '',
-        title: '包の払い方',
-        fields: [
-            {
-                kind: 'toggle',
-                key: 'yakuman_pao_is_liability_only',
-                label: '包の対象の役満の分のみ',
-            },
-        ],
-    },
-    {
-        no: '',
-        title: '親の第一打の記録',
-        fields: [{ kind: 'toggle', key: 'dealer_first_discard_is_tedashi', label: '手出しとして記録' }],
-    },
 ];
+
+/** GameRule items outside the 30 items: kept by the presets and JSON, not on the screen. */
+export const UNLISTED_KEYS = ['yakuman_pao_is_liability_only', 'dealer_first_discard_is_tedashi'];
 
 /** GameRule keys edited by the `uma` field. */
 export const UMA_KEYS = ['uma', 'floating_uma'];

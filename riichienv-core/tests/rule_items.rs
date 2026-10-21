@@ -1178,6 +1178,63 @@ fn item21_suukantsu_pao_pays_full_tsumo() {
     }
 }
 
+/// Player 1 holds haku and hatsu pons and pons player 0's chun (liable for
+/// daisangen), waiting on 2z for daisangen + tsuuiisou.
+fn daisangen_tsuuiisou_wait(rule: GameRule) -> GameState {
+    let mut s = state(rule);
+    for p in &mut s.players {
+        p.score = 30000;
+    }
+    s.players[1].melds = vec![pon(31, 2), pon(32, 3)];
+    s.players[1].hand = vec![
+        id(33, 1),
+        id(33, 2),
+        id(27, 1),
+        id(27, 2),
+        id(27, 3),
+        id(28, 1),
+        id(29, 1),
+    ];
+    give_turn(&mut s, 0, noten(0), id(33, 3));
+    discard(&mut s, 0, id(33, 3));
+    let p = s.current_claims[&1]
+        .iter()
+        .find(|a| a.action_type == ActionType::Pon)
+        .unwrap()
+        .clone();
+    act(&mut s, 1, p);
+    discard(&mut s, 1, id(29, 1));
+    assert_eq!(s.players[1].pao.get(&(yaku::ID_DAISANGEN as u8)), Some(&0));
+    s
+}
+
+#[test]
+fn item21_liable_player_pays_only_the_liable_yakuman() {
+    // Every four-player rule pays as MJSoul, Tenhou included.
+    for rule in [GameRule::default_tenhou(), GameRule::default_mjsoul()] {
+        // Tsumo: player 0 pays daisangen (32,000) and, as the dealer, 16,000 of tsuuiisou.
+        let mut s = daisangen_tsuuiisou_wait(rule);
+        let hand = vec![id(27, 1), id(27, 2), id(27, 3), id(28, 1)];
+        give_turn(&mut s, 1, hand, id(28, 3));
+        let tsumo = find(&s, 1, ActionType::Tsumo);
+        act(&mut s, 1, tsumo);
+        assert_eq!(s.win_results[&1].han, 26);
+        assert_eq!(scores(&s), [-18000, 94000, 22000, 22000]);
+
+        // Ron by player 2: players 0 and 2 split daisangen, player 2 pays tsuuiisou.
+        let mut s = daisangen_tsuuiisou_wait(rule);
+        give_turn(&mut s, 2, noten(2), id(28, 3));
+        discard(&mut s, 2, id(28, 3));
+        let ron = s.current_claims[&1]
+            .iter()
+            .find(|a| a.action_type == ActionType::Ron)
+            .unwrap()
+            .clone();
+        act(&mut s, 1, ron);
+        assert_eq!(scores(&s), [14000, 94000, -18000, 30000]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 22. Ron on an ankan for kokushi
 // ---------------------------------------------------------------------------

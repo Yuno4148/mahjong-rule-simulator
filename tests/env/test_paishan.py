@@ -36,7 +36,7 @@ class TestPaishan:
         assert len(ura_markers) == 1
         # Ura is wall[5] = 130.
         # _get_ura_markers returns MJAI strings.
-        assert ura_markers[0] == cvt.tid_to_mjai(130)
+        assert ura_markers[0] == cvt.tid_to_mjai(130, env.rule.aka_dora)
 
     def test_real_dora_reveal(self):
         paishan_wall_str = (
@@ -48,7 +48,7 @@ class TestPaishan:
         env = helper_setup_env(wall=paishan_wall)
 
         assert len(env.dora_indicators) == 1
-        assert cvt.tid_to_mpsz(env.dora_indicators[0]) == "4s"
+        assert cvt.tid_to_mpsz(env.dora_indicators[0], env.rule.aka_dora) == "4s"
 
         # Simulate Rinshan draw (Popping from Dead Wall side 0)
         wall = env.wall
@@ -59,7 +59,7 @@ class TestPaishan:
         env._reveal_kan_dora()
         assert len(env.dora_indicators) == 2
         # Index 6 of original wall (now index 5) is 0p.
-        assert cvt.tid_to_mpsz(env.dora_indicators[1]) == "0p"
+        assert cvt.tid_to_mpsz(env.dora_indicators[1], env.rule.aka_dora) == "0p"
 
     def test_kan_dora_reveal(self):
         """Verify Kan Dora reveal logic."""
@@ -86,5 +86,5 @@ class TestPaishan:
         # Ura should be wall[5] (130) and wall[7] (128).
         ura_markers = env._get_ura_markers()
         assert len(ura_markers) == 2
-        assert ura_markers[0] == cvt.tid_to_mjai(130)
-        assert ura_markers[1] == cvt.tid_to_mjai(128)
+        assert ura_markers[0] == cvt.tid_to_mjai(130, env.rule.aka_dora)
+        assert ura_markers[1] == cvt.tid_to_mjai(128, env.rule.aka_dora)

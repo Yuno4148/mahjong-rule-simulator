@@ -162,7 +162,8 @@ class Action:
 
     def __init__(self, action_type: ActionType, tile: int = 0, consume_tiles: list[int] = []): ...
     def to_dict(self) -> dict[str, Any]: ...
-    def to_mjai(self) -> str: ...
+    def to_mjai(self, red_fives: bool) -> str:
+        """MJAI message. red_fives: whether the game uses red fives (env.rule.aka_dora)."""
 
 class Action3P:
     action_type: ActionType
@@ -317,6 +318,8 @@ class Observation:
     player_id: int
     prev_events_size: int
     forced_tedashi: bool
+    red_fives: bool
+    """Whether the game uses red fives (GameRule.aka_dora)."""
     def new_events(self) -> list[str]:
         """Return MJAI JSON events unseen by this player since their previous observation.
 

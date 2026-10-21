@@ -376,11 +376,12 @@ impl GameStateEventHandler for GameState {
                         if let Some(entry) = process_single_event_progression(
                             &ev,
                             &mut self.round_seq_prog_pending_reach,
+                            self.rule.aka_dora,
                         ) {
                             Arc::make_mut(&mut self.round_seq_progression).push(entry);
                         }
                     }
-                    let pai = tid_to_mjai(t);
+                    let pai = tid_to_mjai(t, self.rule.aka_dora);
                     let ev = serde_json::json!({
                         "type": "dahai",
                         "actor": s,
@@ -390,6 +391,7 @@ impl GameStateEventHandler for GameState {
                     if let Some(entry) = process_single_event_progression(
                         &ev,
                         &mut self.round_seq_prog_pending_reach,
+                        self.rule.aka_dora,
                     ) {
                         Arc::make_mut(&mut self.round_seq_progression).push(entry);
                     }
@@ -493,9 +495,13 @@ impl GameStateEventHandler for GameState {
                             .filter(|&(_, &f)| f == *seat)
                             .map(|(&t, _)| t)
                             .collect();
-                        let pai_str = called_tile.map(tid_to_mjai).unwrap_or_default();
-                        let consumed_strs: Vec<String> =
-                            consumed_tiles.iter().map(|&t| tid_to_mjai(t)).collect();
+                        let pai_str = called_tile
+                            .map(|t| tid_to_mjai(t, self.rule.aka_dora))
+                            .unwrap_or_default();
+                        let consumed_strs: Vec<String> = consumed_tiles
+                            .iter()
+                            .map(|&t| tid_to_mjai(t, self.rule.aka_dora))
+                            .collect();
                         let ev = serde_json::json!({
                             "type": mtype_str,
                             "actor": *seat,
@@ -506,6 +512,7 @@ impl GameStateEventHandler for GameState {
                         if let Some(entry) = process_single_event_progression(
                             &ev,
                             &mut self.round_seq_prog_pending_reach,
+                            self.rule.aka_dora,
                         ) {
                             Arc::make_mut(&mut self.round_seq_progression).push(entry);
                         }
@@ -608,8 +615,10 @@ impl GameStateEventHandler for GameState {
                         let t_val = tiles[0] / 4;
                         let consumed_tids =
                             [t_val * 4, t_val * 4 + 1, t_val * 4 + 2, t_val * 4 + 3];
-                        let consumed_strs: Vec<String> =
-                            consumed_tids.iter().map(|&t| tid_to_mjai(t)).collect();
+                        let consumed_strs: Vec<String> = consumed_tids
+                            .iter()
+                            .map(|&t| tid_to_mjai(t, self.rule.aka_dora))
+                            .collect();
                         serde_json::json!({
                             "type": "ankan",
                             "actor": *seat,
@@ -617,7 +626,7 @@ impl GameStateEventHandler for GameState {
                         })
                     } else {
                         // Kakan
-                        let pai_str = tid_to_mjai(tiles[0]);
+                        let pai_str = tid_to_mjai(tiles[0], self.rule.aka_dora);
                         serde_json::json!({
                             "type": "kakan",
                             "actor": *seat,
@@ -627,6 +636,7 @@ impl GameStateEventHandler for GameState {
                     if let Some(entry) = process_single_event_progression(
                         &ev,
                         &mut self.round_seq_prog_pending_reach,
+                        self.rule.aka_dora,
                     ) {
                         Arc::make_mut(&mut self.round_seq_progression).push(entry);
                     }

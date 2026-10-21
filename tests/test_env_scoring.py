@@ -115,8 +115,8 @@ class TestRiichiScoring:
         assert start_kyoku["bakaze"] == "S"
 
         assert cvt.mjai_to_tid("S") == 112
-        assert cvt.tid_to_mjai(113) == "S"
-        assert cvt.tid_to_mjai(114) == "S"
+        assert cvt.tid_to_mjai(113, red_fives=True) == "S"
+        assert cvt.tid_to_mjai(114, red_fives=True) == "S"
         south_triplet = [112, 113, 114]
 
         misc = [0, 4, 8, 5, 9, 12, 16, 20, 24]

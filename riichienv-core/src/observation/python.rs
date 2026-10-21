@@ -4,7 +4,7 @@ use pyo3::types::{PyDict, PyDictMethods};
 
 use crate::action::{Action, ActionEncoder, ActionType};
 use crate::shanten;
-use crate::types::{Meld, MeldType};
+use crate::types::{Meld, MeldType, is_red_five};
 use crate::yaku_checker;
 
 use super::Observation;
@@ -14,7 +14,7 @@ use super::helpers::get_next_tile;
 impl Observation {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (player_id, hands, melds, discards, dora_indicators, scores, riichi_declared, legal_actions, events, honba, riichi_sticks, round_wind, oya, kyoku_index, waits, is_tenpai, riichi_sutehais, last_tedashis, last_discard, drawn_tile=None, forced_tedashi=false))]
+    #[pyo3(signature = (player_id, hands, melds, discards, dora_indicators, scores, riichi_declared, legal_actions, events, honba, riichi_sticks, round_wind, oya, kyoku_index, waits, is_tenpai, riichi_sutehais, last_tedashis, last_discard, drawn_tile=None, forced_tedashi=false, red_fives=true))]
     pub fn py_new(
         player_id: u8,
         hands: Vec<Vec<u8>>,
@@ -37,6 +37,7 @@ impl Observation {
         last_discard: Option<u32>,
         drawn_tile: Option<u8>,
         forced_tedashi: bool,
+        red_fives: bool,
     ) -> Self {
         let hands: [Vec<u8>; 4] = hands.try_into().expect("expected 4 hands");
         let melds: [Vec<Meld>; 4] = melds.try_into().expect("expected 4 melds");
@@ -73,6 +74,7 @@ impl Observation {
             drawn_tile,
         );
         obs.forced_tedashi = forced_tedashi;
+        obs.red_fives = red_fives;
         obs
     }
 
@@ -128,7 +130,14 @@ impl Observation {
         use super::mjai_select::{parse_mjai_message, select_action};
         let parsed = parse_mjai_message(mjai_data)?;
         let drawn_tile = self.drawn_tile.filter(|_| !self.forced_tedashi);
-        select_action(&self._legal_actions, &parsed, drawn_tile, false).cloned()
+        select_action(
+            &self._legal_actions,
+            &parsed,
+            drawn_tile,
+            false,
+            self.red_fives,
+        )
+        .cloned()
     }
 
     #[pyo3(name = "new_events")]
@@ -498,7 +507,7 @@ impl Observation {
             let idx = (t as usize) / 4;
             if idx < 34 {
                 counts[idx] += 1;
-                if t == 16 || t == 52 || t == 88 {
+                if is_red_five(t, self.red_fives) {
                     arr[[4, idx]] = 1.0;
                 }
             }
@@ -901,19 +910,15 @@ impl Observation {
                     tile_counts[tile_type] = tile_counts[tile_type].saturating_add(1);
                 }
 
-                // Check for aka tiles (20, 24, 28 are aka 5m/5p/5s in 136-tile encoding)
-                match tile {
-                    20 => aka_flags[0] = true, // aka 5m
-                    24 => aka_flags[1] = true, // aka 5p
-                    28 => aka_flags[2] = true, // aka 5s
-                    _ => {}
+                if is_red_five(tile, self.red_fives) {
+                    aka_flags[tile as usize / 36] = true;
                 }
             }
 
             // Set aka flags
             for (i, &has_aka) in aka_flags.iter().enumerate() {
                 if has_aka {
-                    arr[[player_idx, 4 + i, 5 + i * 9]] = 1.0; // 5m=5, 5p=14, 5s=23
+                    arr[[player_idx, 4 + i, 4 + i * 9]] = 1.0; // 5m=4, 5p=13, 5s=22
                 }
             }
         }
@@ -956,7 +961,7 @@ impl Observation {
                     }
 
                     // Check for aka (red five: 5m=16, 5p=52, 5s=88)
-                    let is_aka = matches!(tile, 16 | 52 | 88);
+                    let is_aka = is_red_five(tile, self.red_fives);
                     if is_aka {
                         arr[[ch_idx, meld_idx, 4, tile_type]] = 1.0;
                     }
@@ -1093,7 +1098,7 @@ impl Observation {
                 arr[[opponent_idx, 0]] = tile_type as f32 / 33.0;
 
                 // Channel 1: is aka (red five: 5m=16, 5p=52, 5s=88)
-                let is_aka = matches!(tile, 16 | 52 | 88);
+                let is_aka = is_red_five(tile, self.red_fives);
                 arr[[opponent_idx, 1]] = if is_aka { 1.0 } else { 0.0 };
 
                 // Channel 2: is dora
@@ -1143,7 +1148,7 @@ impl Observation {
                 arr[[opponent_idx, 0]] = tile_type as f32 / 33.0;
 
                 // Channel 1: is aka (red five: 5m=16, 5p=52, 5s=88)
-                let is_aka = matches!(tile, 16 | 52 | 88);
+                let is_aka = is_red_five(tile, self.red_fives);
                 arr[[opponent_idx, 1]] = if is_aka { 1.0 } else { 0.0 };
 
                 // Channel 2: is dora
@@ -1179,7 +1184,7 @@ impl Observation {
             arr[0] = tile_type as f32 / 33.0;
 
             // Channel 1: is aka (red five: 5m=16, 5p=52, 5s=88)
-            let is_aka = matches!(tile, 16 | 52 | 88);
+            let is_aka = is_red_five(tile, self.red_fives);
             arr[1] = if is_aka { 1.0 } else { 0.0 };
 
             // Channel 2: is dora

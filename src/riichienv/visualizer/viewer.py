@@ -100,9 +100,9 @@ class MetadataInjector:
         # cvt.mpai_to_tid handles '5mr' -> 16, '5m' -> 17.
         # But ID 17 is just one of 17,18,19.
 
-        # Helper to check if ID is red
+        # IDs here come from the log's MJAI strings: 16/52/88 only for 5mr/5pr/5sr.
         def is_red(t):
-            return t in [16, 52, 88]
+            return cvt.is_red_five(t, red_fives=True)
 
         target_is_red = is_red(target_base)
 

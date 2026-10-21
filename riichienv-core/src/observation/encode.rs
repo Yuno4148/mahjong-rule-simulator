@@ -1,6 +1,6 @@
 use crate::action::ActionType;
 use crate::shanten;
-use crate::types::MeldType;
+use crate::types::{MeldType, is_red_five};
 
 use super::Observation;
 use super::helpers::{add_val, broadcast_scalar, get_next_tile, set_val};
@@ -17,7 +17,7 @@ impl Observation {
                 let idx = (t as usize) / 4;
                 if idx < 34 {
                     counts[idx] += 1;
-                    if t == 16 || t == 52 || t == 88 {
+                    if is_red_five(t, self.red_fives) {
                         set_val(buf, ch_offset, 4, idx, 1.0);
                     }
                 }
@@ -386,7 +386,7 @@ impl Observation {
                         set_val(buf, ch_offset, ch, tile_type, 1.0);
                     }
                     // Check for aka (red five: 5m=16, 5p=52, 5s=88)
-                    if matches!(tile, 16 | 52 | 88) {
+                    if is_red_five(tile, self.red_fives) {
                         let ch = ch_idx * 20 + meld_idx * 5 + 4;
                         set_val(buf, ch_offset, ch, (tile / 4) as usize, 1.0);
                     }
@@ -484,7 +484,7 @@ impl Observation {
                 buf,
                 ch_offset,
                 1,
-                if matches!(tile, 16 | 52 | 88) {
+                if is_red_five(tile, self.red_fives) {
                     1.0
                 } else {
                     0.0
@@ -529,7 +529,7 @@ impl Observation {
                     buf,
                     ch_offset,
                     opp_idx * 3 + 1,
-                    if matches!(tile, 16 | 52 | 88) {
+                    if is_red_five(tile, self.red_fives) {
                         1.0
                     } else {
                         0.0
@@ -570,7 +570,7 @@ impl Observation {
                     buf,
                     ch_offset,
                     opp_idx * 3 + 1,
-                    if matches!(tile, 16 | 52 | 88) {
+                    if is_red_five(tile, self.red_fives) {
                         1.0
                     } else {
                         0.0
@@ -831,7 +831,7 @@ mod tests {
                     obs.last_discard = Some(tile as u32);
                     obs.last_tedashis[0] = Some(tile);
                     obs.riichi_sutehais[0] = Some(tile);
-                    let aka = if matches!(tile, 16 | 52 | 88) {
+                    let aka = if is_red_five(tile, obs.red_fives) {
                         1.0
                     } else {
                         0.0

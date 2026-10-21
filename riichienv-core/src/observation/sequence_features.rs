@@ -9,6 +9,7 @@
 
 use crate::action::{Action, ActionType};
 use crate::parser::mjai_to_tid;
+use crate::types::is_red_five;
 
 use super::Observation;
 
@@ -43,16 +44,9 @@ pub const NUM_NUMERIC: usize = 12;
 ///
 /// Layout: 0=red5m, 1-9=1m-9m, 10=red5p, 11-19=1p-9p,
 ///         20=red5s, 21-29=1s-9s, 30-36=E/S/W/N/P/F/C
-pub fn tile_id_to_kan37(tile_id: u32) -> u8 {
-    // Red fives
-    if tile_id == 16 {
-        return 0; // red 5m
-    }
-    if tile_id == 52 {
-        return 10; // red 5p
-    }
-    if tile_id == 88 {
-        return 20; // red 5s
+pub fn tile_id_to_kan37(tile_id: u32, red_fives: bool) -> u8 {
+    if is_red_five(tile_id, red_fives) {
+        return [0, 10, 20][tile_id as usize / 36]; // red 5m / 5p / 5s
     }
 
     let tile_type = (tile_id / 4) as u8; // 0-33
@@ -72,9 +66,9 @@ fn tile_type_to_kan37(tile_type: u8) -> u8 {
 }
 
 /// Convert MJAI tile string to kan37.
-fn mjai_tile_to_kan37(mjai: &str) -> Option<u8> {
+fn mjai_tile_to_kan37(mjai: &str, red_fives: bool) -> Option<u8> {
     let tid = mjai_to_tid(mjai)?;
-    Some(tile_id_to_kan37(tid as u32))
+    Some(tile_id_to_kan37(tid as u32, red_fives))
 }
 
 // ── Meld pattern encoding ────────────────────────────────────────────────────
@@ -90,7 +84,7 @@ fn mjai_tile_to_kan37(mjai: &str) -> Option<u8> {
 ///
 /// `consumed` = sorted tile IDs of the 2 tiles from hand.
 /// `called_tile` = tile ID claimed from discard.
-pub fn encode_chi(consumed: &[u8], called_tile: u8) -> u16 {
+pub fn encode_chi(consumed: &[u8], called_tile: u8, red_fives: bool) -> u16 {
     let mut all_tiles = vec![called_tile];
     all_tiles.extend_from_slice(consumed);
     all_tiles.sort();
@@ -106,7 +100,7 @@ pub fn encode_chi(consumed: &[u8], called_tile: u8) -> u16 {
     let call_pos = called_type - suit_base - seq_start; // 0, 1, or 2
 
     // Check if any tile is a red five
-    let has_red = all_tiles.iter().any(|&t| t == 16 || t == 52 || t == 88);
+    let has_red = all_tiles.iter().any(|&t| is_red_five(t, red_fives));
     let five_in_seq = (suit_base + 4) >= (suit_base + seq_start)
         && (suit_base + 4) <= (suit_base + seq_start + 2);
     let involves_five = five_in_seq && (seq_start..=seq_start + 2).contains(&4);
@@ -141,7 +135,7 @@ pub fn encode_chi(consumed: &[u8], called_tile: u8) -> u16 {
 ///
 /// `consumed` = sorted tile IDs of the 2 tiles from hand.
 /// `called_tile` = tile ID claimed from discard.
-pub fn encode_pon(consumed: &[u8], called_tile: u8) -> u16 {
+pub fn encode_pon(consumed: &[u8], called_tile: u8, red_fives: bool) -> u16 {
     let called_type = called_tile / 4;
     let suit = called_type / 9;
 
@@ -158,8 +152,8 @@ pub fn encode_pon(consumed: &[u8], called_tile: u8) -> u16 {
 
     if rank == 4 {
         // Five tile: 3 variants
-        let called_is_red = called_tile == 16 || called_tile == 52 || called_tile == 88;
-        let consumed_has_red = consumed.iter().any(|&t| t == 16 || t == 52 || t == 88);
+        let called_is_red = is_red_five(called_tile, red_fives);
+        let consumed_has_red = consumed.iter().any(|&t| is_red_five(t, red_fives));
 
         let sub_idx = if called_is_red {
             2 // red five was called
@@ -213,6 +207,7 @@ fn parse_consumed_tids_from_value(v: &serde_json::Value) -> Vec<u8> {
 pub fn process_single_event_progression(
     event: &serde_json::Value,
     pending_reach_actor: &mut Option<u8>,
+    red_fives: bool,
 ) -> Option<[u16; 5]> {
     let event_type = event["type"].as_str()?;
 
@@ -230,7 +225,7 @@ pub fn process_single_event_progression(
             if pai == "?" {
                 return None;
             }
-            let k37 = mjai_tile_to_kan37(pai)?;
+            let k37 = mjai_tile_to_kan37(pai, red_fives)?;
             let type_idx = 1 + k37 as u16;
             let moqie = if event["tsumogiri"].as_bool().unwrap_or(false) {
                 1
@@ -257,7 +252,7 @@ pub fn process_single_event_progression(
             if consumed.len() < 2 {
                 return None;
             }
-            let type_idx = 38 + encode_chi(&consumed, called_tid);
+            let type_idx = 38 + encode_chi(&consumed, called_tid, red_fives);
             let rel = relative_from(actor, target);
             Some([actor as u16, type_idx, 2, 2, rel as u16])
         }
@@ -273,7 +268,7 @@ pub fn process_single_event_progression(
             if consumed.len() < 2 {
                 return None;
             }
-            let type_idx = 128 + encode_pon(&consumed, called_tid);
+            let type_idx = 128 + encode_pon(&consumed, called_tid, red_fives);
             let rel = relative_from(actor, target);
             Some([actor as u16, type_idx, 2, 2, rel as u16])
         }
@@ -284,7 +279,7 @@ pub fn process_single_event_progression(
             if pai == "?" {
                 return None;
             }
-            let k37 = mjai_tile_to_kan37(pai)?;
+            let k37 = mjai_tile_to_kan37(pai, red_fives)?;
             let type_idx = 168 + k37 as u16;
             let rel = relative_from(actor, target);
             Some([actor as u16, type_idx, 2, 2, rel as u16])
@@ -305,7 +300,7 @@ pub fn process_single_event_progression(
             if pai == "?" {
                 return None;
             }
-            let k37 = mjai_tile_to_kan37(pai)?;
+            let k37 = mjai_tile_to_kan37(pai, red_fives)?;
             let type_idx = 239 + k37 as u16;
             Some([actor as u16, type_idx, 2, 2, 4])
         }
@@ -352,7 +347,7 @@ impl Observation {
             if i >= 5 {
                 break;
             }
-            let k37 = tile_id_to_kan37(dora_tid);
+            let k37 = tile_id_to_kan37(dora_tid, self.red_fives);
             tokens.push(83 + (i as u16) * 37 + k37 as u16);
         }
 
@@ -370,7 +365,7 @@ impl Observation {
 
         // 8. Drawn tile (offset 404-440)
         if let Some(drawn) = self.get_drawn_tile() {
-            let k37 = tile_id_to_kan37(drawn as u32);
+            let k37 = tile_id_to_kan37(drawn as u32, self.red_fives);
             tokens.push(404 + k37 as u16);
         }
 
@@ -541,7 +536,7 @@ impl Observation {
                         continue; // masked tile, skip
                     }
 
-                    let k37 = match mjai_tile_to_kan37(pai) {
+                    let k37 = match mjai_tile_to_kan37(pai, self.red_fives) {
                         Some(k) => k,
                         None => continue,
                     };
@@ -576,7 +571,7 @@ impl Observation {
                         continue;
                     }
 
-                    let chi_enc = encode_chi(&consumed, called_tid);
+                    let chi_enc = encode_chi(&consumed, called_tid, self.red_fives);
                     let type_idx = 38 + chi_enc; // 38-127
                     let rel = relative_from(actor, target);
 
@@ -601,7 +596,7 @@ impl Observation {
                         continue;
                     }
 
-                    let pon_enc = encode_pon(&consumed, called_tid);
+                    let pon_enc = encode_pon(&consumed, called_tid, self.red_fives);
                     let type_idx = 128 + pon_enc; // 128-167
                     let rel = relative_from(actor, target);
 
@@ -616,7 +611,7 @@ impl Observation {
                         continue;
                     }
 
-                    let k37 = match mjai_tile_to_kan37(pai) {
+                    let k37 = match mjai_tile_to_kan37(pai, self.red_fives) {
                         Some(k) => k,
                         None => continue,
                     };
@@ -648,7 +643,7 @@ impl Observation {
                         continue;
                     }
 
-                    let k37 = match mjai_tile_to_kan37(pai) {
+                    let k37 = match mjai_tile_to_kan37(pai, self.red_fives) {
                         Some(k) => k,
                         None => continue,
                     };
@@ -724,7 +719,7 @@ impl Observation {
         match action.action_type {
             ActionType::Discard => {
                 let tile = action.tile?;
-                let k37 = tile_id_to_kan37(tile as u32);
+                let k37 = tile_id_to_kan37(tile as u32, self.red_fives);
                 let type_idx = k37 as u16; // 0-36
 
                 // Determine moqie (tedashi vs tsumogiri)
@@ -754,7 +749,7 @@ impl Observation {
                 let tile = action
                     .tile
                     .or_else(|| action.consume_tiles.first().copied())?;
-                let k37 = tile_id_to_kan37(tile as u32);
+                let k37 = tile_id_to_kan37(tile as u32, self.red_fives);
                 let type_idx = 71 + k37 as u16; // 71-107
 
                 Some([type_idx, 2, 2, 3])
@@ -769,7 +764,7 @@ impl Observation {
                     return None;
                 }
 
-                let chi_enc = encode_chi(consumed, called_tile);
+                let chi_enc = encode_chi(consumed, called_tile, self.red_fives);
                 let type_idx = 111 + chi_enc; // 111-200
 
                 // from = relative seat of the discard source
@@ -785,7 +780,7 @@ impl Observation {
                     return None;
                 }
 
-                let pon_enc = encode_pon(consumed, called_tile);
+                let pon_enc = encode_pon(consumed, called_tile, self.red_fives);
                 let type_idx = 201 + pon_enc; // 201-240
 
                 let target = self.find_last_discard_actor()?;
@@ -795,7 +790,7 @@ impl Observation {
             }
             ActionType::Daiminkan => {
                 let tile = action.tile?;
-                let k37 = tile_id_to_kan37(tile as u32);
+                let k37 = tile_id_to_kan37(tile as u32, self.red_fives);
                 let type_idx = 241 + k37 as u16; // 241-277
 
                 let target = self.find_last_discard_actor()?;
@@ -847,31 +842,31 @@ mod tests {
     #[test]
     fn test_tile_id_to_kan37() {
         // Red fives
-        assert_eq!(tile_id_to_kan37(16), 0); // red 5m → 0
-        assert_eq!(tile_id_to_kan37(52), 10); // red 5p → 10
-        assert_eq!(tile_id_to_kan37(88), 20); // red 5s → 20
+        assert_eq!(tile_id_to_kan37(16, true), 0); // red 5m → 0
+        assert_eq!(tile_id_to_kan37(52, true), 10); // red 5p → 10
+        assert_eq!(tile_id_to_kan37(88, true), 20); // red 5s → 20
 
         // 1m (tile_id 0-3, type 0) → kan37 = 1
-        assert_eq!(tile_id_to_kan37(0), 1);
-        assert_eq!(tile_id_to_kan37(3), 1);
+        assert_eq!(tile_id_to_kan37(0, true), 1);
+        assert_eq!(tile_id_to_kan37(3, true), 1);
 
         // 5m non-red (tile_id 17-19, type 4) → kan37 = 5
-        assert_eq!(tile_id_to_kan37(17), 5);
+        assert_eq!(tile_id_to_kan37(17, true), 5);
 
         // 9m (tile_id 32-35, type 8) → kan37 = 9
-        assert_eq!(tile_id_to_kan37(32), 9);
+        assert_eq!(tile_id_to_kan37(32, true), 9);
 
         // 1p (tile_id 36-39, type 9) → kan37 = 11
-        assert_eq!(tile_id_to_kan37(36), 11);
+        assert_eq!(tile_id_to_kan37(36, true), 11);
 
         // 1s (tile_id 72-75, type 18) → kan37 = 21
-        assert_eq!(tile_id_to_kan37(72), 21);
+        assert_eq!(tile_id_to_kan37(72, true), 21);
 
         // East wind (tile_id 108-111, type 27) → kan37 = 30
-        assert_eq!(tile_id_to_kan37(108), 30);
+        assert_eq!(tile_id_to_kan37(108, true), 30);
 
         // Chun / Red dragon (tile_id 132-135, type 33) → kan37 = 36
-        assert_eq!(tile_id_to_kan37(132), 36);
+        assert_eq!(tile_id_to_kan37(132, true), 36);
     }
 
     #[test]
@@ -893,13 +888,13 @@ mod tests {
         // suit=0, seq_start=0, call_pos=0
         let consumed = [4u8, 8]; // 2m, 3m from hand
         let called = 0u8; // 1m called
-        let enc = encode_chi(&consumed, called);
+        let enc = encode_chi(&consumed, called, true);
         assert_eq!(enc, 0); // suit_offset=0, base=0, sub=0
 
         // Chi: 1m-2m-3m, called 2m
         let consumed = [0u8, 8]; // 1m, 3m from hand
         let called = 4u8; // 2m called
-        let enc = encode_chi(&consumed, called);
+        let enc = encode_chi(&consumed, called, true);
         assert_eq!(enc, 1); // sub=1 (middle)
     }
 
@@ -909,7 +904,7 @@ mod tests {
         // tile IDs: E=108, 109, 110
         let consumed = [109u8, 110];
         let called = 108u8;
-        let enc = encode_pon(&consumed, called);
+        let enc = encode_pon(&consumed, called, true);
         assert_eq!(enc, 33); // first honor
     }
 
@@ -919,7 +914,7 @@ mod tests {
         // tile IDs: 5m = 16(red), 17, 18, 19
         let consumed = [16u8, 17]; // red 5m + normal 5m
         let called = 18u8; // normal 5m called
-        let enc = encode_pon(&consumed, called);
+        let enc = encode_pon(&consumed, called, true);
         // suit_offset=0, rank=4 → five variants at offset 4
         // consumed has red → sub_idx=1
         assert_eq!(enc, 5); // 0 + 4 + 1
@@ -927,7 +922,7 @@ mod tests {
         // Pon: 5m with red five called
         let consumed = [17u8, 18];
         let called = 16u8; // red 5m called
-        let enc = encode_pon(&consumed, called);
+        let enc = encode_pon(&consumed, called, true);
         assert_eq!(enc, 6); // 0 + 4 + 2
     }
 

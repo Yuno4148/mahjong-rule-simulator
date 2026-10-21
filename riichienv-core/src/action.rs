@@ -104,7 +104,9 @@ impl Action {
         }
     }
 
-    pub fn to_mjai(&self) -> String {
+    /// MJAI message for this action. `red_fives` tells whether the game uses
+    /// red fives (`GameRule::aka_dora`).
+    pub fn to_mjai(&self, red_fives: bool) -> String {
         let type_str = match self.action_type {
             ActionType::Discard => "dahai",
             ActionType::Chi => "chi",
@@ -134,11 +136,15 @@ impl Action {
             && self.action_type != ActionType::Ron
             && self.action_type != ActionType::Riichi
         {
-            data.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+            data.insert("pai".to_string(), Value::String(tid_to_mjai(t, red_fives)));
         }
 
         if !self.consume_tiles.is_empty() {
-            let cons: Vec<String> = self.consume_tiles.iter().map(|&t| tid_to_mjai(t)).collect();
+            let cons: Vec<String> = self
+                .consume_tiles
+                .iter()
+                .map(|&t| tid_to_mjai(t, red_fives))
+                .collect();
             data.insert(
                 "consumed".to_string(),
                 serde_json::to_value(cons).expect("valid JSON"),
@@ -388,9 +394,10 @@ impl Action {
         Ok(dict.unbind().into())
     }
 
-    #[pyo3(name = "to_mjai")]
-    pub fn to_mjai_py(&self) -> PyResult<String> {
-        Ok(self.to_mjai())
+    /// `red_fives`: whether the game uses red fives (`env.rule.aka_dora`).
+    #[pyo3(name = "to_mjai", signature = (red_fives))]
+    pub fn to_mjai_py(&self, red_fives: bool) -> PyResult<String> {
+        Ok(self.to_mjai(red_fives))
     }
 
     fn __repr__(&self) -> String {
@@ -508,7 +515,7 @@ impl Action3P {
 
     #[pyo3(name = "to_mjai")]
     pub fn to_mjai_py(&self) -> PyResult<String> {
-        Ok(self.0.to_mjai())
+        Ok(self.0.to_mjai(crate::state_3p::RED_FIVES_3P))
     }
 
     #[getter]

@@ -3,7 +3,7 @@ use crate::agari;
 use crate::errors::RiichiResult;
 use crate::rule::{GameRule, Renhou};
 use crate::score;
-use crate::types::{Conditions, Hand, Meld, MeldType, WinResult, Wind};
+use crate::types::{Conditions, Hand, Meld, MeldType, WinResult, Wind, is_red_five};
 use crate::yaku;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
@@ -27,7 +27,8 @@ impl HandEvaluator {
         let mut tiles_34 = Vec::with_capacity(tiles_136.len());
 
         for &t in &tiles_136 {
-            if t == 16 || t == 52 || t == 88 {
+            // Red-five tiles held; they count only when the rule uses red fives.
+            if is_red_five(t, true) {
                 aka_dora_count += 1;
             }
             tiles_34.push(t / 4);
@@ -53,7 +54,7 @@ impl HandEvaluator {
 
             let mut meld_tiles_34 = Vec::with_capacity(new_meld.tiles.len());
             for &t in &new_meld.tiles {
-                if t == 16 || t == 52 || t == 88 {
+                if is_red_five(t, true) {
                     aka_dora_count += 1;
                 }
                 let t_34 = t / 4;
@@ -141,9 +142,7 @@ impl HandEvaluator {
         let mut aka_dora = 0;
         if rule.aka_dora {
             aka_dora = self.aka_dora_count;
-            if current_total == 13
-                && (win_tile_136 == 16 || win_tile_136 == 52 || win_tile_136 == 88)
-            {
+            if current_total == 13 && is_red_five(win_tile_136, rule.aka_dora) {
                 aka_dora += 1;
             }
         }

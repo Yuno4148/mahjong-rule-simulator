@@ -298,16 +298,11 @@ fn parse_meld(chars: &mut Peekable<Chars>, tm: &mut TileManager) -> RiichiResult
     }
 }
 
-pub fn tid_to_mjai(tid: u8) -> String {
-    // Check Red 5s
-    if tid == 16 {
-        return "5mr".to_string();
-    }
-    if tid == 52 {
-        return "5pr".to_string();
-    }
-    if tid == 88 {
-        return "5sr".to_string();
+/// MJAI notation of a tile. `red_fives` tells whether the game uses red
+/// fives (see [`crate::types::is_red_five`]).
+pub fn tid_to_mjai(tid: u8, red_fives: bool) -> String {
+    if crate::types::is_red_five(tid, red_fives) {
+        return format!("5{}r", ["m", "p", "s"][tid as usize / 36]);
     }
 
     let kind = tid / 36;

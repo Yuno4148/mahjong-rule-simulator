@@ -253,6 +253,7 @@ impl GameState {
         );
 
         obs.forced_tedashi = self.is_forced_tedashi(player_id);
+        obs.red_fives = self.rule.aka_dora;
 
         // Attach pre-computed progression snapshot.
         #[cfg(feature = "python")]
@@ -590,9 +591,15 @@ impl GameState {
                             let mut ev = serde_json::Map::new();
                             ev.insert("type".to_string(), Value::String("kakan".to_string()));
                             ev.insert("actor".to_string(), Value::Number(pid.into()));
-                            ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
-                            let cons: Vec<String> =
-                                act.consume_tiles.iter().map(|&t| tid_to_mjai(t)).collect();
+                            ev.insert(
+                                "pai".to_string(),
+                                Value::String(tid_to_mjai(tile, self.rule.aka_dora)),
+                            );
+                            let cons: Vec<String> = act
+                                .consume_tiles
+                                .iter()
+                                .map(|&t| tid_to_mjai(t, self.rule.aka_dora))
+                                .collect();
                             ev.insert(
                                 "consumed".to_string(),
                                 serde_json::to_value(cons).expect("valid JSON"),
@@ -1151,12 +1158,12 @@ impl GameState {
                         );
                         ev.insert(
                             "pai".to_string(),
-                            serde_json::Value::String(tid_to_mjai(tile)),
+                            serde_json::Value::String(tid_to_mjai(tile, self.rule.aka_dora)),
                         );
                         let cons_strs: Vec<String> = action
                             .consume_tiles
                             .iter()
-                            .map(|&t| tid_to_mjai(t))
+                            .map(|&t| tid_to_mjai(t, self.rule.aka_dora))
                             .collect();
                         ev.insert(
                             "consumed".to_string(),
@@ -1336,7 +1343,10 @@ impl GameState {
             let mut ev = serde_json::Map::new();
             ev.insert("type".to_string(), Value::String("dahai".to_string()));
             ev.insert("actor".to_string(), Value::Number(pid.into()));
-            ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+            ev.insert(
+                "pai".to_string(),
+                Value::String(tid_to_mjai(tile, self.rule.aka_dora)),
+            );
             ev.insert("tsumogiri".to_string(), Value::Bool(tsumogiri));
             self._push_mjai_event(Value::Object(ev));
         }
@@ -1478,17 +1488,23 @@ impl GameState {
                     ev.insert("actor".to_string(), Value::Number(pid.into()));
                     if action.action_type == ActionType::Ankan {
                         let tile = action.tile.unwrap_or_else(|| action.consume_tiles[0]);
-                        ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+                        ev.insert(
+                            "pai".to_string(),
+                            Value::String(tid_to_mjai(tile, self.rule.aka_dora)),
+                        );
                     } else if action.action_type == ActionType::Daiminkan
                         && let Some((target, tile)) = self.last_discard
                     {
                         ev.insert("target".to_string(), Value::Number(target.into()));
-                        ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+                        ev.insert(
+                            "pai".to_string(),
+                            Value::String(tid_to_mjai(tile, self.rule.aka_dora)),
+                        );
                     }
                     let cons_strs: Vec<String> = action
                         .consume_tiles
                         .iter()
-                        .map(|&t| tid_to_mjai(t))
+                        .map(|&t| tid_to_mjai(t, self.rule.aka_dora))
                         .collect();
                     ev.insert(
                         "consumed".to_string(),
@@ -1524,7 +1540,10 @@ impl GameState {
                 let mut t_ev = serde_json::Map::new();
                 t_ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 t_ev.insert("actor".to_string(), Value::Number(pid.into()));
-                t_ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                t_ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, self.rule.aka_dora)),
+                );
                 self._push_mjai_event(Value::Object(t_ev));
             }
             self.phase = Phase::WaitAct;
@@ -1571,7 +1590,10 @@ impl GameState {
                 let mut ev = serde_json::Map::new();
                 ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 ev.insert("actor".to_string(), Value::Number(pid.into()));
-                ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, self.rule.aka_dora)),
+                );
                 self._push_mjai_event(Value::Object(ev));
             }
             self.players[pid as usize].forbidden_discards.clear();
@@ -1800,12 +1822,19 @@ impl GameState {
             );
             ev.insert(
                 "dora_marker".to_string(),
-                Value::String(tid_to_mjai(self.wall.dora_indicators[0])),
+                Value::String(tid_to_mjai(
+                    self.wall.dora_indicators[0],
+                    self.rule.aka_dora,
+                )),
             );
 
             let mut tehais = Vec::new();
             for p in &self.players {
-                let hand_strs: Vec<String> = p.hand.iter().map(|&t| tid_to_mjai(t)).collect();
+                let hand_strs: Vec<String> = p
+                    .hand
+                    .iter()
+                    .map(|&t| tid_to_mjai(t, self.rule.aka_dora))
+                    .collect();
                 tehais.push(hand_strs);
             }
             ev.insert(
@@ -1831,7 +1860,10 @@ impl GameState {
                 let mut ev = serde_json::Map::new();
                 ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 ev.insert("actor".to_string(), Value::Number(self.oya.into()));
-                ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, self.rule.aka_dora)),
+                );
                 self._push_mjai_event(Value::Object(ev));
             }
         } else {
@@ -2061,6 +2093,7 @@ impl GameState {
                                 .last()
                                 .copied()
                                 .expect("dora_indicators must not be empty"),
+                            self.rule.aka_dora,
                         )),
                     );
                     self._push_mjai_event(Value::Object(ev));
@@ -2092,7 +2125,7 @@ impl GameState {
             let idx = (5 + 2 * i).saturating_sub(self.wall.rinshan_draw_count as usize); // Ura is next to front.
             // Original: `self.wall[5 + 2*i]`
             if idx < self.wall.tiles.len() {
-                markers.push(tid_to_mjai(self.wall.tiles[idx]));
+                markers.push(tid_to_mjai(self.wall.tiles[idx], self.rule.aka_dora));
             }
         }
         markers
@@ -2216,6 +2249,7 @@ impl GameState {
                 crate::observation::sequence_features::process_single_event_progression(
                     &event,
                     &mut self.round_seq_prog_pending_reach,
+                    self.rule.aka_dora,
                 )
         {
             Arc::make_mut(&mut self.round_seq_progression).push(entry);

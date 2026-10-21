@@ -367,6 +367,13 @@ impl WinResult {
     }
 }
 
+/// Whether a tile is a red five. Tiles 16, 52 and 88 (copy 0 of 5m, 5p
+/// and 5s) are red only in a game that uses red fives
+/// (`GameRule::aka_dora`); otherwise they are ordinary fives.
+pub fn is_red_five(tile: impl Into<u32>, red_fives: bool) -> bool {
+    red_fives && matches!(tile.into(), 16 | 52 | 88)
+}
+
 pub fn is_terminal_tile(t: u8) -> bool {
     let t_type = t / 4;
     let rank = t_type % 9;

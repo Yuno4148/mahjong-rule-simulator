@@ -59,7 +59,7 @@ class TestRiichiEnv:
         assert obs_data["legal_actions"][0]["consume_tiles"] == []
 
         # Verification of MJAI selection (flexible enough)
-        mjai_tile = tid_to_mjai(first_dealer_obs.hand[0])
+        mjai_tile = tid_to_mjai(first_dealer_obs.hand[0], env.rule.aka_dora)
         some_mjai = {"type": "dahai", "pai": mjai_tile, "actor": 0}
         assert first_dealer_obs.select_action_from_mjai(some_mjai) is not None
 

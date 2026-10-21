@@ -52,7 +52,10 @@ impl GameState3P {
             let mut ev = serde_json::Map::new();
             ev.insert("type".to_string(), Value::String("kita".to_string()));
             ev.insert("actor".to_string(), Value::Number(pid.into()));
-            ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+            ev.insert(
+                "pai".to_string(),
+                Value::String(tid_to_mjai(tile, crate::state_3p::RED_FIVES_3P)),
+            );
             self._push_mjai_event(Value::Object(ev));
         }
 
@@ -208,7 +211,10 @@ impl GameState3P {
                 let mut t_ev = serde_json::Map::new();
                 t_ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 t_ev.insert("actor".to_string(), Value::Number(pid.into()));
-                t_ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                t_ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, crate::state_3p::RED_FIVES_3P)),
+                );
                 self._push_mjai_event(Value::Object(t_ev));
             }
 

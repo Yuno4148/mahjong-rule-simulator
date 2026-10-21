@@ -6,20 +6,20 @@ from riichienv import Action, ActionType, Observation
 class TestActionToMjaiFormat:
     def test_action_to_mjai_dahai(self):
         act = Action(ActionType.DISCARD, tile=53)
-        mjai = act.to_mjai()
+        mjai = act.to_mjai(True)
         assert json.loads(mjai) == {"type": "dahai", "pai": "5p"}
 
     def test_action_to_mjai_chi(self):
         # Chi 5p with 4p,6p consumed
         # 5p (53), 4p (49), 6p (57)
         act = Action(ActionType.CHI, tile=53, consume_tiles=[49, 57])
-        mjai = act.to_mjai()
+        mjai = act.to_mjai(True)
         expected = {"type": "chi", "pai": "5p", "consumed": ["4p", "6p"]}
         assert json.loads(mjai) == expected
 
     def test_action_to_mjai_reach(self):
         act = Action(ActionType.RIICHI)
-        mjai = act.to_mjai()
+        mjai = act.to_mjai(True)
         assert json.loads(mjai) == {"type": "reach"}
 
     def test_select_action_from_mjai(self):

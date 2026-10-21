@@ -68,11 +68,14 @@ pub(crate) fn parse_mjai_message(mjai_data: &Bound<'_, PyAny>) -> Option<ParsedM
     }
 }
 
-fn consumed_matches(action_consume: &[u8], expected: &[String]) -> bool {
+fn consumed_matches(action_consume: &[u8], expected: &[String], red_fives: bool) -> bool {
     if action_consume.len() != expected.len() {
         return false;
     }
-    let mut a: Vec<String> = action_consume.iter().map(|&t| tid_to_mjai(t)).collect();
+    let mut a: Vec<String> = action_consume
+        .iter()
+        .map(|&t| tid_to_mjai(t, red_fives))
+        .collect();
     let mut b: Vec<String> = expected.to_vec();
     a.sort();
     b.sort();
@@ -89,6 +92,7 @@ pub(crate) fn select_action<'a>(
     parsed: &ParsedMjai,
     drawn_tile: Option<u8>,
     three_player: bool,
+    red_fives: bool,
 ) -> Option<&'a Action> {
     let atype = parsed.type_str.as_str();
 
@@ -133,7 +137,8 @@ pub(crate) fn select_action<'a>(
             .filter(|a| {
                 a.action_type == ActionType::Discard
                     && (parsed.tile_str.is_empty()
-                        || a.tile.is_some_and(|t| tid_to_mjai(t) == parsed.tile_str))
+                        || a.tile
+                            .is_some_and(|t| tid_to_mjai(t, red_fives) == parsed.tile_str))
             })
             .collect();
 
@@ -160,7 +165,7 @@ pub(crate) fn select_action<'a>(
         }
 
         if let Some(consumed) = parsed.consumed.as_ref() {
-            if !consumed_matches(&a.consume_tiles, consumed) {
+            if !consumed_matches(&a.consume_tiles, consumed, red_fives) {
                 return false;
             }
             // If pai is also given, double-check tile match for actions that
@@ -172,7 +177,7 @@ pub(crate) fn select_action<'a>(
                 )
             {
                 if let Some(t) = a.tile {
-                    if tid_to_mjai(t) != parsed.tile_str {
+                    if tid_to_mjai(t, red_fives) != parsed.tile_str {
                         return false;
                     }
                 } else {
@@ -185,7 +190,7 @@ pub(crate) fn select_action<'a>(
         // No consumed field: fall back to pai-based match.
         if !parsed.tile_str.is_empty() {
             if let Some(t) = a.tile {
-                return tid_to_mjai(t) == parsed.tile_str;
+                return tid_to_mjai(t, red_fives) == parsed.tile_str;
             }
             return false;
         }

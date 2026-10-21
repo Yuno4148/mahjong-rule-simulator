@@ -837,14 +837,14 @@ mod unit_tests {
 
         // actor が Some のとき、to_mjai() の JSON に "actor" が含まれること
         let action = Action::new(ActionType::Riichi, None, vec![], Some(2));
-        let json_str = action.to_mjai();
+        let json_str = action.to_mjai(true);
         let v: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(v["type"], "reach");
         assert_eq!(v["actor"], 2, "reach event should contain actor=2");
 
         // actor が None のとき、"actor" キーが存在しないこと
         let action_no_actor = Action::new(ActionType::Riichi, None, vec![], None);
-        let json_str2 = action_no_actor.to_mjai();
+        let json_str2 = action_no_actor.to_mjai(true);
         let v2: serde_json::Value = serde_json::from_str(&json_str2).unwrap();
         assert_eq!(v2["type"], "reach");
         assert!(

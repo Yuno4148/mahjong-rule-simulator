@@ -50,4 +50,4 @@ class TestDaiminkan:
         last_event = env.mjai_log[-1]
         assert last_event["type"] == "tsumo"
         assert last_event["actor"] == 1
-        assert last_event["pai"] == cvt.tid_to_mjai(env.drawn_tile)
+        assert last_event["pai"] == cvt.tid_to_mjai(env.drawn_tile, env.rule.aka_dora)

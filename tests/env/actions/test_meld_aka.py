@@ -155,7 +155,7 @@ class TestMeldWithAkaDora:
         assert env.active_players == [1]
         assert 20 in env.hands[1]  # 6m
         assert 25 in env.hands[1]  # 7m (second 7m)
-        assert cvt.tid_to_mpsz(25) == "7m"
+        assert cvt.tid_to_mpsz(25, red_fives=True) == "7m"
         # NOTE: Verify relaxed check for chi
         env.step({1: Action(ActionType.CHI, tile=16, consume_tiles=[20, 25])})
         assert env.phase == Phase.WaitAct

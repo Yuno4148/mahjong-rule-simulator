@@ -132,7 +132,13 @@ impl Observation3P {
         let inner_actions: Vec<Action> =
             self._legal_actions.iter().map(|a| (**a).clone()).collect();
         let drawn_tile = self.drawn_tile.filter(|_| !self.forced_tedashi);
-        let selected = select_action(&inner_actions, &parsed, drawn_tile, true)?;
+        let selected = select_action(
+            &inner_actions,
+            &parsed,
+            drawn_tile,
+            true,
+            crate::state_3p::RED_FIVES_3P,
+        )?;
         // Re-find the corresponding Action3P instance to return.
         self._legal_actions
             .iter()

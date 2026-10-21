@@ -1,21 +1,19 @@
-def tid_to_mpsz(tid: int) -> str:
+def is_red_five(tid: int, red_fives: bool) -> bool:
+    """Whether a tile is a red five. Tiles 16, 52 and 88 (copy 0 of 5m, 5p and 5s)
+    are red only in a game that uses red fives (GameRule.aka_dora)."""
+    return red_fives and tid in (16, 52, 88)
+
+
+def tid_to_mpsz(tid: int, red_fives: bool) -> str:
     """
     Convert 136-based tile ID to MPSZ string (e.g. 1z, 5p, 0p).
-    0-based index: 0 is red 5 for m, p, s.
+    `red_fives`: whether the game uses red fives (0m/0p/0s).
     """
     if not (0 <= tid < 136):
         raise ValueError(f"Invalid TID: {tid}")
 
-    # Check Red 5
-    # 5m: 16-19. 16 is red (usually).
-    # 5p: 52-55. 52 is red.
-    # 5s: 88-91. 88 is red.
-    if tid == 16:
-        return "0m"
-    if tid == 52:
-        return "0p"
-    if tid == 88:
-        return "0s"
+    if is_red_five(tid, red_fives):
+        return "0" + "mps"[tid // 36]
 
     kind = tid // 36
     if kind < 3:
@@ -30,24 +28,20 @@ def tid_to_mpsz(tid: int) -> str:
 
 
 def t34_to_mjai(t34: int) -> str:
-    """MJAI string of a tile type (0-33). Fives are always the ordinary five."""
-    return tid_to_mjai(t34 * 4 + 1 if t34 in (4, 13, 22) else t34 * 4)
+    """MJAI string of a tile type (0-33). A tile type is never a red five."""
+    return tid_to_mjai(t34 * 4, red_fives=False)
 
 
-def tid_to_mjai(tid: int) -> str:
+def tid_to_mjai(tid: int, red_fives: bool) -> str:
     """
     Convert 136-based tile ID to MJAI string (e.g. E, 5p, 5pr).
+    `red_fives`: whether the game uses red fives (5mr/5pr/5sr).
     """
     if not (0 <= tid < 136):
         raise ValueError(f"Invalid TID: {tid}")
 
-    # Red 5s
-    if tid == 16:
-        return "5mr"
-    if tid == 52:
-        return "5pr"
-    if tid == 88:
-        return "5sr"
+    if is_red_five(tid, red_fives):
+        return "5" + "mps"[tid // 36] + "r"
 
     kind = tid // 36
     if kind < 3:
@@ -129,7 +123,8 @@ def mpsz_to_tid(mpsz_str: str) -> int:
 def mpsz_to_mjai(mpsz_str: str) -> str:
     # mpsz -> tid -> mjai
     tid = mpsz_to_tid(mpsz_str)
-    return tid_to_mjai(tid)
+    # The MPSZ string itself says whether the tile is red (0m/0p/0s).
+    return tid_to_mjai(tid, red_fives=True)
 
 
 def mjai_to_tid(mjai_str: str) -> int:
@@ -173,16 +168,17 @@ def mjai_to_tid(mjai_str: str) -> int:
 
 def mjai_to_mpsz(mjai_str: str) -> str:
     tid = mjai_to_tid(mjai_str)
-    return tid_to_mpsz(tid)
+    # The MJAI string itself says whether the tile is red (5mr/5pr/5sr).
+    return tid_to_mpsz(tid, red_fives=True)
 
 
 # List versions
-def tid_to_mpsz_list(tid_list: list[int]) -> list[str]:
-    return [tid_to_mpsz(t) for t in tid_list]
+def tid_to_mpsz_list(tid_list: list[int], red_fives: bool) -> list[str]:
+    return [tid_to_mpsz(t, red_fives) for t in tid_list]
 
 
-def tid_to_mjai_list(tid_list: list[int]) -> list[str]:
-    return [tid_to_mjai(t) for t in tid_list]
+def tid_to_mjai_list(tid_list: list[int], red_fives: bool) -> list[str]:
+    return [tid_to_mjai(t, red_fives) for t in tid_list]
 
 
 def mpsz_to_tid_list(mpsz_list: list[str]) -> list[int]:
@@ -285,7 +281,7 @@ def paishan_to_wall(paishan_str: str) -> list[int]:
         is_red_str = chunk.startswith("0")
         if is_red_str:
             pass
-        elif tid_base in [16, 52, 88]:
+        elif is_red_five(tid_base, red_fives=True):
             real_tid += 1
 
         cnt = tid_count.get(real_tid, 0)

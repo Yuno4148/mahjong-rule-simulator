@@ -71,12 +71,23 @@ fn choose(legals: &[Action], rng: &mut XorShift) -> Action {
 }
 
 fn play(rule: GameRule, seed: u64, logging: bool) -> GameState {
+    play_checking(rule, seed, logging, |_| {})
+}
+
+/// Play a hanchan, calling `check` before every step.
+fn play_checking(
+    rule: GameRule,
+    seed: u64,
+    logging: bool,
+    mut check: impl FnMut(&mut GameState),
+) -> GameState {
     let mut s = GameState::new(2, !logging, Some(seed), 0, rule);
     let mut rng = XorShift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..50_000 {
         if s.is_done {
             break;
         }
+        check(&mut s);
         let actions: HashMap<u8, Action> = s
             .active_players
             .clone()
@@ -194,5 +205,42 @@ fn professional_presets_never_abort_or_end_early() {
             );
             assert_eq!((s.round_wind, s.oya), (1, 3), "{name} seed {seed}");
         }
+    }
+}
+
+const RED_NOTATION: [&str; 3] = ["5mr", "5pr", "5sr"];
+
+fn has_red_notation(text: &str) -> bool {
+    RED_NOTATION.iter().any(|r| text.contains(r))
+}
+
+#[test]
+fn red_fives_appear_only_in_games_with_red_fives() {
+    for name in PRESET_NAMES {
+        let rule = GameRule::preset(name).unwrap();
+        let mut red_seen = false;
+        for seed in [3u64, 4] {
+            let s = play_checking(rule, seed, true, |s| {
+                for pid in 0..4u8 {
+                    let obs = s.get_observation(pid);
+                    assert_eq!(obs.red_fives, rule.aka_dora, "{name}");
+                    for action in obs.legal_actions_method() {
+                        let text = action.to_mjai(obs.red_fives);
+                        assert!(rule.aka_dora || !has_red_notation(&text), "{name}: {text}");
+                        red_seen |= has_red_notation(&text);
+                    }
+                }
+            });
+            let logs = s
+                .mjai_log
+                .iter()
+                .chain(s.mjai_log_per_player.iter().flatten());
+            for line in logs {
+                assert!(rule.aka_dora || !has_red_notation(line), "{name}: {line}");
+                red_seen |= has_red_notation(line);
+            }
+        }
+        // The control: games with red fives do show them.
+        assert_eq!(red_seen, rule.aka_dora, "{name}");
     }
 }

@@ -24,6 +24,9 @@ use wall::WallState3P;
 
 const NP: usize = 3;
 
+/// 3-player games keep RiichiEnv's red fives until 3-player rules exist.
+pub(crate) const RED_FIVES_3P: bool = true;
+
 #[derive(Debug, Clone)]
 pub struct GameState3P {
     pub wall: WallState3P,
@@ -518,9 +521,15 @@ impl GameState3P {
                             let mut ev = serde_json::Map::new();
                             ev.insert("type".to_string(), Value::String("kakan".to_string()));
                             ev.insert("actor".to_string(), Value::Number(pid.into()));
-                            ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
-                            let cons: Vec<String> =
-                                act.consume_tiles.iter().map(|&t| tid_to_mjai(t)).collect();
+                            ev.insert(
+                                "pai".to_string(),
+                                Value::String(tid_to_mjai(tile, RED_FIVES_3P)),
+                            );
+                            let cons: Vec<String> = act
+                                .consume_tiles
+                                .iter()
+                                .map(|&t| tid_to_mjai(t, RED_FIVES_3P))
+                                .collect();
                             ev.insert(
                                 "consumed".to_string(),
                                 serde_json::to_value(cons).expect("valid JSON"),
@@ -1134,11 +1143,14 @@ impl GameState3P {
                         ev.insert("type".to_string(), Value::String(s.to_string()));
                         ev.insert("actor".to_string(), Value::Number(claimer.into()));
                         ev.insert("target".to_string(), Value::Number(discarder.into()));
-                        ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+                        ev.insert(
+                            "pai".to_string(),
+                            Value::String(tid_to_mjai(tile, RED_FIVES_3P)),
+                        );
                         let cons_strs: Vec<String> = action
                             .consume_tiles
                             .iter()
-                            .map(|&t| tid_to_mjai(t))
+                            .map(|&t| tid_to_mjai(t, RED_FIVES_3P))
                             .collect();
                         ev.insert(
                             "consumed".to_string(),
@@ -1288,7 +1300,10 @@ impl GameState3P {
             let mut ev = serde_json::Map::new();
             ev.insert("type".to_string(), Value::String("dahai".to_string()));
             ev.insert("actor".to_string(), Value::Number(pid.into()));
-            ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+            ev.insert(
+                "pai".to_string(),
+                Value::String(tid_to_mjai(tile, RED_FIVES_3P)),
+            );
             ev.insert("tsumogiri".to_string(), Value::Bool(tsumogiri));
             self._push_mjai_event(Value::Object(ev));
         }
@@ -1423,17 +1438,23 @@ impl GameState3P {
                     ev.insert("actor".to_string(), Value::Number(pid.into()));
                     if action.action_type == ActionType::Ankan {
                         let tile = action.tile.unwrap_or_else(|| action.consume_tiles[0]);
-                        ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+                        ev.insert(
+                            "pai".to_string(),
+                            Value::String(tid_to_mjai(tile, RED_FIVES_3P)),
+                        );
                     } else if action.action_type == ActionType::Daiminkan
                         && let Some((target, tile)) = self.last_discard
                     {
                         ev.insert("target".to_string(), Value::Number(target.into()));
-                        ev.insert("pai".to_string(), Value::String(tid_to_mjai(tile)));
+                        ev.insert(
+                            "pai".to_string(),
+                            Value::String(tid_to_mjai(tile, RED_FIVES_3P)),
+                        );
                     }
                     let cons_strs: Vec<String> = action
                         .consume_tiles
                         .iter()
-                        .map(|&t| tid_to_mjai(t))
+                        .map(|&t| tid_to_mjai(t, RED_FIVES_3P))
                         .collect();
                     ev.insert(
                         "consumed".to_string(),
@@ -1461,7 +1482,10 @@ impl GameState3P {
                 let mut t_ev = serde_json::Map::new();
                 t_ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 t_ev.insert("actor".to_string(), Value::Number(pid.into()));
-                t_ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                t_ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, RED_FIVES_3P)),
+                );
                 self._push_mjai_event(Value::Object(t_ev));
             }
             self.phase = Phase::WaitAct;
@@ -1508,7 +1532,10 @@ impl GameState3P {
                 let mut ev = serde_json::Map::new();
                 ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 ev.insert("actor".to_string(), Value::Number(pid.into()));
-                ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, RED_FIVES_3P)),
+                );
                 self._push_mjai_event(Value::Object(ev));
             }
             self.players[pid as usize].forbidden_discards.clear();
@@ -1732,11 +1759,15 @@ impl GameState3P {
             );
             ev.insert(
                 "dora_marker".to_string(),
-                Value::String(tid_to_mjai(self.wall.dora_indicators[0])),
+                Value::String(tid_to_mjai(self.wall.dora_indicators[0], RED_FIVES_3P)),
             );
             let mut tehais = Vec::new();
             for p in &self.players {
-                let hand_strs: Vec<String> = p.hand.iter().map(|&t| tid_to_mjai(t)).collect();
+                let hand_strs: Vec<String> = p
+                    .hand
+                    .iter()
+                    .map(|&t| tid_to_mjai(t, RED_FIVES_3P))
+                    .collect();
                 tehais.push(hand_strs);
             }
             ev.insert(
@@ -1760,7 +1791,10 @@ impl GameState3P {
                 let mut ev = serde_json::Map::new();
                 ev.insert("type".to_string(), Value::String("tsumo".to_string()));
                 ev.insert("actor".to_string(), Value::Number(self.oya.into()));
-                ev.insert("pai".to_string(), Value::String(tid_to_mjai(t)));
+                ev.insert(
+                    "pai".to_string(),
+                    Value::String(tid_to_mjai(t, RED_FIVES_3P)),
+                );
                 self._push_mjai_event(Value::Object(ev));
             }
         } else {
@@ -1958,6 +1992,7 @@ impl GameState3P {
                             .last()
                             .copied()
                             .expect("dora_indicators must not be empty"),
+                        RED_FIVES_3P,
                     )),
                 );
                 self._push_mjai_event(Value::Object(ev));
@@ -1968,7 +2003,7 @@ impl GameState3P {
     pub fn _get_ura_markers(&self) -> Vec<String> {
         let mut markers = Vec::new();
         for i in 0..self.wall.dora_indicators.len() {
-            markers.push(tid_to_mjai(self.wall.ura_indicator_tiles[i]));
+            markers.push(tid_to_mjai(self.wall.ura_indicator_tiles[i], RED_FIVES_3P));
         }
         markers
     }

@@ -9,13 +9,13 @@ class TestMjaiProtocol:
     def test_action_to_mjai_red_fives(self):
         # Test red fives mapping to 5mr, 5pr, 5sr
         act_m = Action(ActionType.DISCARD, tile=16)
-        assert '"pai":"5mr"' in act_m.to_mjai()
+        assert '"pai":"5mr"' in act_m.to_mjai(True)
 
         act_p = Action(ActionType.DISCARD, tile=52)
-        assert '"pai":"5pr"' in act_p.to_mjai()
+        assert '"pai":"5pr"' in act_p.to_mjai(True)
 
         act_s = Action(ActionType.DISCARD, tile=88)
-        assert '"pai":"5sr"' in act_s.to_mjai()
+        assert '"pai":"5sr"' in act_s.to_mjai(True)
 
     def test_select_action_from_mjai_discard(self):
         env = RiichiEnv(seed=42)
@@ -25,7 +25,7 @@ class TestMjaiProtocol:
         # Get a legal discard
         legal_discards = [a for a in obs.legal_actions() if a.action_type == ActionType.DISCARD]
         target_act = legal_discards[0]
-        mjai_resp = json.loads(target_act.to_mjai())
+        mjai_resp = json.loads(target_act.to_mjai(True))
 
         # Select from MJAI
         selected = obs.select_action_from_mjai(mjai_resp)
@@ -59,7 +59,7 @@ class TestMjaiProtocol:
         assert len(chi_acts) > 0
 
         target_act = chi_acts[0]
-        mjai_resp = json.loads(target_act.to_mjai())
+        mjai_resp = json.loads(target_act.to_mjai(True))
 
         selected = obs1.select_action_from_mjai(mjai_resp)
         assert selected is not None

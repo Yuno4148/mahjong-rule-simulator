@@ -4,6 +4,7 @@ import random
 
 import pytest
 
+import riichienv.convert as cvt
 from riichienv import ActionType, GameRule, RiichiEnv
 
 PRESETS = GameRule.preset_names()
@@ -118,3 +119,31 @@ def test_rule_name_aliases_and_default():
     assert RiichiEnv(game_mode="4p-half", seed=1, rule="mjsoul").rule == GameRule.default_mjsoul()
     with pytest.raises(ValueError, match="unknown rule preset"):
         RiichiEnv(seed=1, rule="nonexistent")
+
+
+RED_NOTATION = ("5mr", "5pr", "5sr")
+
+
+@pytest.mark.parametrize("name", PRESETS)
+def test_red_fives_appear_only_with_red_fives(name):
+    """Without red fives no red five shows up in logs, actions, features or text."""
+    rule = GameRule.preset(name)
+    env = RiichiEnv(game_mode="4p-half", seed=3, rule=rule)
+    obs = env.reset()
+    rng = random.Random(3)
+    red_seen = False
+    while not env.done():
+        for o in obs.values():
+            assert o.red_fives == rule.aka_dora
+            red_channel = memoryview(o.encode()).cast("f")[4 * 34 : 5 * 34]
+            texts = [a.to_mjai(o.red_fives) for a in o.legal_actions()]
+            texts += o.new_events()
+            texts += cvt.tid_to_mjai_list(o.hand, o.red_fives)
+            shows_red = any(r in t for t in texts for r in RED_NOTATION) or any(red_channel)
+            assert rule.aka_dora or not shows_red
+            red_seen |= shows_red
+        actions = {pid: choose(o.legal_actions(), rng) for pid, o in obs.items() if o.legal_actions()}
+        obs = env.step(actions)
+    log_text = [str(e) for e in env.mjai_log]
+    assert rule.aka_dora or not any(r in t for t in log_text for r in RED_NOTATION)
+    assert red_seen == rule.aka_dora

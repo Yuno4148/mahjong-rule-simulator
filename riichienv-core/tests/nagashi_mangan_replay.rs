@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 fn take_tile(unused: &mut Vec<u8>, pai: &Value) -> u8 {
     let index = unused
         .iter()
-        .position(|&tile| tid_to_mjai(tile) == pai.as_str().unwrap())
+        .position(|&tile| tid_to_mjai(tile, true) == pai.as_str().unwrap())
         .expect("the log must not use more copies of a tile than exist");
     unused.remove(index)
 }
@@ -54,7 +54,7 @@ fn issue_214_south_1_repeats_after_non_dealer_nagashi() {
     assert_eq!(unused.len(), 14);
     let dora_index = unused
         .iter()
-        .position(|&tile| tid_to_mjai(tile) == start["dora_marker"].as_str().unwrap())
+        .position(|&tile| tid_to_mjai(tile, true) == start["dora_marker"].as_str().unwrap())
         .unwrap();
     unused.swap(9, dora_index); // First dora marker is fifth from the wall's end.
     wall.extend(unused);
@@ -81,7 +81,7 @@ fn issue_214_south_1_repeats_after_non_dealer_nagashi() {
                 action.action_type == action_type
                     && (action_type == ActionType::Riichi
                         || action.tile.is_some_and(|tile| {
-                            tid_to_mjai(tile) == event["pai"].as_str().unwrap()
+                            tid_to_mjai(tile, true) == event["pai"].as_str().unwrap()
                                 && (Some(tile) == state.drawn_tile)
                                     == event["tsumogiri"].as_bool().unwrap()
                         }))

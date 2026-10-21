@@ -548,7 +548,7 @@ class TestSanmaMjaiAction:
         _, obs = _create_sanma_env()
         o = obs[0]
         tile = o.hand[0]
-        mjai_str = tid_to_mjai(tile)
+        mjai_str = tid_to_mjai(tile, red_fives=True)  # 3-player games use red fives
         action = o.select_action_from_mjai({"type": "dahai", "pai": mjai_str, "actor": 0})
         assert action is not None
         assert action.action_type == ActionType.DISCARD

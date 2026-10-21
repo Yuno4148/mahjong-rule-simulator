@@ -7,6 +7,7 @@ from ._riichienv import (
     Wind,
     WinResult,
 )
+from .convert import is_red_five
 
 WINDS = [Wind.East, Wind.South, Wind.West, Wind.North]
 
@@ -67,7 +68,7 @@ class HandEvaluator:
         tiles.sort()
         return HandEvaluator(tiles, melds)
 
-    def to_text(self, win_tile: str | None = None) -> str:
+    def to_text(self, win_tile: str | None = None, *, red_fives: bool) -> str:
         """
         Convert hand to text representation.
         """
@@ -77,7 +78,7 @@ class HandEvaluator:
         # User requested full implementation.
         # I'll implement basic tile string construction.
 
-        result = self._tiles_to_string(tiles)
+        result = self._tiles_to_string(tiles, red_fives)
 
         for meld in self.melds:
             # Reconstruct meld string
@@ -89,7 +90,7 @@ class HandEvaluator:
             # We can only approximate or omit index?
             # User sample: (p1z1).
             # I'll assume index 0 if unknown.
-            result += self._meld_to_string(meld)
+            result += self._meld_to_string(meld, red_fives)
 
         return result
 
@@ -131,7 +132,7 @@ class HandEvaluator:
 
         return calc.calc(win_tile, dora_inds, conditions, ura_inds)
 
-    def _tiles_to_string(self, tiles: list[int]) -> str:
+    def _tiles_to_string(self, tiles: list[int], red_fives: bool) -> str:
         # Group by suit: m, p, s, z
         man = []
         pin = []
@@ -139,7 +140,7 @@ class HandEvaluator:
         honors = []
 
         for t in tiles:
-            is_red = t in [16, 52, 88]
+            is_red = is_red_five(t, red_fives)
             val = t // 4
 
             digit = 0
@@ -173,7 +174,7 @@ class HandEvaluator:
             res += "".join(map(str, honors)) + "z"
         return res
 
-    def _meld_to_string(self, meld: Meld) -> str:  # noqa: PLR0915
+    def _meld_to_string(self, meld: Meld, red_fives: bool) -> str:  # noqa: PLR0915
         # Reconstruct string from Meld
         # (XYZCI)
         # Meld has tiles[].
@@ -197,7 +198,7 @@ class HandEvaluator:
 
         if is_chi:
             for t in meld.tiles:
-                is_red = t in [16, 52, 88]
+                is_red = is_red_five(t, red_fives)
                 v = t // 4
 
                 d = 0
@@ -215,7 +216,7 @@ class HandEvaluator:
                 digits += str(d)
         else:
             # Pon/Kan/Add: single digit
-            has_red = any(t in [16, 52, 88] for t in meld.tiles)
+            has_red = any(is_red_five(t, red_fives) for t in meld.tiles)
             v = val0
             d = 0
             if v < 9:

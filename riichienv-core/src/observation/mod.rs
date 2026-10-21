@@ -12,6 +12,8 @@ pub(crate) mod sequence_features;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 
+use crate::types::is_red_five;
+
 use crate::action::{Action, ActionEncoder, ActionType};
 use crate::errors::{RiichiError, RiichiResult};
 use crate::types::Meld;
@@ -57,6 +59,14 @@ pub struct Observation {
     /// the drawn tile. Keep drawn_tile available for winning and hand features.
     #[serde(default)]
     pub forced_tedashi: bool,
+    /// The game uses red fives (`GameRule::aka_dora`). Without them tiles
+    /// 16, 52 and 88 are ordinary fives.
+    #[serde(default = "red_fives_default")]
+    pub red_fives: bool,
+}
+
+fn red_fives_default() -> bool {
+    true
 }
 
 /// Pure Rust methods (no PyO3 dependency).
@@ -112,6 +122,7 @@ impl Observation {
             last_discard,
             drawn_tile,
             forced_tedashi: false,
+            red_fives: true,
         }
     }
 
@@ -131,7 +142,7 @@ impl Observation {
             if (idx as usize) != action_id {
                 continue;
             }
-            if is_red_five_discard(action) {
+            if is_red_five_discard(action, self.red_fives) {
                 fallback.get_or_insert(action);
             } else {
                 return Some(action.clone());
@@ -172,9 +183,9 @@ impl Observation {
     }
 }
 
-fn is_red_five_discard(action: &Action) -> bool {
+fn is_red_five_discard(action: &Action, red_fives: bool) -> bool {
     matches!(action.action_type, ActionType::Discard)
-        && matches!(action.tile, Some(16) | Some(52) | Some(88))
+        && action.tile.is_some_and(|t| is_red_five(t, red_fives))
 }
 
 #[cfg(test)]

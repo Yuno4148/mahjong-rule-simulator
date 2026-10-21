@@ -13,7 +13,7 @@ def test_hand_parsing():
 
     # Test to_text reciprocity (canonical grouping)
     # 111z2z -> 1112z
-    assert hand.to_text() == "123m456p789s1112z"
+    assert hand.to_text(red_fives=True) == "123m456p789s1112z"
 
     # Test with Red 5
     # Need 13 tiles: 055m (3) + 456p (3) + 789s (3) + 1122z (4) = 13
@@ -21,7 +21,7 @@ def test_hand_parsing():
     hand_red = HandEvaluator.hand_from_text(text_red)
     tiles_list_red = list(hand_red.tiles_136)
     assert 16 in tiles_list_red
-    assert hand_red.to_text() == "055m456p789s1122z"
+    assert hand_red.to_text(red_fives=True) == "055m456p789s1122z"
 
     # Test calc_from_text (14 tiles)
     # 123m 456p 789s 111z 22z. Win on 2z.
@@ -40,7 +40,7 @@ def test_hand_parsing():
     assert m.meld_type == MeldType.Pon
 
     # to_text: 123m456p789s2z(p1z0)
-    assert hand_melded.to_text() == "123m456p789s2z(p1z0)"
+    assert hand_melded.to_text(red_fives=True) == "123m456p789s2z(p1z0)"
 
 
 def test_yaku_scenarios():
@@ -190,13 +190,13 @@ def test_only_aka_dora_fails():
 def test_reach_action_to_mjai_includes_actor():
     # actor ありの reach → to_mjai() に "actor" が含まれる
     action = Action(type=ActionType.RIICHI, actor=2)
-    result = json.loads(action.to_mjai())
+    result = json.loads(action.to_mjai(True))
     assert result["type"] == "reach"
     assert result["actor"] == 2, f"Expected actor=2, got {result.get('actor')}"
 
     # actor なしの reach → "actor" キーが存在しない
     action_no_actor = Action(type=ActionType.RIICHI)
-    result2 = json.loads(action_no_actor.to_mjai())
+    result2 = json.loads(action_no_actor.to_mjai(True))
     assert result2["type"] == "reach"
     assert "actor" not in result2, f"actor key should not exist, got {result2}"
 
@@ -208,10 +208,10 @@ def test_reach_action_to_mjai_includes_actor():
 
     # getter / setter
     action.actor = 0
-    result3 = json.loads(action.to_mjai())
+    result3 = json.loads(action.to_mjai(True))
     assert result3["actor"] == 0
     action.actor = None
-    result4 = json.loads(action.to_mjai())
+    result4 = json.loads(action.to_mjai(True))
     assert "actor" not in result4
 
 

@@ -24,7 +24,7 @@ RiichiEnv（https://github.com/smly/RiichiEnv 、コミット `479c1fa`、Apache
 | No. | 項目 | 設定の名前 | 型 | 選べる値 |
 | --- | --- | --- | --- | --- |
 | 1 | 持ち点／返し点 | `starting_score`、`return_score` | 整数（点） | 例：30000、30000 |
-| 2 | 順位点 | `uma`、`floating_uma` | 整数（千点単位）の配列 | `floating_uma` が空なら固定（`uma` の1〜4位の点）。空でなければ浮き沈み（浮き人数0〜4人ごとの1〜4位の点） |
+| 2 | 順位点 | `uma`、`floating_uma` | 整数（千点単位）の配列 | `floating_uma` が `null`（Python では `None`）なら固定（`uma` の1〜4位の点）。値があれば浮き沈み（浮き人数0〜4人ごとの1〜4位の点） |
 | 3 | 赤ドラ | `aka_dora` | オンオフ | あり、なし |
 | 4 | 役の有無 | `ippatsu`、`nagashi_mangan`、`renhou` | 役ごとのオンオフ | 一発、流し満貫、人和（人和は満貫） |
 | 5 | 裏ドラ | `ura_dora` | オンオフ | あり、なし |
@@ -58,7 +58,7 @@ RiichiEnv（https://github.com/smly/RiichiEnv 、コミット `479c1fa`、Apache
 
 ポイントは、（終了時の点数 − 返し点）÷ 1,000 ＋ 順位点で計算する。オカは順位点の値に含める（協会の1位の+50はオカの20を含む）。
 
-設定は JSON に保存・読み込みできる（`GameRule` は Serialize/Deserialize を持つ）。JSON に書かれていない項目は天鳳の値で埋める。
+設定は JSON に保存・読み込みできる（`GameRule` は Serialize/Deserialize を持つ）。JSON に書かれていない項目は天鳳の値で埋め、知らない項目名（綴りの誤りや RiichiEnv の `sanchaho_is_draw`）は誤りとして読み込まない。ノーテン罰符は6の倍数、本場の点数は3の倍数でなければ誤りとする（四人で割り切れずに点数の合計が狂うのを防ぐため）。
 
 ## 3. プリセット
 

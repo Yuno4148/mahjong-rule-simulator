@@ -613,6 +613,9 @@ fn item09_riichi_skip_win() {
         let acts = legal(&s, 1);
         assert!(has(&acts, ActionType::Ron));
         assert_eq!(has(&acts, ActionType::Pass), can_skip);
+        // Leaving the response out passes only when skipping is allowed.
+        s.step(&HashMap::new());
+        assert_eq!(s.win_results.contains_key(&1), !can_skip);
     }
     // Passing on a ron after riichi leaves permanent furiten (all presets).
     let mut s = state(GameRule::default_renmei());

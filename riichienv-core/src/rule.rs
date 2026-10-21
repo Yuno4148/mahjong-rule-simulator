@@ -51,13 +51,14 @@ pub enum MultipleRon {
 /// Rule configuration for a 4-player game.
 ///
 /// The numbered comments refer to the 30 items of `docs/design.md`.
-/// Fields missing from a JSON document take the Tenhou values.
+/// Fields missing from a JSON document take the Tenhou values; unknown
+/// fields are rejected.
 #[cfg_attr(
     feature = "python",
     pyclass(module = "riichienv._riichienv", get_all, set_all, eq, from_py_object)
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GameRule {
     // 1. Starting score / return score.
     pub starting_score: i32,
@@ -381,8 +382,30 @@ impl GameRule {
         serde_json::to_string_pretty(self).expect("GameRule serializes to JSON")
     }
 
-    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+    /// Parse and validate a rule written by [`GameRule::to_json`] (or by hand).
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let rule: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        rule.validate()?;
+        Ok(rule)
+    }
+
+    /// Reject values the 4-player settlement cannot split evenly.
+    pub fn validate(&self) -> Result<(), String> {
+        // 1 to 3 tenpai players receive and 3 to 1 noten players pay.
+        if self.noten_penalty < 0 || self.noten_penalty % 6 != 0 {
+            return Err(format!(
+                "noten_penalty must be a non-negative multiple of 6, got {}",
+                self.noten_penalty
+            ));
+        }
+        // Three payers share the honba on tsumo.
+        if self.honba_points < 0 || self.honba_points % 3 != 0 {
+            return Err(format!(
+                "honba_points must be a non-negative multiple of 3, got {}",
+                self.honba_points
+            ));
+        }
+        Ok(())
     }
 
     /// Three ron claims end in an abortive draw (RiichiEnv's `sanchaho_is_draw`).
@@ -468,7 +491,9 @@ impl GameRule {
                 obj.insert(key, py_value_to_json(&value)?);
             }
         }
-        serde_json::from_value(doc).map_err(rule_err)
+        let rule: Self = serde_json::from_value(doc).map_err(rule_err)?;
+        rule.validate().map_err(rule_err)?;
+        Ok(rule)
     }
 
     #[staticmethod]
@@ -574,6 +599,19 @@ mod tests {
             assert_eq!(rule, back, "{name}");
         }
         assert!(GameRule::preset("unknown").is_none());
+    }
+
+    #[test]
+    fn unknown_or_unsplittable_values_are_rejected() {
+        // RiichiEnv's sanchaho_is_draw is now part of multiple_ron.
+        assert!(GameRule::from_json(r#"{"sanchaho_is_draw": false}"#).is_err());
+        assert!(GameRule::from_json(r#"{"kandora": "Disabled"}"#).is_err());
+        assert!(GameRule::from_json(r#"{"noten_penalty": 1000}"#).is_err());
+        assert!(GameRule::from_json(r#"{"honba_points": 1000}"#).is_err());
+        assert!(GameRule::from_json(r#"{"noten_penalty": 1500, "honba_points": 600}"#).is_ok());
+        for name in PRESET_NAMES {
+            assert!(GameRule::preset(name).unwrap().validate().is_ok());
+        }
     }
 
     #[test]

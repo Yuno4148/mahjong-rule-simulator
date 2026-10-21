@@ -114,11 +114,15 @@ impl RiichiEnv {
         let rule = match rule {
             None => GameRule::default(),
             Some(val) => {
-                if let Ok(name) = val.extract::<String>() {
+                let rule = if let Ok(name) = val.extract::<String>() {
                     GameRule::py_preset(&name)?
                 } else {
                     val.extract::<GameRule>()?
-                }
+                };
+                rule.validate().map_err(|e| {
+                    pyo3::exceptions::PyValueError::new_err(format!("invalid GameRule: {e}"))
+                })?;
+                rule
             }
         };
 
@@ -813,7 +817,7 @@ impl RiichiEnv {
         // For a new game, default starting scores based on the variant
         // (25000 for 4-player, 35000 for 3-player).
         let default_scores = match &self.variant {
-            GameStateVariant::FourPlayer(s) => vec![s.mode.starting_score(); 4],
+            GameStateVariant::FourPlayer(s) => vec![s.rule.starting_score; 4],
             GameStateVariant::ThreePlayer(_) => {
                 vec![riichienv_core::state_3p::game_mode::starting_score(); 3]
             }

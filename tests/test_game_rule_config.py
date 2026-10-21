@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from riichienv import GameRule, KanDora, MultipleRon, RiichiWithoutDraw
+from riichienv import GameRule, KanDora, MultipleRon, RiichiEnv, RiichiWithoutDraw
 
 PRESETS = ["renmei", "saikouisen", "kyoukai", "wrc", "tenhou", "mjsoul"]
 
@@ -42,6 +42,17 @@ def test_partial_json_uses_tenhou_values():
 def test_invalid_json():
     with pytest.raises(ValueError, match="invalid GameRule"):
         GameRule.from_json('{"double_wind_pair_fu": "four"}')
+    with pytest.raises(ValueError, match="unknown field"):
+        GameRule.from_json('{"sanchaho_is_draw": false}')
+    with pytest.raises(ValueError, match="noten_penalty"):
+        GameRule(noten_penalty=1000)
+
+
+def test_env_rejects_unsplittable_rule():
+    rule = GameRule.default_tenhou()
+    rule.honba_points = 1000
+    with pytest.raises(ValueError, match="honba_points"):
+        RiichiEnv(seed=1, rule=rule)
 
 
 def test_kwargs_override_tenhou_values():

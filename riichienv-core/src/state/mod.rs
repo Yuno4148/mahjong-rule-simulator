@@ -337,6 +337,27 @@ impl GameState {
             self._initialize_next_round(self.pending_oya_won, self.pending_is_draw);
             return;
         }
+        // Without riichi_skip_win a riichi player offered a ron cannot pass,
+        // not even by leaving the response out.
+        let forced_actions;
+        let actions = if self.phase == Phase::WaitResponse && !self.rule.riichi_skip_win {
+            let mut acts = actions.clone();
+            for &pid in &self.active_players {
+                if self.players[pid as usize].riichi_declared
+                    && !acts.contains_key(&pid)
+                    && let Some(ron) = self
+                        .current_claims
+                        .get(&pid)
+                        .and_then(|c| c.iter().find(|a| a.action_type == ActionType::Ron))
+                {
+                    acts.insert(pid, ron.clone());
+                }
+            }
+            forced_actions = acts;
+            &forced_actions
+        } else {
+            actions
+        };
         // Validation
         let np = NP;
         let mut normalized_kakan = None;
@@ -1876,7 +1897,7 @@ impl GameState {
                     }
                 }
             } else {
-                let tenpai_pool = self.mode.tenpai_pool();
+                let tenpai_pool = self.rule.noten_penalty;
                 let num_tp = tenpai.iter().filter(|&&t| t).count();
                 if num_tp > 0 && num_tp < np {
                     let pk = tenpai_pool / num_tp as i32;

@@ -122,7 +122,7 @@ export class GameState {
         // Build player names: option override > log names > default
         this._playerNames = Array(pc)
             .fill(0)
-            .map((_, i) => playerConfigs?.[i]?.name || logNames[i] || `player${i}`);
+            .map((_, i) => playerConfigs?.[i]?.name ?? (logNames[i] || `player${i}`));
         this._playerAvatars = Array(pc)
             .fill(0)
             .map((_, i) => playerConfigs?.[i]?.avatarUrl || null);

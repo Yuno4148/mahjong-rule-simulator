@@ -19,7 +19,7 @@ const GAME_MODES: [string, string][] = [
     ['4p-single', '1局'],
 ];
 
-const SEATS = ['東家（起家）', '南家', '西家', '北家'];
+const SEATS = ['東家', '南家', '西家', '北家'];
 
 /** Pause after the random players act, so their moves can be followed. */
 const RANDOM_PLAYER_DELAY_MS = 300;
@@ -145,8 +145,7 @@ export class PracticeScreen {
             defaultScores: Array(4).fill(ruleObject.starting_score),
             ruleJson: rule.json,
         };
-        const names = ['あなた', '下家', '対面', '上家'];
-        this.players = [0, 1, 2, 3].map((seat) => ({ name: names[(seat - this.human + 4) % 4] }));
+        this.players = [0, 1, 2, 3].map(() => ({ name: '' }));
         this.seatState = new GameState([], this.config, this.players);
         this.viewer.gameState = this.seatState;
         this.viewer.renderer.viewpoint = this.human;
@@ -270,7 +269,7 @@ export class PracticeScreen {
         const points = game.points();
         const table = el('table');
         const head = el('tr');
-        for (const h of ['席', '', '点数', '順位', 'ポイント']) head.append(el('th', h));
+        for (const h of ['席', '点数', '順位', 'ポイント']) head.append(el('th', h));
         table.append(head);
         for (let seat = 0; seat < 4; seat++) {
             const row = el('tr');
@@ -278,7 +277,6 @@ export class PracticeScreen {
             const p = points[seat];
             row.append(
                 el('td', SEATS[seat]),
-                el('td', this.players[seat].name),
                 el('td', scores[seat].toLocaleString()),
                 el('td', `${ranks[seat]}位`),
                 el('td', `${p > 0 ? '+' : ''}${p.toFixed(1)}`),

@@ -39,8 +39,8 @@ export class ResultRenderer {
             // Header (Result Title)
             const header = document.createElement('div');
             header.className = 're-modal-title';
-            const actorName = state.playerNames?.[actor] || `P${actor}`;
-            const targetName = state.playerNames?.[target] || `P${target}`;
+            const actorName = ResultRenderer.playerLabel(state, actor);
+            const targetName = ResultRenderer.playerLabel(state, target);
             const titleText = isTsumo ? `${actorName} のツモ` : `${actorName} のロン（${targetName} から）`;
             header.textContent = totalPages > 1 ? `${titleText} (${idx + 1}/${totalPages})` : titleText;
             content.appendChild(header);
@@ -427,7 +427,7 @@ export class ResultRenderer {
                 });
 
                 const name = document.createElement('div');
-                name.textContent = state.playerNames?.[i] || `Player ${i}`;
+                name.textContent = ResultRenderer.playerLabel(state, i);
                 name.style.fontSize = '0.9em';
                 name.style.color = '#ccc';
 
@@ -478,6 +478,11 @@ export class ResultRenderer {
         btn.appendChild(svg);
 
         return btn;
+    }
+
+    /** A player's name, or the seat wind of the round when the player has no name. */
+    private static playerLabel(state: BoardState, i: number): string {
+        return state.playerNames?.[i] || `${'東南西北'[state.players[i].wind]}家`;
     }
 
     /** Han of one yaku; in a yakuman win each yakuman counts 13 for each time it counts. */

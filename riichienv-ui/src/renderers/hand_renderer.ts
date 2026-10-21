@@ -11,18 +11,19 @@ export class HandRenderer {
         shouldAnimate: boolean = true,
         playerCount: number = 4,
     ): HTMLElement {
-        // Hand & Melds Area
+        // Hand & Melds Area: the 13 dealt tiles are centred on the seat axis,
+        // the drawn tile hangs to their right and melds are pinned to the right
+        // end (13 tiles + gap + drawn tile), so every seat uses the same frame.
         const handArea = document.createElement('div');
         Object.assign(handArea.style, {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'flex-end',
-            width: '580px',
+            width: `${13 * 40 + 12 + 40}px`,
             height: '56px',
             position: 'absolute',
             bottom: '0px',
-            left: '50%',
-            transform: 'translateX(-50%)',
+            left: `calc(50% - ${(13 * 40) / 2}px)`,
         });
         // Lets a page find which tile of whose hand was clicked.
         handArea.dataset.player = String(playerIndex);

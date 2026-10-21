@@ -1,37 +1,104 @@
 from __future__ import annotations
 
+import os
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from riichienv.visualizer import GameViewer
 
+class KanDora(IntEnum):
+    Disabled = 0
+    Immediate = 1
+    Delayed = 2
+
+class RiichiWithoutDraw(IntEnum):
+    Forbidden = 0
+    ExceptHoutei = 1
+    Allowed = 2
+
+class MultipleRon(IntEnum):
+    Atamahane = 0
+    DoubleRon = 1
+    TripleRon = 2
+
 class GameRule:
-    allows_ron_on_ankan_for_kokushi_musou: bool
+    """Rule configuration. See docs/design.md for the 30 items."""
+
+    starting_score: int
+    return_score: int
+    uma: list[int]
+    floating_uma: list[list[int]] | None
+    aka_dora: bool
+    ippatsu: bool
+    nagashi_mangan: bool
+    renhou: bool
+    ura_dora: bool
+    kan_dora: KanDora
+    riichi_without_draw: RiichiWithoutDraw
+    riichi_ankan: bool
+    riichi_ankan_drawn_tile_only: bool
+    riichi_ankan_keep_mentsu: bool
+    riichi_ankan_keep_waits: bool
+    riichi_ankan_keep_yaku: bool
+    riichi_skip_win: bool
+    kuitan: bool
+    atozuke: bool
+    doujun_furiten: bool
+    kuikae_forbidden: bool
+    multiple_ron: MultipleRon
+    kyuushu_kyuuhai: bool
+    suufon_renda: bool
+    suukan_sanra: bool
+    suucha_riichi: bool
+    kiriage_mangan: bool
+    double_wind_pair_fu: int
+    rinshan_tsumo_fu: bool
+    kazoe_yakuman: bool
+    yakuman_limit: int
     is_kokushi_musou_13machi_double: bool
     is_suuankou_tanki_double: bool
     is_junsei_chuurenpoutou_double: bool
     is_daisuushii_double: bool
+    pao_daisangen: bool
+    pao_daisuushii: bool
+    pao_suukantsu: bool
     yakuman_pao_is_liability_only: bool
-    sanchaho_is_draw: bool
-    kuikae_forbidden: bool
+    allows_ron_on_ankan_for_kokushi_musou: bool
+    noten_penalty: int
+    formal_tenpai: bool
+    renchan_on_abortive_draw: bool
+    honba_points: int
+    agari_yame: bool
+    tobi: bool
+    nishi_iri: bool
+    leftover_deposit_to_top: bool
+    uma_tie_split: bool
     dealer_first_discard_is_tedashi: bool
-    def __init__(
-        self,
-        allows_ron_on_ankan_for_kokushi_musou: bool = False,
-        is_kokushi_musou_13machi_double: bool = False,
-        is_suuankou_tanki_double: bool = False,
-        is_junsei_chuurenpoutou_double: bool = False,
-        is_daisuushii_double: bool = False,
-        yakuman_pao_is_liability_only: bool = False,
-        sanchaho_is_draw: bool = False,
-        kuikae_forbidden: bool = True,
-        dealer_first_discard_is_tedashi: bool = False,
-    ) -> None: ...
+    def __init__(self, **kwargs: Any) -> None:
+        """Start from the Tenhou values and override the given fields."""
     @staticmethod
     def default_tenhou() -> GameRule: ...
     @staticmethod
     def default_mjsoul() -> GameRule: ...
+    @staticmethod
+    def default_renmei() -> GameRule: ...
+    @staticmethod
+    def default_saikouisen() -> GameRule: ...
+    @staticmethod
+    def default_kyoukai() -> GameRule: ...
+    @staticmethod
+    def default_wrc() -> GameRule: ...
+    @staticmethod
+    def preset(name: str) -> GameRule: ...
+    @staticmethod
+    def preset_names() -> list[str]: ...
+    def to_json(self) -> str: ...
+    @staticmethod
+    def from_json(text: str) -> GameRule: ...
+    def save(self, path: str | os.PathLike[str]) -> None: ...
+    @staticmethod
+    def load(path: str | os.PathLike[str]) -> GameRule: ...
 
 class Wind:
     East: Wind

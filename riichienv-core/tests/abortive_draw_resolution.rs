@@ -589,11 +589,11 @@ mod riichi {
             let ev = events(&s.mjai_log);
             assert_eq!(
                 ev.iter().filter(|e| e["type"] == "hora").count(),
-                if rule.sanchaho_is_draw { 0 } else { 3 }
+                if rule.sanchaho_is_draw() { 0 } else { 3 }
             );
             assert_eq!(
                 ev.iter().filter(|e| e["reason"] == "sanchaho").count(),
-                usize::from(rule.sanchaho_is_draw)
+                usize::from(rule.sanchaho_is_draw())
             );
         }
     }

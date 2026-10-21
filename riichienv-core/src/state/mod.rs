@@ -944,7 +944,7 @@ impl GameState {
 
             if !ron_claims.is_empty() {
                 // Sanchaho: all non-discarders ron → abortive draw
-                if ron_claims.len() >= NP - 1 && self.rule.sanchaho_is_draw {
+                if ron_claims.len() >= NP - 1 && self.rule.sanchaho_is_draw() {
                     self._trigger_ryukyoku("sanchaho");
                     return;
                 }

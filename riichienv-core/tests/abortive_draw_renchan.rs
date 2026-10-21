@@ -95,7 +95,7 @@ macro_rules! renchan_tests {
                     let mut reasons = vec!["kyushu_kyuhai", "suukansansen"];
                     if $np == 4 {
                         reasons.extend(["sufuurenta", "suucha_riichi"]);
-                        if rule.sanchaho_is_draw {
+                        if rule.sanchaho_is_draw() {
                             reasons.push("sanchaho");
                         }
                     }

@@ -10,7 +10,7 @@ async function main() {
     const tabs = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
     const show = (name: string) => {
         screens.forEach((s) => (s.hidden = s.dataset.screen !== name));
-        tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
+        tabs.forEach((t) => t.setAttribute('aria-pressed', String(t.dataset.tab === name)));
     };
     tabs.forEach((t) => (t.onclick = () => show(t.dataset.tab!)));
 

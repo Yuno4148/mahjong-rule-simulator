@@ -219,55 +219,105 @@ export class RuleEditor {
     private renderItem(no: string, title: string, fields: Field[]): HTMLElement {
         const row = el('div');
         row.className = 'rule-item';
-        const head = el('div', no ? `${no}. ${title}` : title);
+        const head = el('div');
         head.className = 'rule-title';
+        if (no) {
+            const num = el('span', no);
+            num.className = 'rule-no';
+            head.append(num);
+        }
+        head.append(title);
         const body = el('div');
         body.className = 'rule-fields';
-        for (const field of fields) body.append(this.renderField(field));
+        // A lone on/off item is a switch; several on/off items are chips.
+        const alone = fields.length === 1;
+        for (const field of fields) body.append(this.renderField(field, alone));
         row.append(head, body);
         return row;
     }
 
-    private renderField(field: Field): HTMLElement {
+    private renderField(field: Field, alone: boolean): HTMLElement {
         if (field.kind === 'uma') return this.renderUma();
-        const wrap = el('label');
-        wrap.className = 'rule-field';
         if (field.kind === 'toggle') {
-            const box = el('input');
-            box.type = 'checkbox';
-            box.onchange = () => {
-                this.rule[field.key] = box.checked;
-                this.changed(true);
-            };
-            this.fillers.push(() => (box.checked = !!this.rule[field.key]));
-            wrap.append(box, field.label);
-        } else if (field.kind === 'select') {
-            const select = el('select');
-            field.options.forEach(([, label], i) => {
-                const opt = el('option', label);
-                opt.value = String(i);
-                select.append(opt);
-            });
-            select.onchange = () => {
-                this.rule[field.key] = field.options[Number(select.value)][0];
-                this.changed(true);
-            };
-            this.fillers.push(() => {
-                select.value = String(field.options.findIndex(([v]) => v === this.rule[field.key]));
-            });
-            if (field.label) wrap.append(`${field.label} `);
-            wrap.append(select);
-        } else {
-            const input = this.numberInput(
+            return alone ? this.switchControl(field.key, field.label) : this.chip(field.key, field.label);
+        }
+        if (field.kind === 'select') {
+            const control = this.segmented(
+                field.options,
                 () => this.rule[field.key],
                 (v) => (this.rule[field.key] = v),
             );
-            input.step = String(field.step);
-            if (field.min !== undefined) input.min = String(field.min);
-            if (field.label) wrap.append(`${field.label} `);
-            wrap.append(input);
+            if (!field.label) return control;
+            const wrap = el('div');
+            wrap.className = 'rule-field';
+            const label = el('span', field.label);
+            label.className = 'field-label';
+            wrap.append(label, control);
+            return wrap;
         }
+        const wrap = el('label');
+        wrap.className = 'rule-field';
+        const input = this.numberInput(
+            () => this.rule[field.key],
+            (v) => (this.rule[field.key] = v),
+        );
+        input.step = String(field.step);
+        if (field.min !== undefined) input.min = String(field.min);
+        if (field.label) {
+            const label = el('span', field.label);
+            label.className = 'field-label';
+            wrap.append(label);
+        }
+        wrap.append(input);
         return wrap;
+    }
+
+    private switchControl(key: string, text: string): HTMLElement {
+        const wrap = el('label');
+        wrap.className = 'switch';
+        const box = el('input');
+        box.type = 'checkbox';
+        box.onchange = () => {
+            this.rule[key] = box.checked;
+            this.changed(true);
+        };
+        this.fillers.push(() => (box.checked = !!this.rule[key]));
+        const track = el('span');
+        track.className = 'track';
+        wrap.append(box, track, text);
+        return wrap;
+    }
+
+    private chip(key: string, text: string): HTMLElement {
+        const button = el('button', text);
+        button.type = 'button';
+        button.className = 'chip';
+        button.onclick = () => {
+            this.rule[key] = !this.rule[key];
+            button.setAttribute('aria-pressed', String(this.rule[key]));
+            this.changed(true);
+        };
+        this.fillers.push(() => button.setAttribute('aria-pressed', String(!!this.rule[key])));
+        return button;
+    }
+
+    private segmented<T>(options: [T, string][], get: () => T, set: (v: T) => void): HTMLElement {
+        const group = el('div');
+        group.className = 'segmented';
+        const buttons = options.map(([value, label]) => {
+            const button = el('button', label);
+            button.type = 'button';
+            button.onclick = () => {
+                set(value);
+                fill();
+                this.changed(true);
+            };
+            return button;
+        });
+        const fill = () => buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === get())));
+        this.fillers.push(fill);
+        group.append(...buttons);
+        return group;
     }
 
     private numberInput(get: () => number, set: (v: number) => void): HTMLInputElement {
@@ -284,15 +334,19 @@ export class RuleEditor {
     /** Item 2: fixed rank points, or rank points by the number of floating players. */
     private renderUma(): HTMLElement {
         const wrap = el('div');
-        const mode = el('select');
-        for (const [value, label] of [
-            ['fixed', '固定'],
-            ['floating', '浮き沈み'],
-        ]) {
-            const opt = el('option', label);
-            opt.value = value;
-            mode.append(opt);
-        }
+        wrap.className = 'uma';
+        const mode = this.segmented<boolean>(
+            [
+                [false, '固定'],
+                [true, '浮き沈み'],
+            ],
+            () => this.rule.floating_uma != null,
+            // Start the floating table from the fixed rank points.
+            (floating) => {
+                this.rule.floating_uma = floating ? Array.from({ length: 5 }, () => [...this.rule.uma]) : null;
+                for (const fill of this.fillers) fill();
+            },
+        );
         const fixed = this.umaTable([
             { label: '', get: (rank) => this.rule.uma[rank], set: (rank, v) => (this.rule.uma[rank] = v) },
         ]);
@@ -305,16 +359,8 @@ export class RuleEditor {
         );
         const show = () => {
             const isFloating = this.rule.floating_uma != null;
-            mode.value = isFloating ? 'floating' : 'fixed';
             fixed.hidden = isFloating;
             floating.hidden = !isFloating;
-        };
-        mode.onchange = () => {
-            // Start the floating table from the fixed rank points.
-            this.rule.floating_uma =
-                mode.value === 'floating' ? Array.from({ length: 5 }, () => [...this.rule.uma]) : null;
-            for (const fill of this.fillers) fill();
-            this.changed(true);
         };
         this.fillers.push(show);
         wrap.append(mode, fixed, floating);

@@ -7,8 +7,9 @@ export const VIEWER_CSS = `
         aspect-ratio: 1/1;
         max-width: 900px;
         margin: 0 auto;
-        background-color: ${COLORS.boardBackground};
-        border-radius: 12px;
+        background: radial-gradient(circle at 50% 50%, ${COLORS.boardCenter} 0%, ${COLORS.boardEdge} 78%);
+        box-shadow: inset 0 0 0 10px ${COLORS.boardRim}, inset 0 0 60px rgba(0,0,0,0.45);
+        border-radius: 22px;
         overflow: hidden;
         font-size: 14px;
         color: white;
@@ -39,7 +40,12 @@ export const VIEWER_CSS = `
     .tile-bg { 
         z-index: 1; 
         border-radius: 4px;
-        box-shadow: 1px 1px 2px rgba(0,0,0,0.3);
+        /* A dark line where tiles meet, so each tile stands out. */
+        box-shadow: 0 0 0 1px rgba(0,0,0,0.55), 1px 1px 2px rgba(0,0,0,0.3);
+    }
+    .tile-back {
+        background: ${COLORS.tileBack};
+        border-bottom: 4px solid ${COLORS.tileBackEdge};
     }
     .tile-fg { 
         z-index: 2; 

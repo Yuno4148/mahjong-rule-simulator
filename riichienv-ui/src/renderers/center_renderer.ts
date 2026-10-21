@@ -147,10 +147,10 @@ export class CenterRenderer {
             const row = document.createElement('div');
             row.innerText = score.toString();
             Object.assign(row.style, {
-                fontFamily: 'monospace',
-                fontSize: '16px',
-                fontWeight: 'bold',
-                color: '#ffdd00', // Yellow text
+                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+                fontSize: '15px',
+                fontWeight: '600',
+                color: '#eef4ef',
                 textAlign: 'center',
                 whiteSpace: 'nowrap',
             });
@@ -169,8 +169,8 @@ export class CenterRenderer {
             // The score on the side of the player to act lights up.
             if (i === state.currentActor) {
                 Object.assign(scoreRow.style, {
-                    backgroundColor: '#ffdd00',
-                    color: COLORS.centerInfoBackground,
+                    backgroundColor: '#ffd25e',
+                    color: '#2a2000',
                     borderRadius: '4px',
                     padding: '0 6px',
                 });
@@ -318,13 +318,12 @@ export class CenterRenderer {
 
         // Row 2: Text "{honba}, {kyotaku}"
         const row2 = document.createElement('div');
-        row2.innerText = `${state.honba}, ${state.kyotaku}`;
+        row2.innerText = `${state.honba}本場 · 供託 ${state.kyotaku}`;
         Object.assign(row2.style, {
-            fontSize: '1.2em',
-            fontWeight: 'bold',
-            color: 'white',
+            fontSize: '12px',
+            color: '#a9c4b8',
             marginBottom: '8px',
-            fontFamily: 'monospace',
+            fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         });
         contentContainer.appendChild(row2);
 

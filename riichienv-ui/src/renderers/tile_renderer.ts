@@ -7,8 +7,7 @@ export class TileRenderer {
     static getTileHtml(tileStr: string): string {
         // '?' is a tile hidden in a seat's own log.
         if (tileStr === 'back' || tileStr === '?') {
-            const svg = TILES.back || TILES.blank;
-            return `<div class="tile-layer"><div class="tile-bg">${svg}</div></div>`;
+            return '<div class="tile-layer"><div class="tile-bg tile-back"></div></div>';
         }
 
         const frontSvg = TILES.front || '';

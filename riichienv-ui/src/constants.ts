@@ -75,10 +75,16 @@ export const CALL_LABELS: { [key: string]: string } = {
 };
 
 export const COLORS = {
-    boardBackground: '#39416e',
+    // Felt table: a radial gradient from the centre to the edge, inside a dark rim.
+    boardBackground: '#1d5642',
+    boardCenter: '#25684f',
+    boardEdge: '#123b2f',
+    boardRim: '#0b2620',
+    tileBack: '#1f6a58',
+    tileBackEdge: '#cfa860',
     modalBackground: '#0f1744',
     tableHeaderBackground: '#0f1744',
-    centerInfoBackground: '#13151b',
+    centerInfoBackground: 'rgba(5, 22, 17, 0.72)',
 
     highlightBoard: '#0f1744',
     highlightButton: '#2a3c85',

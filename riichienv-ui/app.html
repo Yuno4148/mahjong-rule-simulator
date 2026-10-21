@@ -5,15 +5,66 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>麻雀シミュレーター</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Shippori+Mincho+B1:wght@700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
     <style>
+        /*
+         * Design standard (docs/design.md section 8): the colors and fonts of the
+         * three-player log viewer; spacing on a 4px scale (4, 8, 12, 16, 24, 32);
+         * radius 8 for controls, 12 for panels, 22 for the table.
+         */
         :root {
-            --bg: #14172b;
-            --panel: #1f2440;
-            --line: #39416e;
-            --text: #e8eaf6;
-            --muted: #a3a9cc;
-            --accent: #ffd54f;
-            --error: #ff6b6b;
+            --bg: #edf1ee;
+            --panel: #ffffff;
+            --panel2: #f5f8f6;
+            --ink: #16201b;
+            --muted: #5b6a63;
+            --line: #d3dcd7;
+            --accent: #0e6a51;
+            --accent-ink: #ffffff;
+            --err: #c0392b;
+            --err-bg: #fbe9e6;
+            --f-ui: "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+            --f-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+            color-scheme: light;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) {
+                --bg: #0e1412;
+                --panel: #151d1a;
+                --panel2: #1b2521;
+                --ink: #e4ebe7;
+                --muted: #91a199;
+                --line: #283530;
+                --accent: #4cbf96;
+                --accent-ink: #06231a;
+                --err: #ff7b6c;
+                --err-bg: #3a1d19;
+                color-scheme: dark;
+            }
+        }
+
+        :root[data-theme="dark"] {
+            --bg: #0e1412;
+            --panel: #151d1a;
+            --panel2: #1b2521;
+            --ink: #e4ebe7;
+            --muted: #91a199;
+            --line: #283530;
+            --accent: #4cbf96;
+            --accent-ink: #06231a;
+            --err: #ff7b6c;
+            --err-bg: #3a1d19;
+            color-scheme: dark;
+        }
+
+        *,
+        *::before,
+        *::after {
+            box-sizing: border-box;
         }
 
         [hidden] {
@@ -23,29 +74,20 @@
         body {
             margin: 0;
             background: var(--bg);
-            color: var(--text);
-            font-family: 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif;
-            font-size: 14px;
+            color: var(--ink);
+            font: 14px/1.6 var(--f-ui);
         }
 
-        header {
-            display: flex;
-            gap: 4px;
-            align-items: center;
-            padding: 8px 16px;
-            background: var(--panel);
-            border-bottom: 1px solid var(--line);
-        }
-
+        /* Controls */
         button,
         select,
         input {
-            font: inherit;
-            color: var(--text);
-            background: var(--bg);
+            font: 500 13px var(--f-ui);
+            color: var(--ink);
+            background: var(--panel);
             border: 1px solid var(--line);
-            border-radius: 4px;
-            padding: 4px 8px;
+            border-radius: 8px;
+            padding: 7px 12px;
         }
 
         button {
@@ -56,18 +98,123 @@
             border-color: var(--accent);
         }
 
-        button:disabled {
-            opacity: 0.4;
-            cursor: default;
+        button.primary {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: var(--accent-ink);
         }
 
-        header button.active {
-            background: var(--line);
+        button:focus-visible,
+        select:focus-visible,
+        input:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        input[type="number"] {
+            width: 88px;
+            font-family: var(--f-mono);
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .segmented {
+            display: inline-flex;
+            flex-wrap: wrap;
+            padding: 3px;
+            gap: 2px;
+            background: var(--panel2);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+        }
+
+        .segmented button {
+            border: none;
+            background: none;
+            padding: 5px 12px;
+            border-radius: 6px;
+            color: var(--muted);
+        }
+
+        .segmented button[aria-pressed="true"] {
+            background: var(--panel);
+            color: var(--ink);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+        }
+
+        .chip {
+            border-radius: 999px;
+            padding: 5px 14px;
+            color: var(--muted);
+        }
+
+        .chip[aria-pressed="true"] {
+            background: var(--accent);
             border-color: var(--accent);
+            color: var(--accent-ink);
+        }
+
+        .switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+        }
+
+        .switch input {
+            position: absolute;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .switch .track {
+            position: relative;
+            width: 36px;
+            height: 20px;
+            flex: none;
+            border-radius: 999px;
+            background: var(--line);
+            transition: background 0.15s;
+        }
+
+        .switch .track::after {
+            content: "";
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #fff;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+            transition: transform 0.15s;
+        }
+
+        .switch input:checked+.track {
+            background: var(--accent);
+        }
+
+        .switch input:checked+.track::after {
+            transform: translateX(16px);
+        }
+
+        .switch input:focus-visible+.track {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        /* Frame */
+        header {
+            padding: 12px 24px 0;
+        }
+
+        header .tabs {
+            display: inline-flex;
         }
 
         main {
-            padding: 16px;
+            padding: 16px 24px 24px;
+            max-width: 1100px;
         }
 
         .toolbar {
@@ -75,73 +222,111 @@
             flex-wrap: wrap;
             gap: 8px;
             align-items: center;
-            margin-bottom: 8px;
+            margin-bottom: 16px;
+        }
+
+        .toolbar label {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .rule-name {
+            color: var(--muted);
+            font-size: 12px;
+            margin-left: 8px;
+        }
+
+        /* Rule settings */
+        .rule-status:empty {
+            display: none;
         }
 
         .rule-status {
-            margin: 8px 0 16px;
-            color: var(--accent);
+            margin-bottom: 16px;
+            padding: 8px 12px;
+            border-radius: 8px;
         }
 
         .rule-status.error {
-            color: var(--error);
+            color: var(--err);
+            background: var(--err-bg);
         }
 
         .rule-form {
-            display: grid;
-            gap: 4px;
-            max-width: 960px;
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            overflow: hidden;
         }
 
         .rule-item {
             display: grid;
-            grid-template-columns: 220px 1fr;
-            gap: 8px;
-            padding: 8px;
-            background: var(--panel);
-            border-radius: 4px;
+            grid-template-columns: 240px 1fr;
+            gap: 8px 16px;
+            align-items: center;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .rule-item:last-child {
+            border-bottom: none;
         }
 
         .rule-title {
-            font-weight: bold;
+            font-weight: 700;
+        }
+
+        .rule-no {
+            display: inline-block;
+            width: 28px;
+            color: var(--muted);
+            font: 500 12px var(--f-mono);
         }
 
         .rule-fields {
             display: flex;
             flex-wrap: wrap;
-            gap: 8px 20px;
+            gap: 8px 16px;
             align-items: center;
         }
 
         .rule-field {
             display: inline-flex;
-            gap: 4px;
+            gap: 8px;
             align-items: center;
         }
 
-        .rule-field input[type="number"],
-        .uma-table input {
-            width: 80px;
+        .field-label {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .uma {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 8px;
         }
 
         .uma-table {
             display: grid;
-            grid-template-columns: auto repeat(4, 80px);
+            grid-template-columns: auto repeat(4, 88px);
             gap: 4px 8px;
             align-items: center;
-            justify-items: start;
+            justify-items: end;
             width: max-content;
-            margin-top: 4px;
         }
 
-        .rule-name {
+        .uma-table span {
             color: var(--muted);
+            font-size: 12px;
         }
 
-        #practice-board {
-            width: 100%;
+        .uma-table span:nth-child(5n+1) {
+            justify-self: start;
         }
 
+        /* Practice */
         .awaiting-discard [data-player] [data-index] {
             cursor: pointer;
         }
@@ -150,22 +335,37 @@
             transform: translateY(-8px);
         }
 
+        #practice-board {
+            position: relative;
+        }
+
         .practice-controls {
-            position: sticky;
-            bottom: 0;
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 15%;
             z-index: 1000;
             display: flex;
             flex-wrap: wrap;
-            gap: 8px 16px;
+            gap: 8px;
             align-items: center;
-            min-height: 48px;
-            padding: 8px 16px;
-            background: var(--panel);
-            border-top: 1px solid var(--line);
+            justify-content: center;
+            pointer-events: none;
+        }
+
+        .practice-controls>* {
+            pointer-events: auto;
+        }
+
+        .prompt:empty {
+            display: none;
         }
 
         .prompt {
-            color: var(--accent);
+            padding: 6px 14px;
+            border-radius: 999px;
+            color: var(--err);
+            background: var(--err-bg);
         }
 
         .action-buttons {
@@ -179,7 +379,10 @@
             gap: 2px;
             align-items: center;
             font-size: 16px;
-            padding: 6px 14px;
+            font-weight: 700;
+            padding: 10px 20px;
+            border-radius: 999px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
         }
 
         .button-tile {
@@ -199,38 +402,59 @@
             margin-bottom: 16px;
             padding: 16px;
             background: var(--panel);
-            border-radius: 4px;
+            border: 1px solid var(--line);
+            border-radius: 12px;
         }
 
         .final-result h2 {
             margin: 0 0 8px;
-            font-size: 18px;
+            font-size: 16px;
         }
 
         .final-result table {
             width: 100%;
             border-collapse: collapse;
             margin-bottom: 12px;
+            font-variant-numeric: tabular-nums;
         }
 
         .final-result th,
         .final-result td {
-            padding: 4px 8px;
+            padding: 8px;
             border-bottom: 1px solid var(--line);
             text-align: right;
+        }
+
+        .final-result th {
+            color: var(--muted);
+            font-size: 12px;
+            font-weight: 500;
+        }
+
+        .final-result td {
+            font-family: var(--f-mono);
         }
 
         .final-result th:first-child,
         .final-result td:first-child {
             text-align: left;
+            font-family: var(--f-ui);
         }
 
-        .final-result tr.me {
+        .final-result tr.me td {
             color: var(--accent);
-            font-weight: bold;
+            font-weight: 700;
         }
 
         @media (max-width: 640px) {
+            header {
+                padding: 12px 16px 0;
+            }
+
+            main {
+                padding: 16px;
+            }
+
             .rule-item {
                 grid-template-columns: 1fr;
             }
@@ -240,8 +464,10 @@
 
 <body>
     <header>
-        <button data-tab="rule">ルールの設定</button>
-        <button data-tab="practice">練習</button>
+        <div class="segmented tabs">
+            <button data-tab="rule">ルールの設定</button>
+            <button data-tab="practice">練習</button>
+        </div>
     </header>
     <main>
         <section data-screen="rule" hidden></section>

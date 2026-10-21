@@ -1,11 +1,11 @@
-import { createGameConfig4P, type GameConfig } from '../config';
+import { createGameConfig4P, createLayoutConfig4P, type GameConfig } from '../config';
 import { GameState } from '../game_state';
 import { LiveViewer } from '../live_viewer';
 import { TileRenderer } from '../renderers/tile_renderer';
 import type { MjaiEvent, PlayerConfig } from '../types';
 import { getWasm } from '../wasm/loader';
 import type { Game } from '../wasm/pkg/riichienv_wasm';
-import { ACTION_LABELS, discardFor, type LegalAction, randomAction } from './actions';
+import { ACTION_LABELS, buttonActions, discardFor, type LegalAction, randomAction } from './actions';
 import { downloadText, el } from './dom';
 
 interface SeatObservation {
@@ -20,6 +20,9 @@ const GAME_MODES: [string, string][] = [
 ];
 
 const SEATS = ['東家', '南家', '西家', '北家'];
+
+/** Height of the tabs and the settings above the table, kept free when fitting the table. */
+const PAGE_TOP_HEIGHT = 120;
 
 /** Pause after the random players act, so their moves can be followed. */
 const RANDOM_PLAYER_DELAY_MS = 300;
@@ -108,8 +111,17 @@ export class PracticeScreen {
         this.result.className = 'final-result';
         this.result.hidden = true;
 
-        root.append(bar, this.result, this.board, controls);
-        this.viewer = new LiveViewer(this.board.id);
+        root.append(bar, this.result, this.board);
+        const layout = createLayoutConfig4P();
+        this.viewer = new LiveViewer(this.board.id, {
+            // The table only: no side bar.
+            layout: { ...layout, contentWidth: layout.viewAreaSize, contentHeight: layout.viewAreaSize },
+            heightOffset: PAGE_TOP_HEIGHT,
+            debug: false,
+        });
+        // The action buttons sit on the table above the user's hand
+        // (the viewer clears the container when it is created).
+        this.board.append(controls);
         this.refreshRule();
     }
 
@@ -204,9 +216,10 @@ export class PracticeScreen {
                 this.setPrompt('');
                 resolve(action);
             };
-            for (const a of legal) {
-                if (a.action.action_type === 'Discard') continue;
+            for (const a of buttonActions(legal)) {
                 const btn = el('button', ACTION_LABELS[a.action.action_type] ?? a.action.action_type);
+                // Winning and riichi are the main actions.
+                if (['Tsumo', 'Ron', 'Riichi'].includes(a.action.action_type)) btn.className = 'primary';
                 for (const tile of a.mjai.consumed ?? []) {
                     const img = el('span');
                     img.className = 'button-tile';

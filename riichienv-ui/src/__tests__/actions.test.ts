@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { discardFor, type LegalAction, randomAction } from '../app/actions';
+import { buttonActions, discardFor, type LegalAction, randomAction } from '../app/actions';
 
 function discard(tile: number, pai: string, tsumogiri: boolean): LegalAction {
     return {
@@ -31,5 +31,30 @@ describe('randomAction', () => {
     it('chooses one of the legal actions', () => {
         const legal = [discard(17, '5m', false), discard(0, '1m', false)];
         for (let i = 0; i < 20; i++) expect(legal).toContain(randomAction(legal));
+    });
+});
+
+describe('buttonActions', () => {
+    function chi(consumeTiles: number[], consumed: string[]): LegalAction {
+        return {
+            action: { action_type: 'Chi', tile: 4, consume_tiles: consumeTiles, actor: 0 },
+            mjai: { type: 'chi', actor: 0, target: 3, pai: '2m', consumed },
+        };
+    }
+
+    it('drops discards and calls that look the same', () => {
+        // Two 3m copies (8, 9) make the same chi; 1m3m is another chi.
+        const pass: LegalAction = {
+            action: { action_type: 'Pass', tile: null, consume_tiles: [], actor: 0 },
+            mjai: { type: 'none' },
+        };
+        const legal = [
+            discard(17, '5m', false),
+            chi([8, 12], ['3m', '4m']),
+            chi([9, 12], ['3m', '4m']),
+            chi([0, 8], ['1m', '3m']),
+            pass,
+        ];
+        expect(buttonActions(legal)).toEqual([legal[1], legal[3], pass]);
     });
 });

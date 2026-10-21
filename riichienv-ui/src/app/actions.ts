@@ -32,3 +32,18 @@ export function discardFor(legal: LegalAction[], tile: string, isLast: boolean):
 export function randomAction(legal: LegalAction[]): LegalAction {
     return legal[Math.floor(Math.random() * legal.length)];
 }
+
+/**
+ * The actions other than discards, one per look: calls that use tiles of the
+ * same kinds (different copies of a tile) are the same choice for the player.
+ */
+export function buttonActions(legal: LegalAction[]): LegalAction[] {
+    const seen = new Set<string>();
+    return legal.filter((a) => {
+        if (a.action.action_type === 'Discard') return false;
+        const key = JSON.stringify([a.action.action_type, a.mjai.pai, a.mjai.consumed]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}

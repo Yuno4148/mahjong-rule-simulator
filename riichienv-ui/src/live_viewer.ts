@@ -1,5 +1,4 @@
 import { createGameConfig4P, createLayoutConfig4P, type GameConfig, type LayoutConfig } from './config';
-import { COLORS } from './constants';
 import { GameState } from './game_state';
 import { ICON_EYE } from './icons';
 import { LiveController } from './live_controller';
@@ -24,7 +23,20 @@ export class LiveViewer {
     debugPanel: HTMLElement;
     private _rafId: number = 0;
 
-    constructor(containerId: string, options?: { perspective?: number; config?: GameConfig; layout?: LayoutConfig }) {
+    /**
+     * `heightOffset`: height kept for the page above the viewer when fitting it
+     * to the window. `debug`: show the button that opens the event panel.
+     */
+    constructor(
+        containerId: string,
+        options?: {
+            perspective?: number;
+            config?: GameConfig;
+            layout?: LayoutConfig;
+            heightOffset?: number;
+            debug?: boolean;
+        },
+    ) {
         const gc = options?.config ?? createGameConfig4P();
         const lc = options?.layout ?? createLayoutConfig4P();
 
@@ -40,7 +52,6 @@ export class LiveViewer {
             display: 'block',
             maxWidth: '100%',
             overflow: 'hidden',
-            backgroundColor: '#000',
             margin: '0',
             padding: '0',
             border: 'none',
@@ -57,7 +68,6 @@ export class LiveViewer {
             display: 'flex',
             justifyContent: 'center',
             alignItems: 'flex-start',
-            backgroundColor: '#000',
         });
         this.container.appendChild(scrollContainer);
 
@@ -92,8 +102,6 @@ export class LiveViewer {
             width: `${lc.viewAreaSize}px`,
             height: `${lc.viewAreaSize}px`,
             position: 'relative',
-            backgroundColor: COLORS.boardBackground,
-            boxShadow: '0 0 20px rgba(0,0,0,0.5)',
             flexShrink: '0',
         });
         contentWrapper.appendChild(viewArea);
@@ -116,7 +124,7 @@ export class LiveViewer {
             borderRadius: '0 12px 12px 0',
             marginLeft: '0px',
         });
-        contentWrapper.appendChild(rightSidebar);
+        if (options?.debug ?? true) contentWrapper.appendChild(rightSidebar);
 
         // Debug Panel
         this.debugPanel = document.createElement('div');
@@ -160,9 +168,11 @@ export class LiveViewer {
         }
 
         // Log toggle button
-        const btnLog = createBtn('btn-log', ICON_EYE, 'Debug');
-        btnLog.onclick = () => this.controller.toggleLog(btnLog, this.debugPanel);
-        rightSidebar.appendChild(btnLog);
+        if (options?.debug ?? true) {
+            const btnLog = createBtn('btn-log', ICON_EYE, 'Debug');
+            btnLog.onclick = () => this.controller.toggleLog(btnLog, this.debugPanel);
+            rightSidebar.appendChild(btnLog);
+        }
 
         // Initialize Controller
         this.controller = new LiveController(this);
@@ -179,11 +189,12 @@ export class LiveViewer {
         // Resize logic
         const baseW = lc.contentWidth;
         const baseH = lc.contentHeight;
+        const heightOffset = options?.heightOffset ?? 0;
 
         const resizeObserver = new ResizeObserver((entries) => {
             for (const entry of entries) {
                 const availableW = entry.contentRect.width;
-                const availableH = window.innerHeight;
+                const availableH = window.innerHeight - heightOffset;
                 if (availableW === 0) continue;
 
                 const scale = Math.min(availableW / baseW, availableH / baseH, 1.0);
@@ -197,7 +208,7 @@ export class LiveViewer {
 
         window.addEventListener('resize', () => {
             const availableW = this.container.clientWidth;
-            const availableH = window.innerHeight;
+            const availableH = window.innerHeight - heightOffset;
             const scale = Math.min(availableW / baseW, availableH / baseH, 1.0);
             contentWrapper.style.transform = `scale(${scale})`;
             scaleWrapper.style.width = `${Math.floor(baseW * scale)}px`;

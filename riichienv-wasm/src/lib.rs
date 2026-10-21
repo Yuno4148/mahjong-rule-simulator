@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-use riichienv_core::action::Action;
+use riichienv_core::action::{Action, ActionType};
 use riichienv_core::hand_evaluator::HandEvaluator;
 use riichienv_core::hand_evaluator_3p::HandEvaluator3P;
 use riichienv_core::parser::{mjai_to_tid, tid_to_mjai};
@@ -344,13 +344,19 @@ impl Game {
             return Err(format!("no seat {}", pid));
         }
         let red_fives = self.state.rule.aka_dora;
+        let drawn_tile = self.state.drawn_tile;
         let obs = self.state.get_observation(pid);
         let legal_actions = obs
             .legal_actions_method()
             .into_iter()
-            .map(|action| LegalAction {
-                mjai: serde_json::from_str(&action.to_mjai(red_fives)).expect("valid JSON"),
-                action,
+            .map(|action| {
+                let mut mjai: serde_json::Value =
+                    serde_json::from_str(&action.to_mjai(red_fives)).expect("valid JSON");
+                // A discard of the drawn tile is tsumogiri, as in the dahai event.
+                if action.action_type == ActionType::Discard {
+                    mjai["tsumogiri"] = (action.tile == drawn_tile).into();
+                }
+                LegalAction { action, mjai }
             })
             .collect();
         let new_events = obs
@@ -433,7 +439,6 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use riichienv_core::action::ActionType;
 
     fn double_yakuman_score(yaku_id: u32) -> ScoreResult {
         ScoreResult {
@@ -571,6 +576,25 @@ mod tests {
         }
         // Events already seen are not sent again.
         assert!(game.observation(1).unwrap().new_events.is_empty());
+    }
+
+    #[test]
+    fn only_the_drawn_tile_is_discarded_as_tsumogiri() {
+        let mut game = Game::create("4p-half", Some(1), &preset_json("tenhou")).unwrap();
+        let drawn = game.state.drawn_tile;
+        assert!(drawn.is_some());
+        let dealer = game.state.current_player;
+        let discards: Vec<_> = game
+            .observation(dealer)
+            .unwrap()
+            .legal_actions
+            .into_iter()
+            .filter(|a| a.action.action_type == ActionType::Discard)
+            .collect();
+        assert_eq!(discards.len(), 14);
+        for discard in discards {
+            assert_eq!(discard.mjai["tsumogiri"], discard.action.tile == drawn);
+        }
     }
 
     struct Rng(u64);

@@ -1,4 +1,4 @@
-import { YAKU_MAP } from '../constants';
+import { RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
 import { ICON_ARROW_LEFT, ICON_ARROW_RIGHT } from '../icons';
 import type { BoardState } from '../types';
 import { HandRenderer } from './hand_renderer';
@@ -41,7 +41,7 @@ export class ResultRenderer {
             header.className = 're-modal-title';
             const actorName = state.playerNames?.[actor] || `P${actor}`;
             const targetName = state.playerNames?.[target] || `P${target}`;
-            const titleText = `${actorName} ${isTsumo ? 'Tsumo' : `Ron from ${targetName}`}`;
+            const titleText = isTsumo ? `${actorName} のツモ` : `${actorName} のロン（${targetName} から）`;
             header.textContent = totalPages > 1 ? `${titleText} (${idx + 1}/${totalPages})` : titleText;
             content.appendChild(header);
 
@@ -197,13 +197,13 @@ export class ResultRenderer {
             };
 
             if (state.doraMarkers && state.doraMarkers.length > 0) {
-                doraContainer.appendChild(createIndicatorRow('Dora:', state.doraMarkers));
+                doraContainer.appendChild(createIndicatorRow('ドラ表示牌', state.doraMarkers));
             }
 
             // Ura Dora
             // Now accessed via res.uraMarkers (enriched in GameState)
             if (res.uraMarkers && Array.isArray(res.uraMarkers) && res.uraMarkers.length > 0) {
-                doraContainer.appendChild(createIndicatorRow('Ura Dora:', res.uraMarkers));
+                doraContainer.appendChild(createIndicatorRow('裏ドラ表示牌', res.uraMarkers));
             }
 
             body.appendChild(doraContainer);
@@ -218,7 +218,7 @@ export class ResultRenderer {
                     color: '#aaa',
                     fontStyle: 'italic',
                 });
-                noScoreMsg.textContent = 'Score data unavailable';
+                noScoreMsg.textContent = '点数を計算できませんでした';
                 body.appendChild(noScoreMsg);
                 content.appendChild(body);
             } else {
@@ -243,7 +243,7 @@ export class ResultRenderer {
 
                     sortedYaku.forEach((yId: number) => {
                         const li = document.createElement('li');
-                        li.textContent = YAKU_MAP[yId] || `Yaku ${yId}`;
+                        li.textContent = YAKU_MAP[yId] || `役 ${yId}`;
                         li.style.borderBottom = '1px dotted #555';
                         li.style.marginBottom = '5px';
                         yakuList.appendChild(li);
@@ -254,8 +254,9 @@ export class ResultRenderer {
                 // Calculate Limit / Rank
                 const han = score.han;
                 const fu = score.fu;
-                // Check for Yakuman IDs (>= 35)
-                const isYakuman = score.yaku?.some((y: number) => y >= 35) ?? false;
+                // The engine tells yakuman (a renhou of 4 or 8 han is not one);
+                // without it, yakuman IDs are 35 and above.
+                const isYakuman = score.yakuman ?? score.yaku?.some((y: number) => y >= 35) ?? false;
                 const isKazoe = !isYakuman && han >= 13;
 
                 // Apply special styling to content if Yakuman
@@ -287,7 +288,7 @@ export class ResultRenderer {
                         borderTop: '1px solid #444',
                         paddingTop: '10px',
                     });
-                    statsRow.innerHTML = `<span>${score.han} Han</span><span>${score.fu} Fu</span>`;
+                    statsRow.innerHTML = `<span>${score.han} 翻</span><span>${score.fu} 符</span>`;
                     body.appendChild(statsRow);
                 }
 
@@ -296,7 +297,7 @@ export class ResultRenderer {
                 // 6. Points
                 const scoreDisplay = document.createElement('div');
                 scoreDisplay.className = 're-score-display';
-                scoreDisplay.textContent = `${score.points} Points`;
+                scoreDisplay.textContent = `${score.points} 点`;
                 content.appendChild(scoreDisplay);
             }
 
@@ -359,7 +360,7 @@ export class ResultRenderer {
         // Header
         const header = document.createElement('div');
         header.className = 're-modal-title';
-        header.textContent = 'Ryukyoku';
+        header.textContent = '流局';
         content.appendChild(header);
 
         // Body
@@ -380,9 +381,9 @@ export class ResultRenderer {
             reasonDiv.style.fontWeight = 'bold';
 
             if (details.reason === 'Error') {
-                reasonDiv.innerHTML = 'Reason: <span style="color: #ff4757;">Error (Penalty)</span>';
+                reasonDiv.innerHTML = '理由：<span style="color: #ff4757;">エラー（罰則）</span>';
             } else {
-                reasonDiv.textContent = `Reason: ${details.reason}`;
+                reasonDiv.textContent = `理由：${RYUKYOKU_REASONS[details.reason] ?? details.reason}`;
             }
             body.appendChild(reasonDiv);
         }
@@ -471,18 +472,18 @@ export class ResultRenderer {
         isYakuman: boolean,
         isKazoe: boolean,
     ): { text: string; css: string } | null {
-        if (isYakuman) return { text: 'Yakuman', css: 'limit-yakuman' };
-        if (isKazoe) return { text: 'Kazoe Yakuman', css: 'limit-yakuman' }; // Re-use yakuman style for Kazoe
-        if (han >= 11) return { text: 'Sanbaiman', css: 'limit-sanbaiman' };
-        if (han >= 8) return { text: 'Baiman', css: 'limit-baiman' };
-        if (han >= 6) return { text: 'Haneman', css: 'limit-haneman' };
+        if (isYakuman) return { text: '役満', css: 'limit-yakuman' };
+        if (isKazoe) return { text: '数え役満', css: 'limit-yakuman' }; // Re-use yakuman style for Kazoe
+        if (han >= 11) return { text: '三倍満', css: 'limit-sanbaiman' };
+        if (han >= 8) return { text: '倍満', css: 'limit-baiman' };
+        if (han >= 6) return { text: '跳満', css: 'limit-haneman' };
 
         // Mangan Check
-        if (han >= 5) return { text: 'Mangan', css: 'limit-mangan' };
+        if (han >= 5) return { text: '満貫', css: 'limit-mangan' };
         // Kiriage Mangan: 4 han 30 fu is 7700 (not mangan), 4 han 40 fu is Mangan (8000)
         // 3 Han 70 fu is Mangan (8000)
-        if (han === 4 && fu >= 40) return { text: 'Mangan', css: 'limit-mangan' };
-        if (han === 3 && fu >= 70) return { text: 'Mangan', css: 'limit-mangan' };
+        if (han === 4 && fu >= 40) return { text: '満貫', css: 'limit-mangan' };
+        if (han === 3 && fu >= 70) return { text: '満貫', css: 'limit-mangan' };
 
         return null;
     }

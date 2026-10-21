@@ -13,7 +13,7 @@ import { isWasmReady } from './wasm/loader';
 // Helper to sort hand (simple alphanumeric sort for now, ideally strictly by tile order)
 const sortHand = (hand: string[]) => {
     const order = (t: string) => {
-        if (t === 'back') return 9999;
+        if (t === 'back' || t === '?') return 9999;
 
         let suit = '';
         let num = 0;
@@ -59,6 +59,17 @@ const sortHand = (hand: string[]) => {
     };
     return [...hand].sort((a, b) => order(a) - order(b));
 };
+
+/**
+ * Remove one `tile` from `hand` and return where it was. In a seat's own log
+ * other players' hands are hidden as '?', so a hidden tile goes instead.
+ */
+function takeTile(hand: string[], tile: string): number {
+    let idx = hand.indexOf(tile);
+    if (idx < 0) idx = hand.indexOf('?');
+    if (idx >= 0) hand.splice(idx, 1);
+    return idx;
+}
 
 /** Convert PlayerState melds to WASM MeldInput format (136-encoding). */
 function meldsToWasmInput(melds: { type: string; tiles: string[]; from: number }[]): MeldInput[] {
@@ -489,12 +500,7 @@ export class GameState {
                 if (e.actor !== undefined && e.pai) {
                     const p = this.current.players[e.actor];
                     const cond = this.current.conditions;
-                    const discardIdx = p.hand.indexOf(e.pai);
-                    // Note: discardIdx might be -1 if not found (shouldn't happen in valid)
-
-                    if (discardIdx >= 0) {
-                        p.hand.splice(discardIdx, 1);
-                    }
+                    const discardIdx = takeTile(p.hand, e.pai);
                     p.hand = sortHand(p.hand);
 
                     // Find insert index of last drawn tile if te-dashi
@@ -582,10 +588,7 @@ export class GameState {
             case 'daiminkan':
                 if (e.actor !== undefined && e.target !== undefined && e.pai && e.consumed) {
                     const p = this.current.players[e.actor];
-                    e.consumed.forEach((t) => {
-                        const idx = p.hand.indexOf(t);
-                        if (idx >= 0) p.hand.splice(idx, 1);
-                    });
+                    e.consumed.forEach((t) => takeTile(p.hand, t));
 
                     // Add meld
                     p.melds.push({
@@ -621,10 +624,7 @@ export class GameState {
             case 'ankan': // Closed Kan
                 if (e.actor !== undefined && e.consumed) {
                     const p = this.current.players[e.actor];
-                    e.consumed.forEach((t) => {
-                        const idx = p.hand.indexOf(t);
-                        if (idx >= 0) p.hand.splice(idx, 1);
-                    });
+                    e.consumed.forEach((t) => takeTile(p.hand, t));
                     p.melds.push({
                         type: e.type,
                         tiles: e.consumed, // all 4 tiles
@@ -646,9 +646,7 @@ export class GameState {
                     // MJAI spec: kakan event has pai (added tile) and consumed (array with just that tile)
                     const addedTile = e.pai;
 
-                    // Remove from hand
-                    const idx = p.hand.indexOf(addedTile);
-                    if (idx >= 0) p.hand.splice(idx, 1);
+                    takeTile(p.hand, addedTile);
 
                     // Find generic version for matching (ignore red/0)
                     const normalize = (t: string) => t.replace('0', '5').replace('r', '');
@@ -750,6 +748,12 @@ export class GameState {
                         rinshan: isTsumo && cond.afterKan,
                         chankan: !isTsumo && cond.pendingChankan && cond.chankanTarget !== e.actor,
                         tsumoFirstTurn: !cond.callsMade && !cond.firstTurnCompleted[e.actor],
+                        // A non-dealer's ron before their first draw with no calls.
+                        renhou:
+                            !isTsumo &&
+                            !cond.callsMade &&
+                            !cond.firstTurnCompleted[e.actor] &&
+                            this.current.players[e.actor].wind !== 0,
                         doubleRiichi: cond.doubleRiichi[e.actor],
                         wallRemaining: this.current.wallRemaining,
                     };
@@ -939,6 +943,7 @@ export class GameState {
                 rinshan: horaC.rinshan || false,
                 chankan: horaC.chankan || false,
                 tsumo_first_turn: horaC.tsumoFirstTurn || false,
+                renhou: horaC.renhou || false,
                 player_wind: player.wind,
                 round_wind: roundWind,
                 honba: this.current.honba,
@@ -946,7 +951,15 @@ export class GameState {
                 is_sanma: pc === 3,
             };
 
-            const wasmResult = calculateScore(tileIds, meldInputs, winTileId, doraIds, uraIds, conditions);
+            const wasmResult = calculateScore(
+                tileIds,
+                meldInputs,
+                winTileId,
+                doraIds,
+                uraIds,
+                conditions,
+                this.config.ruleJson,
+            );
 
             if (wasmResult?.is_win) {
                 // Convert WASM result to renderer format
@@ -963,6 +976,7 @@ export class GameState {
                 }
 
                 res.score = {
+                    yakuman: wasmResult.yakuman,
                     han: wasmResult.han,
                     fu: wasmResult.fu,
                     points: points,

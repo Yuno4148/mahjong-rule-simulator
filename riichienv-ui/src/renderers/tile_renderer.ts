@@ -5,7 +5,8 @@ export class TileRenderer {
     private static _elementCache: Map<string, HTMLElement> = new Map();
 
     static getTileHtml(tileStr: string): string {
-        if (tileStr === 'back') {
+        // '?' is a tile hidden in a seat's own log.
+        if (tileStr === 'back' || tileStr === '?') {
             const svg = TILES.back || TILES.blank;
             return `<div class="tile-layer"><div class="tile-bg">${svg}</div></div>`;
         }

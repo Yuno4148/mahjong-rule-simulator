@@ -17,6 +17,11 @@ export interface GameConfig {
     windCharKeys: string[];
     /** Initial wall tile count at start of each kyoku. */
     initialWallRemaining: number;
+    /**
+     * GameRule JSON of the game, to score wins by its rule (four-player only).
+     * Without it scores follow RiichiEnv (Tenhou values).
+     */
+    ruleJson?: string;
 }
 
 export interface LayoutConfig {

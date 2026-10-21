@@ -1,4 +1,5 @@
 import { createLayoutConfig4P, type LayoutConfig } from '../config';
+import { CALL_LABELS } from '../constants';
 import { VIEWER_CSS } from '../styles';
 import type { BoardState } from '../types';
 import { CenterRenderer } from './center_renderer';
@@ -180,21 +181,18 @@ export class Renderer2D implements IRenderer {
             // Standard Checks (Actor-based)
             if (state.lastEvent && state.lastEvent.actor === i) {
                 const type = state.lastEvent.type;
-                if (['chi', 'pon', 'kan', 'ankan', 'daiminkan', 'kakan', 'reach', 'kita'].includes(type)) {
-                    label = type.charAt(0).toUpperCase() + type.slice(1);
-                    if (type === 'daiminkan') label = 'Kan';
-                    if (type === 'reach') label = 'Reach';
-                    if (type === 'kita') label = 'Pei';
+                if (CALL_LABELS[type]) {
+                    label = CALL_LABELS[type];
                     showOverlay = true;
                 } else if (type === 'hora') {
-                    label = state.lastEvent.target === state.lastEvent.actor ? 'Tsumo' : 'Ron';
+                    label = state.lastEvent.target === state.lastEvent.actor ? 'ツモ' : 'ロン';
                     showOverlay = true;
                 }
             }
 
             // Ryukyoku Check (For Viewpoint Player Only)
             if (state.lastEvent && state.lastEvent.type === 'ryukyoku' && i === this.viewpoint) {
-                label = 'Ryukyoku';
+                label = '流局';
                 showOverlay = true;
             }
 
@@ -226,7 +224,7 @@ export class Renderer2D implements IRenderer {
                 });
                 const waitLabel = document.createElement('span');
                 waitLabel.style.marginRight = '4px';
-                waitLabel.textContent = 'Wait:';
+                waitLabel.textContent = '待ち';
                 wDiv.appendChild(waitLabel);
                 p.waits.forEach((w: string) => {
                     const d = document.createElement('div');

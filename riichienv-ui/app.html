@@ -143,6 +143,102 @@
             margin-top: 4px;
         }
 
+        .rule-name {
+            color: var(--muted);
+        }
+
+        #practice-board {
+            width: 100%;
+        }
+
+        .awaiting-discard [data-player] [data-index] {
+            cursor: pointer;
+        }
+
+        .awaiting-discard [data-index]:hover {
+            transform: translateY(-8px);
+        }
+
+        .practice-controls {
+            position: sticky;
+            bottom: 0;
+            z-index: 1000;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 16px;
+            align-items: center;
+            min-height: 48px;
+            padding: 8px 16px;
+            background: var(--panel);
+            border-top: 1px solid var(--line);
+        }
+
+        .prompt {
+            color: var(--accent);
+        }
+
+        .action-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .action-buttons button {
+            display: inline-flex;
+            gap: 2px;
+            align-items: center;
+            font-size: 16px;
+            padding: 6px 14px;
+        }
+
+        .button-tile {
+            display: inline-block;
+            width: 22px;
+            height: 31px;
+        }
+
+        .button-tile svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .final-result {
+            max-width: 640px;
+            margin-bottom: 16px;
+            padding: 16px;
+            background: var(--panel);
+            border-radius: 4px;
+        }
+
+        .final-result h2 {
+            margin: 0 0 8px;
+            font-size: 18px;
+        }
+
+        .final-result table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 12px;
+        }
+
+        .final-result th,
+        .final-result td {
+            padding: 4px 8px;
+            border-bottom: 1px solid var(--line);
+            text-align: right;
+        }
+
+        .final-result th:nth-child(-n+2),
+        .final-result td:nth-child(-n+2) {
+            text-align: left;
+        }
+
+        .final-result tr.me {
+            color: var(--accent);
+            font-weight: bold;
+        }
+
         @media (max-width: 640px) {
             .rule-item {
                 grid-template-columns: 1fr;
@@ -155,9 +251,11 @@
     <header>
         <h1>麻雀ルール可変シミュレーター</h1>
         <button data-tab="rule">ルールの設定</button>
+        <button data-tab="practice">練習</button>
     </header>
     <main>
         <section data-screen="rule" hidden></section>
+        <section data-screen="practice" hidden></section>
     </main>
     <script src="dist/app.js"></script>
 </body>

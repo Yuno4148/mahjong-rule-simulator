@@ -24,6 +24,8 @@ export class HandRenderer {
             left: '50%',
             transform: 'translateX(-50%)',
         });
+        // Lets a page find which tile of whose hand was clicked.
+        handArea.dataset.player = String(playerIndex);
 
         // Closed Hand - Anchor Left
         const tilesDiv = document.createElement('div');
@@ -45,6 +47,8 @@ export class HandRenderer {
             tDiv.style.width = '40px';
             tDiv.style.height = '56px';
             tDiv.style.position = 'relative'; // For absolute overlay
+            tDiv.dataset.index = String(idx);
+            tDiv.dataset.tile = t;
             tDiv.appendChild(TileRenderer.getTileElement(t));
             // Only separate if isSeparated is true AND it's the very last tile of the hand
             if (isSeparated && idx === hand.length - 1) {

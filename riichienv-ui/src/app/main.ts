@@ -1,4 +1,5 @@
 import { initWasm } from '../wasm/loader';
+import { PracticeScreen } from './practice';
 import { RuleEditor } from './rule_editor';
 
 /** Entry of app.html: the screens of the simulator (docs/design.md section 8.3). */
@@ -13,7 +14,12 @@ async function main() {
     };
     tabs.forEach((t) => (t.onclick = () => show(t.dataset.tab!)));
 
-    new RuleEditor(document.querySelector<HTMLElement>('[data-screen="rule"]')!);
+    const editor = new RuleEditor(document.querySelector<HTMLElement>('[data-screen="rule"]')!);
+    const practice = new PracticeScreen(document.querySelector<HTMLElement>('[data-screen="practice"]')!, () => ({
+        json: editor.ruleJson(),
+        name: editor.displayName(),
+    }));
+    editor.onChange = () => practice.refreshRule();
     show('rule');
 }
 

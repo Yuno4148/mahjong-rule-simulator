@@ -689,3 +689,24 @@ describe('GameState', () => {
         });
     });
 });
+
+describe("GameState with a seat's own log", () => {
+    // Other players' hands and draws are hidden as '?'.
+    const hidden = Array(13).fill('?');
+    const own = ['1m', '2m', '3m', '4m', '5m', '6m', '7m', '8m', '9m', '1p', '2p', '3p', '4p'];
+
+    it('keeps hidden hands at their size through draws, discards and calls', () => {
+        const gs = new GameState([makeStartKyoku({ tehais: [own, hidden, hidden, hidden] })]);
+        gs.appendEvent({ type: 'tsumo', actor: 0, pai: '5p' });
+        gs.appendEvent({ type: 'dahai', actor: 0, pai: '5p', tsumogiri: true });
+        gs.appendEvent({ type: 'tsumo', actor: 1, pai: '?' });
+        gs.appendEvent({ type: 'dahai', actor: 1, pai: 'E', tsumogiri: false });
+        gs.appendEvent({ type: 'pon', actor: 2, target: 1, pai: 'E', consumed: ['E', 'E'] });
+        const players = gs.getState().players;
+        expect(players[0].hand).toHaveLength(13);
+        expect(players[1].hand).toEqual(hidden);
+        expect(players[1].discards.map((d) => d.tile)).toEqual([]);
+        expect(players[2].hand).toHaveLength(11);
+        expect(players[2].melds[0].tiles).toEqual(['E', 'E', 'E']);
+    });
+});

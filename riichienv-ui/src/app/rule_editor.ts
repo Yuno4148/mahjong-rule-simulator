@@ -1,5 +1,5 @@
 import { getWasm } from '../wasm/loader';
-import { downloadText } from './download';
+import { downloadText, el } from './dom';
 import { type Field, PRESET_LABELS, RULE_ITEMS, type Rule } from './rules';
 
 const STORAGE_KEY = 'mahjong-rule-simulator/rules';
@@ -20,12 +20,6 @@ function storeSaved(rules: Record<string, Rule>): boolean {
     } catch {
         return false;
     }
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-    const e = document.createElement(tag);
-    if (text !== undefined) e.textContent = text;
-    return e;
 }
 
 /**

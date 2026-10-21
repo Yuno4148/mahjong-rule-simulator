@@ -1183,7 +1183,9 @@ impl GameState {
                 self.active_players = vec![claimer];
                 self.players[claimer as usize].forbidden_discards.clear();
 
-                if action.action_type == ActionType::Pon {
+                if !self.rule.kuikae_forbidden {
+                    // Kuikae allowed: any tile may be discarded after the call.
+                } else if action.action_type == ActionType::Pon {
                     self.players[claimer as usize].forbidden_discards.push(tile);
                 } else if action.action_type == ActionType::Chi {
                     self.players[claimer as usize].forbidden_discards.push(tile);

@@ -264,7 +264,8 @@ export class RuleEditor {
             );
             input.step = String(field.step);
             if (field.min !== undefined) input.min = String(field.min);
-            wrap.append(`${field.label} `, input);
+            if (field.label) wrap.append(`${field.label} `);
+            wrap.append(input);
         }
         return wrap;
     }
@@ -292,29 +293,16 @@ export class RuleEditor {
             opt.value = value;
             mode.append(opt);
         }
-        const fixed = el('div');
-        fixed.className = 'uma-row';
-        for (let rank = 0; rank < 4; rank++) {
-            const input = this.numberInput(
-                () => this.rule.uma[rank],
-                (v) => (this.rule.uma[rank] = v),
-            );
-            fixed.append(`${rank + 1}位 `, input);
-        }
-        const floating = el('div');
-        for (let floaters = 0; floaters <= 4; floaters++) {
-            const row = el('div');
-            row.className = 'uma-row';
-            row.append(`浮き${floaters}人：`);
-            for (let rank = 0; rank < 4; rank++) {
-                const input = this.numberInput(
-                    () => this.rule.floating_uma?.[floaters][rank] ?? 0,
-                    (v) => (this.rule.floating_uma[floaters][rank] = v),
-                );
-                row.append(`${rank + 1}位 `, input);
-            }
-            floating.append(row);
-        }
+        const fixed = this.umaTable([
+            { label: '', get: (rank) => this.rule.uma[rank], set: (rank, v) => (this.rule.uma[rank] = v) },
+        ]);
+        const floating = this.umaTable(
+            [0, 1, 2, 3, 4].map((floaters) => ({
+                label: `浮き${floaters}人`,
+                get: (rank: number) => this.rule.floating_uma?.[floaters][rank] ?? 0,
+                set: (rank: number, v: number) => (this.rule.floating_uma[floaters][rank] = v),
+            })),
+        );
         const show = () => {
             const isFloating = this.rule.floating_uma != null;
             mode.value = isFloating ? 'floating' : 'fixed';
@@ -331,5 +319,26 @@ export class RuleEditor {
         this.fillers.push(show);
         wrap.append(mode, fixed, floating);
         return wrap;
+    }
+
+    /** Rank points as a table: the ranks as its header, then a row of inputs per entry. */
+    private umaTable(
+        rows: { label: string; get: (rank: number) => number; set: (rank: number, v: number) => void }[],
+    ): HTMLElement {
+        const table = el('div');
+        table.className = 'uma-table';
+        table.append(el('span'), ...[1, 2, 3, 4].map((rank) => el('span', `${rank}位`)));
+        for (const row of rows) {
+            table.append(el('span', row.label));
+            for (let rank = 0; rank < 4; rank++) {
+                table.append(
+                    this.numberInput(
+                        () => row.get(rank),
+                        (v) => row.set(rank, v),
+                    ),
+                );
+            }
+        }
+        return table;
     }
 }

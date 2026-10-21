@@ -120,15 +120,17 @@
         }
 
         .rule-field input[type="number"],
-        .uma-row input {
+        .uma-table input {
             width: 80px;
         }
 
-        .uma-row {
-            display: flex;
-            flex-wrap: wrap;
+        .uma-table {
+            display: grid;
+            grid-template-columns: auto repeat(4, 80px);
             gap: 4px 8px;
             align-items: center;
+            justify-items: start;
+            width: max-content;
             margin-top: 4px;
         }
 

@@ -11,7 +11,7 @@ export type Field =
     | { kind: 'toggle'; key: string; label: string }
     /** One of fixed values. */
     | { kind: 'select'; key: string; label?: string; options: [value: string | number | boolean, label: string][] }
-    | { kind: 'number'; key: string; label: string; step: number; min?: number }
+    | { kind: 'number'; key: string; label?: string; step: number; min?: number }
     /** Rank points: fixed (`uma`) or by the number of floating players (`floating_uma`). */
     | { kind: 'uma' };
 
@@ -89,10 +89,10 @@ export const RULE_ITEMS: RuleItem[] = [
         title: 'リーチ後の暗槓',
         fields: [
             { kind: 'toggle', key: 'riichi_ankan', label: ON },
-            { kind: 'toggle', key: 'riichi_ankan_drawn_tile_only', label: '条件：ツモ牌のみ' },
-            { kind: 'toggle', key: 'riichi_ankan_keep_mentsu', label: '条件：面子構成が変わらない' },
-            { kind: 'toggle', key: 'riichi_ankan_keep_waits', label: '条件：待ちが変わらない' },
-            { kind: 'toggle', key: 'riichi_ankan_keep_yaku', label: '条件：手役が減らない' },
+            { kind: 'toggle', key: 'riichi_ankan_drawn_tile_only', label: 'ツモ牌のみ' },
+            { kind: 'toggle', key: 'riichi_ankan_keep_mentsu', label: '面子構成が変わらない' },
+            { kind: 'toggle', key: 'riichi_ankan_keep_waits', label: '待ちが変わらない' },
+            { kind: 'toggle', key: 'riichi_ankan_keep_yaku', label: '手役が減らない' },
         ],
     },
     {
@@ -155,10 +155,10 @@ export const RULE_ITEMS: RuleItem[] = [
         title: 'ダブル役満',
         fields: [
             { kind: 'number', key: 'yakuman_limit', label: '役満の複合の上限（0は上限なし）', step: 1, min: 0 },
-            { kind: 'toggle', key: 'is_kokushi_musou_13machi_double', label: '国士無双十三面待ちをダブル役満' },
-            { kind: 'toggle', key: 'is_suuankou_tanki_double', label: '四暗刻単騎をダブル役満' },
-            { kind: 'toggle', key: 'is_junsei_chuurenpoutou_double', label: '純正九蓮宝燈をダブル役満' },
-            { kind: 'toggle', key: 'is_daisuushii_double', label: '大四喜をダブル役満' },
+            { kind: 'toggle', key: 'is_kokushi_musou_13machi_double', label: '国士無双十三面待ち' },
+            { kind: 'toggle', key: 'is_suuankou_tanki_double', label: '四暗刻単騎' },
+            { kind: 'toggle', key: 'is_junsei_chuurenpoutou_double', label: '純正九蓮宝燈' },
+            { kind: 'toggle', key: 'is_daisuushii_double', label: '大四喜' },
         ],
     },
     {
@@ -179,7 +179,7 @@ export const RULE_ITEMS: RuleItem[] = [
         no: '23',
         title: 'ノーテン罰符',
         fields: [
-            { kind: 'number', key: 'noten_penalty', label: '場に払う点数', step: 300, min: 0 },
+            { kind: 'number', key: 'noten_penalty', step: 300, min: 0 },
             { kind: 'toggle', key: 'formal_tenpai', label: '形式テンパイ' },
         ],
     },
@@ -200,7 +200,7 @@ export const RULE_ITEMS: RuleItem[] = [
     {
         no: '25',
         title: '本場の点数',
-        fields: [{ kind: 'number', key: 'honba_points', label: '1本場の点数', step: 300, min: 0 }],
+        fields: [{ kind: 'number', key: 'honba_points', step: 300, min: 0 }],
     },
     { no: '26', title: 'アガリ止め・テンパイ止め', fields: [{ kind: 'toggle', key: 'agari_yame', label: ON }] },
     { no: '27', title: 'トビ', fields: [{ kind: 'toggle', key: 'tobi', label: `${ON}（0点未満）` }] },

@@ -1,0 +1,19 @@
+mahjong-rule-simulator
+
+This product includes software derived from RiichiEnv
+(https://github.com/smly/RiichiEnv), Copyright Kohei Ozaki and the RiichiEnv
+contributors, licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Imported from RiichiEnv commit 479c1faeb33d082965eef8198f63261a79c0fce3:
+  - riichienv-core/
+  - riichienv-python/
+  - src/riichienv/
+  - tests/ (including tests/data/example_before_injection.jsonl, moved from
+    riichienv-ui/)
+  - Cargo.toml, Cargo.lock, pyproject.toml, rust-toolchain.toml, .cargo/,
+    .gitignore
+
+These files have been modified by the mahjong-rule-simulator project. The
+changes are recorded in the git history of this repository; the first commit
+that imports them contains them unmodified except for the build metadata
+(workspace members, Python distribution name) and the fixture path above.

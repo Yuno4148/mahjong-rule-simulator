@@ -177,12 +177,6 @@ export const VIEWER_CSS = `
         border: 2px solid #aaa;
         background: rgba(0,0,0,0.8);
     }
-    .player-info-box.no-name,
-    .player-info-box.no-name:hover {
-        background: none !important;
-        border: none;
-        padding: 0;
-    }
 
     @keyframes popIn {
         0% {

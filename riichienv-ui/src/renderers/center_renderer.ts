@@ -166,6 +166,15 @@ export class CenterRenderer {
                 position: 'absolute',
                 zIndex: '11',
             });
+            // The score on the side of the player to act lights up.
+            if (i === state.currentActor) {
+                Object.assign(scoreRow.style, {
+                    backgroundColor: '#ffdd00',
+                    color: COLORS.centerInfoBackground,
+                    borderRadius: '4px',
+                    padding: '0 6px',
+                });
+            }
 
             if (pc === 3) {
                 // 3P: 0=bottom, 1=right, 2=top (opposite)

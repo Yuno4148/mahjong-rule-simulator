@@ -257,16 +257,18 @@ export class Renderer2D implements IRenderer {
             riverRow.appendChild(riverDiv);
             children.push(riverRow);
 
-            // Info Box
-            const infoBox = InfoRenderer.renderPlayerInfo(
-                p,
-                i,
-                this.viewpoint,
-                state.currentActor,
-                this.onViewpointChange || (() => {}),
-                state.playerNames[i],
-            );
-            children.push(infoBox);
+            // Info Box, for players with a name
+            if (state.playerNames[i]) {
+                const infoBox = InfoRenderer.renderPlayerInfo(
+                    p,
+                    i,
+                    this.viewpoint,
+                    state.currentActor,
+                    this.onViewpointChange || (() => {}),
+                    state.playerNames[i],
+                );
+                children.push(infoBox);
+            }
 
             // Hand
             let hasDraw = false;

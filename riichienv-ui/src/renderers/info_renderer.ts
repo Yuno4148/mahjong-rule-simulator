@@ -22,20 +22,15 @@ export class InfoRenderer {
             marginLeft: '0',
         });
 
-        // An empty name shows only the turn bar, without the box.
-        if (!playerName) {
-            infoBox.classList.add('no-name');
-        } else {
-            const nameDiv = document.createElement('div');
-            Object.assign(nameDiv.style, {
-                fontSize: '1.2em',
-                fontWeight: 'bold',
-                marginBottom: '4px',
-                color: 'white',
-            });
-            nameDiv.textContent = playerName;
-            infoBox.appendChild(nameDiv);
-        }
+        const nameDiv = document.createElement('div');
+        Object.assign(nameDiv.style, {
+            fontSize: '1.2em',
+            fontWeight: 'bold',
+            marginBottom: '4px',
+            color: 'white',
+        });
+        nameDiv.textContent = playerName || `P${index}`;
+        infoBox.appendChild(nameDiv);
 
         // Blinking Bar for Active Player
         if (index === currentActor) {

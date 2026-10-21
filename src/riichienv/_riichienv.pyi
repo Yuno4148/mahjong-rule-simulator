@@ -22,6 +22,14 @@ class MultipleRon(IntEnum):
     DoubleRon = 1
     TripleRon = 2
 
+class Renhou(IntEnum):
+    """Renhou value; always added to the other yaku."""
+
+    Disabled = 0
+    Mangan = 1  # 4-han yaku
+    Baiman = 2  # 8-han yaku
+    Yakuman = 3
+
 class GameRule:
     """Rule configuration. See docs/design.md for the 30 items."""
 
@@ -32,7 +40,7 @@ class GameRule:
     aka_dora: bool
     ippatsu: bool
     nagashi_mangan: bool
-    renhou: bool
+    renhou: Renhou
     ura_dora: bool
     kan_dora: KanDora
     riichi_without_draw: RiichiWithoutDraw

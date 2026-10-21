@@ -89,7 +89,7 @@ const YAKU_TABLE: &[(u32, &str, &str, i32, i32)] = &[
     (48, "四暗刻単騎", "Su Ankou Tanki", 41, 48),
     (49, "国士無双十三面待ち", "Kokushi Musou 13-men", 48, 49),
     (50, "大四喜", "Dai Suusi", 49, 50),
-    // Optional yaku (GameRule::renhou), counted as a mangan
+    // Optional yaku (GameRule::renhou): 4 han, 8 han or a yakuman
     (51, "人和", "Renhou", 36, -1),
 ];
 

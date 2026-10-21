@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from riichienv import GameRule, KanDora, MultipleRon, RiichiEnv, RiichiWithoutDraw
+from riichienv import GameRule, KanDora, MultipleRon, Renhou, RiichiEnv, RiichiWithoutDraw
 
 PRESETS = ["renmei", "saikouisen", "kyoukai", "wrc", "tenhou", "mjsoul"]
 
@@ -87,3 +87,10 @@ def test_custom_rule_from_preset(tmp_path):
     assert loaded.uma == [20, 10, -10, -20]
     assert loaded.floating_uma is None
     assert not loaded.aka_dora
+
+
+def test_renhou_setting():
+    assert GameRule.default_wrc().renhou == Renhou.Mangan
+    assert GameRule.default_tenhou().renhou == Renhou.Disabled
+    assert GameRule(renhou=Renhou.Baiman).renhou == Renhou.Baiman
+    assert GameRule(renhou="Yakuman").renhou == Renhou.Yakuman

@@ -1,7 +1,7 @@
 #![allow(clippy::useless_conversion)]
 use crate::agari;
 use crate::errors::RiichiResult;
-use crate::rule::GameRule;
+use crate::rule::{GameRule, Renhou};
 use crate::score;
 use crate::types::{Conditions, Hand, Meld, MeldType, WinResult, Wind};
 use crate::yaku;
@@ -172,17 +172,40 @@ impl HandEvaluator {
         let yaku_res = yaku::calculate_yaku(&hand_14, &self.melds, &ctx, win_tile_34);
 
         let is_oya = conditions.player_wind == Wind::East;
-        let is_yakuman = yaku_res.yakuman_count > 0;
+        let mut is_yakuman = yaku_res.yakuman_count > 0;
         let mut han = yaku_res.han as u32;
-        let mut fu = yaku_res.fu as u32;
+        let fu = yaku_res.fu as u32;
         let mut yaku_ids = yaku_res.yaku_ids;
-        let mut scoring_han = if is_yakuman {
-            let multiple: u32 = yaku_ids
-                .iter()
-                .filter(|&&id| yaku::is_yakuman_id(id))
-                .map(|&id| rule.yakuman_value(id))
-                .sum();
-            han = 13 * rule.cap_yakuman(multiple);
+        let mut yakuman_multiple: u32 = yaku_ids
+            .iter()
+            .filter(|&&id| yaku::is_yakuman_id(id))
+            .map(|&id| rule.yakuman_value(id))
+            .sum();
+
+        // Renhou adds to the other yaku: 4 or 8 han, or one more yakuman.
+        if conditions.renhou && !conditions.tsumo {
+            match rule.renhou {
+                Renhou::Disabled => {}
+                Renhou::Mangan | Renhou::Baiman => {
+                    // A yakuman hand does not count regular yaku.
+                    if !is_yakuman {
+                        han += if rule.renhou == Renhou::Mangan { 4 } else { 8 };
+                        yaku_ids.push(yaku::ID_RENHOU);
+                    }
+                }
+                Renhou::Yakuman => {
+                    if !is_yakuman {
+                        yaku_ids.clear();
+                        is_yakuman = true;
+                    }
+                    yaku_ids.push(yaku::ID_RENHOU);
+                    yakuman_multiple += 1;
+                }
+            }
+        }
+
+        let scoring_han = if is_yakuman {
+            han = 13 * rule.cap_yakuman(yakuman_multiple);
             han
         } else if han >= 13 {
             // Kazoe yakuman scores as a single yakuman, otherwise as sanbaiman.
@@ -193,23 +216,7 @@ impl HandEvaluator {
         let has_yaku = yaku_ids
             .iter()
             .any(|&id| id != yaku::ID_DORA && id != yaku::ID_AKADORA && id != yaku::ID_URADORA);
-        let mut is_win = (has_yaku || is_yakuman) && han >= 1;
-
-        // Renhou is a mangan that does not combine with other yaku; a hand
-        // worth more without it keeps its own value.
-        if rule.renhou
-            && conditions.renhou
-            && !conditions.tsumo
-            && !is_yakuman
-            && (!is_win
-                || score::base_points(scoring_han as u8, fu as u8, rule.kiriage_mangan) < 2000)
-        {
-            yaku_ids = vec![yaku::ID_RENHOU];
-            han = 5;
-            scoring_han = 5;
-            fu = fu.max(30);
-            is_win = true;
-        }
+        let is_win = (has_yaku || is_yakuman) && han >= 1;
 
         let score_res = score::calculate_score_with_options(
             scoring_han as u8,

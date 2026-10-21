@@ -33,6 +33,23 @@ pub enum RiichiWithoutDraw {
     Allowed = 2,
 }
 
+/// Value of renhou (item 4). Renhou always adds to the other yaku.
+#[cfg_attr(
+    feature = "python",
+    pyclass(module = "riichienv._riichienv", eq, eq_int, from_py_object)
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Renhou {
+    /// Not a yaku. Tenhou behaviour.
+    Disabled = 0,
+    /// A 4-han yaku added to the other yaku and dora.
+    Mangan = 1,
+    /// An 8-han yaku added to the other yaku and dora.
+    Baiman = 2,
+    /// A yakuman, combined with other yakuman only.
+    Yakuman = 3,
+}
+
 /// How several simultaneous ron claims are resolved (item 14).
 #[cfg_attr(
     feature = "python",
@@ -77,8 +94,7 @@ pub struct GameRule {
     // 4. Optional yaku.
     pub ippatsu: bool,
     pub nagashi_mangan: bool,
-    /// Renhou counted as a mangan.
-    pub renhou: bool,
+    pub renhou: Renhou,
 
     // 5. Ura dora.
     pub ura_dora: bool,
@@ -200,7 +216,7 @@ impl GameRule {
             aka_dora: true,
             ippatsu: true,
             nagashi_mangan: true,
-            renhou: false,
+            renhou: Renhou::Disabled,
             ura_dora: true,
             kan_dora: KanDora::Delayed,
             riichi_without_draw: RiichiWithoutDraw::Forbidden,
@@ -267,7 +283,7 @@ impl GameRule {
             return_score: 30000,
             aka_dora: false,
             nagashi_mangan: false,
-            renhou: false,
+            renhou: Renhou::Disabled,
             kan_dora: KanDora::Immediate,
             riichi_without_draw: RiichiWithoutDraw::Allowed,
             multiple_ron: MultipleRon::Atamahane,
@@ -351,7 +367,7 @@ impl GameRule {
     pub fn default_wrc() -> Self {
         Self {
             uma: [15, 5, -5, -15],
-            renhou: true,
+            renhou: Renhou::Mangan,
             riichi_ankan_drawn_tile_only: true,
             riichi_ankan_keep_mentsu: true,
             riichi_ankan_keep_waits: true,
@@ -450,6 +466,8 @@ fn py_value_to_json(value: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     } else if let Ok(v) = value.extract::<RiichiWithoutDraw>() {
         Some(serde_json::to_value(v))
     } else if let Ok(v) = value.extract::<MultipleRon>() {
+        Some(serde_json::to_value(v))
+    } else if let Ok(v) = value.extract::<Renhou>() {
         Some(serde_json::to_value(v))
     } else {
         None
@@ -686,7 +704,8 @@ mod tests {
         assert!(!renmei.ippatsu && !renmei.ura_dora);
         assert_eq!(renmei.kan_dora, KanDora::Disabled);
         assert!(!renmei.kiriage_mangan && saikouisen.kiriage_mangan);
-        assert!(wrc.renhou && !kyoukai.renhou);
+        assert_eq!(wrc.renhou, Renhou::Mangan);
+        assert_eq!(kyoukai.renhou, Renhou::Disabled);
         assert_eq!(wrc.yakuman_limit, 0);
         assert_eq!(renmei.yakuman_limit, 4);
         assert!(!saikouisen.kazoe_yakuman && !kyoukai.kazoe_yakuman && wrc.kazoe_yakuman);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use riichienv_core::action::{Action, ActionType, Phase};
 use riichienv_core::hand_evaluator::HandEvaluator;
 use riichienv_core::parser::parse_hand_internal;
-use riichienv_core::rule::{GameRule, KanDora, MultipleRon, RiichiWithoutDraw};
+use riichienv_core::rule::{GameRule, KanDora, MultipleRon, Renhou, RiichiWithoutDraw};
 use riichienv_core::score::{ScoreOptions, calculate_score_with_options};
 use riichienv_core::state::GameState;
 use riichienv_core::state::legal_actions::GameStateLegalActions;
@@ -319,7 +319,7 @@ fn renhou_position(rule: GameRule) -> GameState {
 }
 
 #[test]
-fn item04_renhou_is_a_mangan_when_enabled() {
+fn item04_renhou_gives_a_yaku_when_enabled() {
     let mut s = renhou_position(GameRule::default_wrc());
     discard(&mut s, 0, id(21, 3));
     let claims = s.current_claims.get(&1).cloned().unwrap_or_default();
@@ -329,7 +329,9 @@ fn item04_renhou_is_a_mangan_when_enabled() {
         1,
         Action::new(ActionType::Ron, Some(id(21, 3)), vec![], Some(1)),
     );
+    // WRC: renhou is 4 han; 4 han 40 fu with kiriage is a mangan.
     assert_eq!(s.win_results[&1].yaku, vec![yaku::ID_RENHOU]);
+    assert_eq!(s.win_results[&1].han, 4);
     assert_eq!(scores(&s), [22000, 38000, 30000, 30000]);
 
     let mut s = renhou_position(GameRule::default_saikouisen());
@@ -339,40 +341,81 @@ fn item04_renhou_is_a_mangan_when_enabled() {
 }
 
 #[test]
-fn item04_renhou_keeps_a_higher_hand_value() {
-    // Chinitsu ron is worth more than a mangan, so renhou does not replace it.
+fn item04_renhou_adds_to_the_other_yaku() {
     let cond = Conditions {
         renhou: true,
         player_wind: Wind::South,
         ..Default::default()
     };
-    let res = eval(
-        "1112345678999m",
+    let with = |renhou| GameRule {
+        renhou,
+        ..GameRule::default_wrc()
+    };
+    // Tanyao + pinfu (2 han 30 fu), ron on 4s.
+    let hand = "234m456p678s23s55p";
+    let res = |rule: &GameRule| eval(hand, vec![], id(21, 3), cond.clone(), vec![], vec![], rule);
+
+    let off = res(&with(Renhou::Disabled));
+    assert_eq!((off.han, off.ron_agari), (2, 2000));
+
+    // 2 + 4 = 6 han: haneman.
+    let mangan = res(&with(Renhou::Mangan));
+    assert_eq!(mangan.han, 6);
+    assert!(mangan.yaku.contains(&yaku::ID_RENHOU) && mangan.yaku.contains(&yaku::ID_PINFU));
+    assert_eq!(mangan.ron_agari, 12000);
+
+    // 2 + 8 = 10 han: baiman.
+    let baiman = res(&with(Renhou::Baiman));
+    assert_eq!(baiman.han, 10);
+    assert_eq!(baiman.ron_agari, 16000);
+
+    // Dora add as well: 2 + 8 + 3 dora (indicator 4p, three 5p) reaches kazoe yakuman.
+    let dora = vec![id(12, 0)];
+    let kazoe = eval(
+        hand,
         vec![],
-        id(0, 3),
-        cond,
+        id(21, 3),
+        cond.clone(),
+        dora,
         vec![],
-        vec![],
-        &GameRule::default_wrc(),
+        &with(Renhou::Baiman),
     );
-    assert!(res.yakuman, "chuuren poutou stays a yakuman");
-    let cond = Conditions {
-        renhou: true,
-        player_wind: Wind::South,
-        ..Default::default()
+    assert_eq!(kazoe.han, 13);
+    assert_eq!(kazoe.ron_agari, 32000);
+
+    // Yakuman: regular yaku do not count, other yakuman combine.
+    let yakuman = res(&with(Renhou::Yakuman));
+    assert!(yakuman.yakuman);
+    assert_eq!(yakuman.yaku, vec![yaku::ID_RENHOU]);
+    assert_eq!(yakuman.ron_agari, 32000);
+    // Tsuuiisou won by ron on a shanpon (no suuankou) plus renhou: two yakuman.
+    let tsuuiisou = eval(
+        "1112223335566z",
+        vec![],
+        id(32, 3),
+        cond.clone(),
+        vec![],
+        vec![],
+        &with(Renhou::Yakuman),
+    );
+    assert_eq!(tsuuiisou.han, 26);
+    assert!(tsuuiisou.yaku.contains(&yaku::ID_TSUISO) && tsuuiisou.yaku.contains(&yaku::ID_RENHOU));
+
+    // Renhou never applies to tsumo.
+    let tsumo = Conditions {
+        tsumo: true,
+        ..cond
     };
-    // Chinitsu + ryanpeikou + pinfu + tanyao: a sanbaiman beats the renhou mangan.
     let res = eval(
-        "223344556677m8m",
+        hand,
         vec![],
-        id(7, 3),
-        cond,
+        id(21, 3),
+        tsumo,
         vec![],
         vec![],
-        &GameRule::default_wrc(),
+        &with(Renhou::Baiman),
     );
     assert!(!res.yaku.contains(&yaku::ID_RENHOU));
-    assert_eq!(res.ron_agari, 24000);
 }
 
 // ---------------------------------------------------------------------------

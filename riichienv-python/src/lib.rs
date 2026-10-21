@@ -65,6 +65,7 @@ fn _riichienv(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<riichienv_core::rule::KanDora>()?;
     m.add_class::<riichienv_core::rule::RiichiWithoutDraw>()?;
     m.add_class::<riichienv_core::rule::MultipleRon>()?;
+    m.add_class::<riichienv_core::rule::Renhou>()?;
     m.add_class::<riichienv_core::yaku::Yaku>()?;
 
     // Env classes

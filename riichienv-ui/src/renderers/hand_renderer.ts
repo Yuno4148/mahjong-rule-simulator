@@ -78,6 +78,7 @@ export class HandRenderer {
             if (highlightTiles) {
                 const normT = normalize(t);
                 if (highlightTiles.has(normT)) {
+                    tDiv.classList.add('danger');
                     // Create Overlay
                     const overlay = document.createElement('div');
                     Object.assign(overlay.style, {

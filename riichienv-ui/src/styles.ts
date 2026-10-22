@@ -74,6 +74,11 @@ export const VIEWER_CSS = `
         gap: 2px;
     }
     
+    /* A tile discarded right after it was drawn. */
+    .tsumogiri {
+        filter: brightness(0.7);
+    }
+
     .tile-rotated {
         transform: rotate(90deg) scale(0.9);
         transform-origin: center center;
@@ -336,5 +341,21 @@ export const VIEWER_CSS = `
         0% { filter: brightness(1); }
         50% { filter: brightness(1.2); }
         100% { filter: brightness(1); }
+    }
+
+    /*
+     * Parts over the view take the table's scale on the screen when the
+     * renderer gives one (--table-scale, 3D); otherwise they keep their size.
+     */
+    .re-modal-content, .debug-panel, .re-corner-controls {
+        zoom: var(--table-scale, 1);
+    }
+
+    /* 3D (Renderer3D): the board only lays the tiles out; WebGL draws them. */
+    .mahjong-board.board-webgl {
+        visibility: hidden;
+    }
+    .board-webgl * {
+        animation: none !important;
     }
 `;

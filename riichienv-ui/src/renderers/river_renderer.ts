@@ -55,7 +55,7 @@ export class RiverRenderer {
                 tileWrapper.appendChild(tileContent);
                 cell.appendChild(tileWrapper);
 
-                if (d.isTsumogiri) cell.style.filter = 'brightness(0.7)';
+                if (d.isTsumogiri) cell.classList.add('tsumogiri');
 
                 const idx = discards.indexOf(d); // Note: verify this works with duplicates?
                 // discards is state.players[x].discards.
@@ -105,6 +105,7 @@ export class RiverRenderer {
                 if (highlightTiles) {
                     const normT = normalize(d.tile);
                     if (highlightTiles.has(normT)) {
+                        cell.classList.add('danger');
                         const overlay = document.createElement('div');
                         Object.assign(overlay.style, {
                             position: 'absolute',

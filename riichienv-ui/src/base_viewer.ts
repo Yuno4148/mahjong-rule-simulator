@@ -84,6 +84,8 @@ export abstract class BaseViewer {
 
         // Get layout info from subclass first (dimensions only, viewArea not yet created)
         const layoutInfo = this.getLayoutInfo(gc, init.log);
+        const fluid = layoutInfo.fluid ?? false;
+        if (fluid) scaleWrapper.style.width = '100%';
 
         const contentWrapper = document.createElement('div');
         Object.assign(contentWrapper.style, {
@@ -98,6 +100,9 @@ export abstract class BaseViewer {
             flexShrink: '0',
             transformOrigin: 'top left',
         });
+        if (fluid) {
+            Object.assign(contentWrapper.style, { position: 'relative', width: '100%', height: 'auto' });
+        }
         scaleWrapper.appendChild(contentWrapper);
 
         // Create view area
@@ -109,11 +114,17 @@ export abstract class BaseViewer {
             flexShrink: '0',
             outline: 'none',
         });
+        if (fluid) Object.assign(viewArea.style, { width: '100%', overflow: 'hidden' });
         viewArea.tabIndex = 0;
         contentWrapper.appendChild(viewArea);
         this.viewArea = viewArea;
 
-        // Create the row of controls, below the table
+        // Create the controls: a row below the table, or with `controlsInCorners`
+        // a column in each bottom corner of the view (going back on the left,
+        // forward on the right), where the thumbs reach them beside the hand.
+        const corners = layoutInfo.controlsInCorners ?? false;
+        const columns = corners ? [this.cornerColumn('left'), this.cornerColumn('right')] : [];
+        for (const column of columns) viewArea.appendChild(column);
         const controls = document.createElement('div');
         Object.assign(controls.style, {
             display: 'flex',
@@ -122,7 +133,7 @@ export abstract class BaseViewer {
             justifyContent: 'center',
             zIndex: '500',
         });
-        contentWrapper.appendChild(controls);
+        if (!corners) contentWrapper.appendChild(controls);
 
         // Debug panel
         this.debugPanel = document.createElement('div');
@@ -143,15 +154,23 @@ export abstract class BaseViewer {
             this.renderer.viewpoint = init.perspective;
         }
 
-        this.setupControls(controls);
+        this.setupControls(controls, columns);
+        this.renderer.keepClearOf?.(columns);
         this.setupInitialSeek(init.initialStep);
-        this.setupResize(layoutInfo.contentWidth, layoutInfo.contentHeight, scaleWrapper, contentWrapper);
+        if (fluid) this.setupFluidResize(corners ? null : controls);
+        else this.setupResize(layoutInfo.contentWidth, layoutInfo.contentHeight, scaleWrapper, contentWrapper);
         this.setupRendererCallbacks();
 
         this.updateImmediate();
     }
 
-    /** Return layout dimensions. Called before viewArea is created. */
+    /**
+     * Return layout dimensions. Called before viewArea is created. With
+     * `fluid`, the view has no fixed size: it takes the container's width and
+     * the window's height less the controls, and the dimensions are unused.
+     * With `controlsInCorners`, the controls are in the bottom corners of the
+     * view instead of a row below it.
+     */
     protected abstract getLayoutInfo(
         gc: GameConfig,
         log: MjaiEvent[],
@@ -160,6 +179,8 @@ export abstract class BaseViewer {
         contentHeight: number;
         viewAreaWidth: number;
         viewAreaHeight: number;
+        fluid?: boolean;
+        controlsInCorners?: boolean;
     };
 
     /** Create and return the renderer, attached to the given viewArea. */
@@ -171,26 +192,41 @@ export abstract class BaseViewer {
         return pc === 3 ? createGameConfig3P() : createGameConfig4P();
     }
 
-    private setupControls(controls: HTMLElement) {
+    /**
+     * Put the buttons in the row of controls, or in the corner columns when
+     * given: the left one has デバッグ over the buttons going back, the right
+     * one 自動再生 over those going forward.
+     */
+    private setupControls(controls: HTMLElement, columns: HTMLElement[]) {
         if (!this.isFrozen) {
-            const addButton = (label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
+            const button = (label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 're-btn';
                 btn.textContent = label;
                 btn.onclick = () => onClick(btn);
-                controls.appendChild(btn);
                 return btn;
             };
             // A turn (巡) is the next or previous draw of the player at the bottom.
-            addButton('前の局', () => this.controller.prevKyoku());
-            addButton('1巡戻る', () => this.controller.prevTurn());
-            addButton('1手戻る', () => this.controller.stepBackward());
-            addButton('1手進む', () => this.controller.stepForward());
-            addButton('1巡進む', () => this.controller.nextTurn());
-            addButton('次の局', () => this.controller.nextKyoku());
-            addButton('自動再生', (btn) => this.controller.toggleAutoPlay(btn)).dataset.control = 'auto';
-            addButton('デバッグ', (btn) => this.controller.toggleLog(btn, this.debugPanel));
+            const back = [
+                button('前の局', () => this.controller.prevKyoku()),
+                button('1巡戻る', () => this.controller.prevTurn()),
+                button('1手戻る', () => this.controller.stepBackward()),
+            ];
+            const forward = [
+                button('1手進む', () => this.controller.stepForward()),
+                button('1巡進む', () => this.controller.nextTurn()),
+                button('次の局', () => this.controller.nextKyoku()),
+            ];
+            const auto = button('自動再生', (btn) => this.controller.toggleAutoPlay(btn));
+            auto.dataset.control = 'auto';
+            const debug = button('デバッグ', (btn) => this.controller.toggleLog(btn, this.debugPanel));
+            if (columns.length === 2) {
+                columns[0].append(debug, ...back);
+                columns[1].append(auto, ...forward);
+            } else {
+                controls.append(...back, ...forward, auto, debug);
+            }
 
             this.controller = new ReplayController(this);
             this.controller.setupKeyboardControls(this.viewArea);
@@ -201,6 +237,23 @@ export abstract class BaseViewer {
         } else {
             controls.style.display = 'none';
         }
+    }
+
+    /** A column of controls in a bottom corner of the view (sized by the renderer's --table-scale). */
+    private cornerColumn(side: 'left' | 'right'): HTMLElement {
+        const column = document.createElement('div');
+        column.className = 're-corner-controls';
+        Object.assign(column.style, {
+            position: 'absolute',
+            bottom: '8px',
+            [side]: '8px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            gap: '8px',
+            zIndex: '500',
+        });
+        return column;
     }
 
     private setupInitialSeek(initialStep?: number) {
@@ -228,6 +281,18 @@ export abstract class BaseViewer {
         this._resizeObserver.observe(this.container);
 
         this._windowResizeHandler = () => doResize(this.container.clientWidth);
+        window.addEventListener('resize', this._windowResizeHandler);
+    }
+
+    /** The view takes the height of the window less the row of controls, if any; its width is the container's. */
+    private setupFluidResize(controls: HTMLElement | null) {
+        const doResize = () => {
+            this.viewArea.style.height = `${Math.max(0, window.innerHeight - (controls?.offsetHeight ?? 0))}px`;
+        };
+        doResize();
+        this._resizeObserver = new ResizeObserver(doResize);
+        this._resizeObserver.observe(this.container);
+        this._windowResizeHandler = doResize;
         window.addEventListener('resize', this._windowResizeHandler);
     }
 

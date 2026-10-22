@@ -19,4 +19,7 @@ export interface IRenderer {
 
     /** Render the current board state. */
     render(state: BoardState, debugPanel?: HTMLElement): void;
+
+    /** Optional: elements over the view (controls) that the drawing must keep clear of. */
+    keepClearOf?(elements: HTMLElement[]): void;
 }

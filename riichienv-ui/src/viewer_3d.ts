@@ -4,8 +4,16 @@ import type { IRenderer } from './renderers/renderer_interface';
 import type { MjaiEvent } from './types';
 import { Viewer } from './viewer';
 
-/** The 2D viewer with the board seen at an angle (see Renderer3D). */
+/**
+ * The viewer with the table drawn in 3D (see Renderer3D), on the layout of
+ * 2D. The view takes the space it is given, whatever the screen's shape, and
+ * the controls are in its bottom corners, beside the hand.
+ */
 export class Viewer3D extends Viewer {
+    protected getLayoutInfo(gc: GameConfig, log: MjaiEvent[]) {
+        return { ...super.getLayoutInfo(gc, log), fluid: true, controlsInCorners: true };
+    }
+
     protected createRenderer(viewArea: HTMLElement, gc: GameConfig, _log: MjaiEvent[]): IRenderer {
         return new Renderer3D(viewArea, Viewer.layoutFor(gc));
     }

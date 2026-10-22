@@ -14,8 +14,6 @@ export class Renderer2D implements IRenderer {
     protected boardElement: HTMLElement | null = null;
     private layout: LayoutConfig;
     viewpoint: number = 0;
-    /** Transform of the board, centred in the container; Renderer3D adds the tilt. */
-    protected boardTransform = 'translate(-50%, -50%)';
 
     // Persistent DOM slots to avoid full destruction/rebuild
     private centerSlot: HTMLElement | null = null;
@@ -65,7 +63,8 @@ export class Renderer2D implements IRenderer {
                 position: 'absolute',
                 top: '50%',
                 left: '50%',
-                transform: this.boardTransform,
+                transform: 'translate(-50%, -50%)',
+                transformOrigin: 'center center',
             });
             this.container.appendChild(this.boardElement);
         }

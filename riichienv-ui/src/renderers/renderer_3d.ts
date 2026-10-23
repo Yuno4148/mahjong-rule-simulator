@@ -49,6 +49,16 @@ const TILE_RADIUS = 3.5;
 const TILE_TOP = 56 * TILE_THICKNESS;
 /** Gap between river tiles in 2D (styles.ts .river-row); river tiles fill it so they touch. */
 const RIVER_GAP = 2;
+/** Height of the tops of the river tiles, 46px tall in 2D (river_renderer.ts), with the gap they fill. */
+const RIVER_TOP = (46 + RIVER_GAP) * TILE_THICKNESS;
+/**
+ * The centre box (center_renderer.ts), one of the parts with text, and the
+ * rivers around it, which it keeps CENTRE_GAP from (board px at the table's
+ * scale: the design's spacing, about as close as in the reference).
+ */
+const CENTRE_BOX = '.center-info';
+const RIVER = '.river-container';
+const CENTRE_GAP = 8;
 /** Table camera: from the bottom seat, ELEVATION_DEG above the table. */
 const ELEVATION_DEG = 58;
 const FOV_DEG = 30;
@@ -127,6 +137,18 @@ interface HandFit {
 const SCALE_ROUNDS = 4;
 const SCALE_SETTLED = 0.01;
 
+/** A rectangle of the 2D board, in board px from its centre (far: towards the top seat). */
+interface BoardRect {
+    left: number;
+    right: number;
+    far: number;
+    near: number;
+}
+/** A point on the screen, in px from the view's top left. */
+interface ScreenPoint {
+    x: number;
+    y: number;
+}
 /** A rectangle of the view, in its -1..1 units (y up). */
 interface Rect {
     left: number;
@@ -653,30 +675,25 @@ export class Renderer3D extends Renderer2D {
      * Move the parts with text from the hidden board to the flat layer, each
      * at the point where its 2D place appears on the 3D table, turned by its
      * seat's angle as in 2D, and sized by the table's scale on the screen, so
-     * that they keep their size against the table as in 2D.
+     * that they keep their size against the table as in 2D. The centre box
+     * goes where centreBoxPlace says.
      */
     private liftTextParts(board: HTMLElement) {
-        const box = board.getBoundingClientRect();
-        const scale = box.width / BOARD;
-        const width = this.container.clientWidth;
-        const height = this.container.clientHeight;
-        const size = this.tableScale(width);
+        const size = this.tableScale(this.container.clientWidth);
         const parts = Array.from(board.querySelectorAll<HTMLElement>(TEXT_PARTS));
         const holders = parts.map((el) => {
-            const r = el.getBoundingClientRect();
-            const p = new Vector3(
-                (r.left + r.width / 2 - box.left) / scale - BOARD / 2,
-                TILE_TOP,
-                (r.top + r.height / 2 - box.top) / scale - BOARD / 2,
-            ).project(this.camera);
+            const r = this.boardRect(board, el);
+            const { at, scale } = el.matches(CENTRE_BOX)
+                ? this.centreBoxPlace(board, r, size)
+                : { at: this.onScreen((r.left + r.right) / 2, TILE_TOP, (r.far + r.near) / 2), scale: size };
             const holder = document.createElement('div');
             Object.assign(holder.style, {
                 position: 'absolute',
-                left: `${((p.x + 1) / 2) * width}px`,
-                top: `${((1 - p.y) / 2) * height}px`,
+                left: `${at.x}px`,
+                top: `${at.y}px`,
                 width: '0',
                 height: '0',
-                transform: `rotate(${getComputedStyle(el).getPropertyValue('--seat-angle').trim() || '0deg'}) scale(${size})`,
+                transform: `rotate(${getComputedStyle(el).getPropertyValue('--seat-angle').trim() || '0deg'}) scale(${scale})`,
             });
             return holder;
         });
@@ -685,6 +702,47 @@ export class Renderer3D extends Renderer2D {
             holders[i].appendChild(el);
         });
         this.textLayer.replaceChildren(...holders);
+    }
+
+    /**
+     * The centre box, flat as the other parts with text: the largest square
+     * that fits between the foot of the far river and the tops of the near one
+     * (which stand up the screen towards it), CENTRE_GAP from each, `size`
+     * being the table's scale. The table's depth looks shorter than its width,
+     * so that space is what limits the square.
+     */
+    private centreBoxPlace(board: HTMLElement, r: BoardRect, size: number): { at: ScreenPoint; scale: number } {
+        const rivers = Array.from(board.querySelectorAll<HTMLElement>(RIVER), (el) => this.boardRect(board, el)).filter(
+            (river) => river.left < r.right && river.right > r.left,
+        );
+        const feet = rivers.filter((river) => river.near <= r.far).map((river) => river.near);
+        const tops = rivers.filter((river) => river.far >= r.near).map((river) => river.far);
+        const x = (r.left + r.right) / 2;
+        const top = this.onScreen(x, 0, feet.length ? Math.max(...feet) : r.far).y;
+        const bottom = this.onScreen(x, RIVER_TOP, tops.length ? Math.min(...tops) : r.near).y;
+        return {
+            at: { x: this.onScreen(x, 0, (r.far + r.near) / 2).x, y: (top + bottom) / 2 },
+            scale: (bottom - top - 2 * CENTRE_GAP * size) / (r.near - r.far),
+        };
+    }
+
+    /** Place of an element of the 2D board, in board px from its centre (far: towards the top seat). */
+    private boardRect(board: HTMLElement, el: HTMLElement): BoardRect {
+        const box = board.getBoundingClientRect();
+        const scale = box.width / BOARD;
+        const r = el.getBoundingClientRect();
+        return {
+            left: (r.left - box.left) / scale - BOARD / 2,
+            right: (r.right - box.left) / scale - BOARD / 2,
+            far: (r.top - box.top) / scale - BOARD / 2,
+            near: (r.bottom - box.top) / scale - BOARD / 2,
+        };
+    }
+
+    /** A point of the table scene on the screen, in px from the view's top left. */
+    private onScreen(x: number, y: number, z: number): ScreenPoint {
+        const p = new Vector3(x, y, z).project(this.camera);
+        return { x: ((p.x + 1) / 2) * this.container.clientWidth, y: ((1 - p.y) / 2) * this.container.clientHeight };
     }
 
     /** Draw the table, then the hand over it, on the next frame (once, however often it is asked). */

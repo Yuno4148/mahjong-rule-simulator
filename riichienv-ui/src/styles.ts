@@ -347,8 +347,83 @@ export const VIEWER_CSS = `
      * Parts over the view take the table's scale on the screen when the
      * renderer gives one (--table-scale, 3D); otherwise they keep their size.
      */
-    .re-modal-content, .debug-panel, .re-corner-controls {
+    .re-modal-content, .debug-panel {
         zoom: var(--table-scale, 1);
+    }
+
+    /*
+     * Playback buttons on the 3D view: one panel in the bottom right corner,
+     * beside the hand (the renderer narrows the hand to leave it room). The
+     * panel has the look of the centre box on the table (dark see-through
+     * face, thin light edge, shadow). Its buttons are all alike, a white
+     * symbol over a white name on a light face with a thin edge, so that
+     * each one's bounds show, and 8px apart against mistaken presses. Sized
+     * by the table's scale, but never below 44px high, the size a finger can
+     * press.
+     */
+    .re-playback-holder {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        z-index: 500;
+    }
+    .re-playback {
+        zoom: max(1, var(--table-scale, 1));
+        margin: 8px;
+        padding: 8px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 12px;
+        background: ${COLORS.centerInfoBackground};
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+    }
+    .re-playback button {
+        height: 44px;
+        padding: 0 4px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+        font: 500 12px/1 var(--f-ui, "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif);
+        white-space: nowrap;
+        cursor: pointer;
+    }
+    .re-playback svg {
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+        fill: currentColor;
+    }
+    .re-playback button:hover {
+        background: rgba(255, 255, 255, 0.16);
+    }
+    .re-playback button:active {
+        background: rgba(255, 255, 255, 0.26);
+    }
+    .re-playback button:focus-visible {
+        outline: 2px solid var(--accent, #0e6a51);
+        outline-offset: -2px;
+    }
+    .re-playback .auto {
+        grid-column: 1 / -1;
+        flex-direction: row;
+        gap: 8px;
+    }
+    .re-playback .auto .when-playing,
+    .re-playback .auto.active-btn .when-stopped {
+        display: none;
+    }
+    .re-playback .auto.active-btn .when-playing {
+        display: block;
     }
 
     /* 3D (Renderer3D): the board only lays the tiles out; WebGL draws them. */

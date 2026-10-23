@@ -7,11 +7,11 @@ import { Viewer } from './viewer';
 /**
  * The viewer with the table drawn in 3D (see Renderer3D), on the layout of
  * 2D. The view takes the space it is given, whatever the screen's shape, and
- * the controls are in its bottom corners, beside the hand.
+ * the playback buttons are one panel in its bottom right corner, beside the hand.
  */
 export class Viewer3D extends Viewer {
     protected getLayoutInfo(gc: GameConfig, log: MjaiEvent[]) {
-        return { ...super.getLayoutInfo(gc, log), fluid: true, controlsInCorners: true };
+        return { ...super.getLayoutInfo(gc, log), fluid: true, controlsOnView: true };
     }
 
     protected createRenderer(viewArea: HTMLElement, gc: GameConfig, _log: MjaiEvent[]): IRenderer {

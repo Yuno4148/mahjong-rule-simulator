@@ -10,3 +10,14 @@ export const ICON_ARROW_LEFT = `
 export const ICON_ARROW_RIGHT = `
 <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12h15m0 0-6.75-6.75M19.5 12l-6.75 6.75"/>
 `;
+
+// Playback symbols (as ISO/IEC 18035 and ISO 7000), filled, on a 24x24 grid:
+// to the previous round, back a turn, back a move, play, pause, and the same forward.
+export const ICON_PREV_ROUND = `<path d="M5 5h2v14H5z M19 5 9 12l10 7z"/>`;
+export const ICON_BACK_TURN = `<path d="M12 5 3 12l9 7z M21 5l-9 7 9 7z"/>`;
+export const ICON_BACK_MOVE = `<path d="M15 5 6 12l9 7z M17 5h2v14h-2z"/>`;
+export const ICON_PLAY = `<path d="M7 5v14l12-7z"/>`;
+export const ICON_PAUSE = `<path d="M6 5h4v14H6z M14 5h4v14h-4z"/>`;
+export const ICON_FORWARD_MOVE = `<path d="M9 5l9 7-9 7z M5 5h2v14H5z"/>`;
+export const ICON_FORWARD_TURN = `<path d="M3 5l9 7-9 7z M12 5l9 7-9 7z"/>`;
+export const ICON_NEXT_ROUND = `<path d="M5 5l10 7-10 7z M17 5h2v14h-2z"/>`;

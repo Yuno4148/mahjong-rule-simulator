@@ -1,6 +1,16 @@
 import { createGameConfig3P, createGameConfig4P, detectPlayerCount, type GameConfig } from './config';
 import { ReplayController } from './controller';
 import { GameState } from './game_state';
+import {
+    ICON_BACK_MOVE,
+    ICON_BACK_TURN,
+    ICON_FORWARD_MOVE,
+    ICON_FORWARD_TURN,
+    ICON_NEXT_ROUND,
+    ICON_PAUSE,
+    ICON_PLAY,
+    ICON_PREV_ROUND,
+} from './icons';
 import type { IRenderer } from './renderers/renderer_interface';
 import type { MjaiEvent, PlayerConfig } from './types';
 import { initWasm } from './wasm/loader';
@@ -119,12 +129,12 @@ export abstract class BaseViewer {
         contentWrapper.appendChild(viewArea);
         this.viewArea = viewArea;
 
-        // Create the controls: a row below the table, or with `controlsInCorners`
-        // a column in each bottom corner of the view (going back on the left,
-        // forward on the right), where the thumbs reach them beside the hand.
-        const corners = layoutInfo.controlsInCorners ?? false;
-        const columns = corners ? [this.cornerColumn('left'), this.cornerColumn('right')] : [];
-        for (const column of columns) viewArea.appendChild(column);
+        // Create the controls: a row below the table, or with `controlsOnView`
+        // one panel of playback buttons in the bottom right corner of the view,
+        // beside the hand, where the right thumb reaches it (none when frozen).
+        const onView = layoutInfo.controlsOnView ?? false;
+        const playback = onView && !this.isFrozen ? this.playbackPanel() : null;
+        if (playback) viewArea.appendChild(playback.holder);
         const controls = document.createElement('div');
         Object.assign(controls.style, {
             display: 'flex',
@@ -133,7 +143,7 @@ export abstract class BaseViewer {
             justifyContent: 'center',
             zIndex: '500',
         });
-        if (!corners) contentWrapper.appendChild(controls);
+        if (!onView) contentWrapper.appendChild(controls);
 
         // Debug panel
         this.debugPanel = document.createElement('div');
@@ -154,10 +164,10 @@ export abstract class BaseViewer {
             this.renderer.viewpoint = init.perspective;
         }
 
-        this.setupControls(controls, columns);
-        this.renderer.keepClearOf?.(columns);
+        this.setupControls(controls, playback);
+        this.renderer.keepClearOf?.(playback ? [playback.panel] : []);
         this.setupInitialSeek(init.initialStep);
-        if (fluid) this.setupFluidResize(corners ? null : controls);
+        if (fluid) this.setupFluidResize(onView ? null : controls);
         else this.setupResize(layoutInfo.contentWidth, layoutInfo.contentHeight, scaleWrapper, contentWrapper);
         this.setupRendererCallbacks();
 
@@ -168,8 +178,8 @@ export abstract class BaseViewer {
      * Return layout dimensions. Called before viewArea is created. With
      * `fluid`, the view has no fixed size: it takes the container's width and
      * the window's height less the controls, and the dimensions are unused.
-     * With `controlsInCorners`, the controls are in the bottom corners of the
-     * view instead of a row below it.
+     * With `controlsOnView`, the controls are one panel of playback buttons at
+     * the bottom right of the view instead of a row below it.
      */
     protected abstract getLayoutInfo(
         gc: GameConfig,
@@ -180,7 +190,7 @@ export abstract class BaseViewer {
         viewAreaWidth: number;
         viewAreaHeight: number;
         fluid?: boolean;
-        controlsInCorners?: boolean;
+        controlsOnView?: boolean;
     };
 
     /** Create and return the renderer, attached to the given viewArea. */
@@ -193,38 +203,39 @@ export abstract class BaseViewer {
     }
 
     /**
-     * Put the buttons in the row of controls, or in the corner columns when
-     * given: the left one has デバッグ over the buttons going back, the right
-     * one 自動再生 over those going forward.
+     * Put the buttons in the row of controls, or the playback buttons in the
+     * panel when given (the debug panel then opens with the D key).
      */
-    private setupControls(controls: HTMLElement, columns: HTMLElement[]) {
+    private setupControls(controls: HTMLElement, playback: { holder: HTMLElement; panel: HTMLElement } | null) {
         if (!this.isFrozen) {
-            const button = (label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 're-btn';
-                btn.textContent = label;
-                btn.onclick = () => onClick(btn);
-                return btn;
-            };
-            // A turn (巡) is the next or previous draw of the player at the bottom.
-            const back = [
-                button('前の局', () => this.controller.prevKyoku()),
-                button('1巡戻る', () => this.controller.prevTurn()),
-                button('1手戻る', () => this.controller.stepBackward()),
-            ];
-            const forward = [
-                button('1手進む', () => this.controller.stepForward()),
-                button('1巡進む', () => this.controller.nextTurn()),
-                button('次の局', () => this.controller.nextKyoku()),
-            ];
-            const auto = button('自動再生', (btn) => this.controller.toggleAutoPlay(btn));
-            auto.dataset.control = 'auto';
-            const debug = button('デバッグ', (btn) => this.controller.toggleLog(btn, this.debugPanel));
-            if (columns.length === 2) {
-                columns[0].append(debug, ...back);
-                columns[1].append(auto, ...forward);
+            if (playback) {
+                playback.panel.append(...this.playbackButtons());
+                this.viewArea.addEventListener('keydown', (e) => {
+                    if (e.key === 'd' || e.key === 'D') this.controller.toggleLog(null, this.debugPanel);
+                });
             } else {
+                const button = (label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 're-btn';
+                    btn.textContent = label;
+                    btn.onclick = () => onClick(btn);
+                    return btn;
+                };
+                // A turn (巡) is the next or previous draw of the player at the bottom.
+                const back = [
+                    button('前の局', () => this.controller.prevKyoku()),
+                    button('1巡戻る', () => this.controller.prevTurn()),
+                    button('1手戻る', () => this.controller.stepBackward()),
+                ];
+                const forward = [
+                    button('1手進む', () => this.controller.stepForward()),
+                    button('1巡進む', () => this.controller.nextTurn()),
+                    button('次の局', () => this.controller.nextKyoku()),
+                ];
+                const auto = button('自動再生', (btn) => this.controller.toggleAutoPlay(btn));
+                auto.dataset.control = 'auto';
+                const debug = button('デバッグ', (btn) => this.controller.toggleLog(btn, this.debugPanel));
                 controls.append(...back, ...forward, auto, debug);
             }
 
@@ -239,21 +250,53 @@ export abstract class BaseViewer {
         }
     }
 
-    /** A column of controls in a bottom corner of the view (sized by the renderer's --table-scale). */
-    private cornerColumn(side: 'left' | 'right'): HTMLElement {
-        const column = document.createElement('div');
-        column.className = 're-corner-controls';
-        Object.assign(column.style, {
-            position: 'absolute',
-            bottom: '8px',
-            [side]: '8px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'stretch',
-            gap: '8px',
-            zIndex: '500',
-        });
-        return column;
+    /**
+     * The panel of playback buttons (sized by the renderer's --table-scale) in
+     * its holder in the bottom right corner of the view, beside the hand.
+     */
+    private playbackPanel(): { holder: HTMLElement; panel: HTMLElement } {
+        const holder = document.createElement('div');
+        holder.className = 're-playback-holder';
+        const panel = document.createElement('div');
+        panel.className = 're-playback';
+        panel.setAttribute('role', 'group');
+        panel.setAttribute('aria-label', '再生');
+        holder.appendChild(panel);
+        return { holder, panel };
+    }
+
+    /**
+     * The playback buttons, in two columns: going back on the left, going
+     * forward on the right. Rows from the top: the round, the turn, the move
+     * (from the largest step to the smallest, so the round, the farthest jump,
+     * is farthest from the thumb), then auto play across both columns. Each
+     * shows its symbol over its name (the names of the 2D row); auto play
+     * names what pressing it does (自動再生, or 一時停止 while playing).
+     */
+    private playbackButtons(): HTMLButtonElement[] {
+        const button = (name: string, icon: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${name}</span>`;
+            btn.onclick = () => onClick(btn);
+            return btn;
+        };
+        const auto = button('自動再生', ICON_PLAY, (btn) => this.controller.toggleAutoPlay(btn));
+        auto.className = 'auto';
+        auto.dataset.control = 'auto';
+        auto.innerHTML =
+            `<svg class="when-stopped" viewBox="0 0 24 24" aria-hidden="true">${ICON_PLAY}</svg><span class="when-stopped">自動再生</span>` +
+            `<svg class="when-playing" viewBox="0 0 24 24" aria-hidden="true">${ICON_PAUSE}</svg><span class="when-playing">一時停止</span>`;
+        // A turn (巡) is the next or previous draw of the player at the bottom.
+        return [
+            button('前の局', ICON_PREV_ROUND, () => this.controller.prevKyoku()),
+            button('次の局', ICON_NEXT_ROUND, () => this.controller.nextKyoku()),
+            button('1巡戻る', ICON_BACK_TURN, () => this.controller.prevTurn()),
+            button('1巡進む', ICON_FORWARD_TURN, () => this.controller.nextTurn()),
+            button('1手戻る', ICON_BACK_MOVE, () => this.controller.stepBackward()),
+            button('1手進む', ICON_FORWARD_MOVE, () => this.controller.stepForward()),
+            auto,
+        ];
     }
 
     private setupInitialSeek(initialStep?: number) {

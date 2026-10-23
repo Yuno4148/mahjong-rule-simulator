@@ -1,4 +1,5 @@
 import {
+    AmbientLight,
     type BufferGeometry,
     CanvasTexture,
     DirectionalLight,
@@ -6,6 +7,7 @@ import {
     Group,
     HemisphereLight,
     type Material,
+    Matrix4,
     Mesh,
     MeshStandardMaterial,
     NeutralToneMapping,
@@ -37,9 +39,14 @@ const TEXT_PARTS = '.center-info, .call-overlay, .wait-indicator';
 const DEG = Math.PI / 180;
 /** Side of the board in px; the table scene uses the same units. */
 const BOARD = 800;
-/** Tiles: thickness and the radius of the rounded edges, in board px. */
-const TILE_DEPTH = 20;
+/**
+ * Tiles: thickness against the height of their face, that of a 28mm tile
+ * (28.0 x 20.6 x 16.0 mm), and the radius of the rounded edges, in board px.
+ */
+const TILE_THICKNESS = 16.0 / 28.0;
 const TILE_RADIUS = 3.5;
+/** Height of the tops of the thickest tiles on the table: the hands', 56px tall in 2D (hand_renderer.ts). */
+const TILE_TOP = 56 * TILE_THICKNESS;
 /** Gap between river tiles in 2D (styles.ts .river-row); river tiles fill it so they touch. */
 const RIVER_GAP = 2;
 /** Table camera: from the bottom seat, ELEVATION_DEG above the table. */
@@ -54,12 +61,12 @@ type Point = [number, number, number];
 const VIEW_POINTS: Point[] = [
     [-400, 0, -400],
     [400, 0, -400],
-    [-395, TILE_DEPTH, -330],
-    [395, TILE_DEPTH, -330],
-    [-395, TILE_DEPTH, 330],
-    [395, TILE_DEPTH, 330],
-    [-120, TILE_DEPTH, 290],
-    [120, TILE_DEPTH, 290],
+    [-395, TILE_TOP, -330],
+    [395, TILE_TOP, -330],
+    [-395, TILE_TOP, 330],
+    [395, TILE_TOP, 330],
+    [-120, TILE_TOP, 290],
+    [120, TILE_TOP, 290],
 ];
 /** Margin around what the camera shows, in the view's -1..1 units. */
 const VIEW_MARGIN = 0.03;
@@ -83,13 +90,15 @@ const FAR_DISTANCE = 12000;
 const DISTANCE_STEP = 40;
 const DISTANCE_FINE_STEP = 4;
 /**
- * Hand of the bottom seat: drawn apart from the table, facing the screen, as
- * wide as the view allows but at most HAND_MAX_SHARE of its height (as tall
- * as the hand of the reference, Mahjong Soul). HAND_MARGIN, around it, is in
- * the units of the 2D board and takes the hand's scale.
+ * Hand of the bottom seat: drawn apart from the table, standing square to the
+ * screen (not leaning), as wide as the view allows but at most HAND_MAX_SHARE
+ * of its height (as tall as the hand of the reference, Mahjong Soul).
+ * HAND_MARGIN, around it, is in the units of the 2D board and takes the hand's
+ * scale. Above each standing tile's face its top is drawn, HAND_TOP_SHARE of
+ * the face's height, as in the reference.
  */
 const HAND_MARGIN = 8;
-const HAND_LEAN_DEG = 12;
+const HAND_TOP_SHARE = 0.12;
 const HAND_MAX_SHARE = 0.13;
 /** Melds of the bottom seat lie face up, seen from the table camera's height. */
 const MELD_TILT_DEG = ELEVATION_DEG;
@@ -208,14 +217,16 @@ export class Renderer3D extends Renderer2D {
         this.scene.environmentIntensity = 0.45;
         this.scene.add(this.tableTiles);
 
-        // The hand: drawn over the table in screen pixels, without perspective.
+        // The hand: drawn over the table in screen pixels, without perspective,
+        // lit from the front so that the faces are bright and the tops drawn
+        // above them darker (about 80% of the face, as in the reference).
         this.handCamera = new OrthographicCamera(-1, 1, 1, -1, 1, 4000);
         this.handCamera.position.set(0, 0, 2000);
         const handKey = new DirectionalLight(0xffffff, 2.0);
-        handKey.position.set(-300, 500, 800);
-        this.handScene.add(new HemisphereLight(0xffffff, 0x1d3b30, 1.0), handKey);
+        handKey.position.set(-250, 50, 1000);
+        this.handScene.add(new AmbientLight(0xcccccc, 1.2), handKey);
         this.handScene.environment = environment;
-        this.handScene.environmentIntensity = 0.45;
+        this.handScene.environmentIntensity = 0.2;
         this.handScene.add(this.handTiles);
 
         this.sideMaterial = new MeshStandardMaterial({ map: this.sideTexture(), roughness: 0.4 });
@@ -402,8 +413,8 @@ export class Renderer3D extends Renderer2D {
 
     /** The table's scale on the screen: its width at its centre against the 2D board's. */
     private tableScale(width: number): number {
-        const left = new Vector3(-BOARD / 2, TILE_DEPTH, 0).project(this.camera);
-        const right = new Vector3(BOARD / 2, TILE_DEPTH, 0).project(this.camera);
+        const left = new Vector3(-BOARD / 2, TILE_TOP, 0).project(this.camera);
+        const right = new Vector3(BOARD / 2, TILE_TOP, 0).project(this.camera);
         return ((right.x - left.x) / 2) * (width / BOARD);
     }
 
@@ -430,9 +441,8 @@ export class Renderer3D extends Renderer2D {
      * as in 2D, but no taller than HAND_MAX_SHARE of the view.
      */
     private fitHand(row: HandRow, width: number, height: number): HandFit {
-        // Height on the screen of a standing tile of the row, at scale 1.
-        const tilt = (90 + HAND_LEAN_DEG) * DEG;
-        const standing = TILE_DEPTH * Math.abs(Math.cos(tilt)) + row.height * Math.abs(Math.sin(tilt));
+        // Height on the screen of a standing tile of the row, its face and the top above it, at scale 1.
+        const standing = row.height * (1 + HAND_TOP_SHARE);
         const s = Math.min(
             width / 2 / (Math.max(-row.left, row.right) + HAND_MARGIN),
             (HAND_MAX_SHARE * height) / (standing + HAND_MARGIN),
@@ -470,30 +480,42 @@ export class Renderer3D extends Renderer2D {
     }
 
     private tableTileMesh(p: TilePlace): Mesh {
-        const mesh = new Mesh(this.tileGeometry(p.w, TILE_DEPTH, p.h), this.materialsFor(p));
+        const depth = p.h * TILE_THICKNESS;
+        const mesh = new Mesh(this.tileGeometry(p.w, depth, p.h), this.materialsFor(p));
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         mesh.rotation.y = -p.angle;
-        mesh.position.set(p.x, TILE_DEPTH / 2, p.z);
+        mesh.position.set(p.x, depth / 2, p.z);
         return mesh;
     }
 
     /**
      * A tile of the bottom seat's hand, in screen pixels: its place in the
      * 2D row, scaled as handRow says, on the bottom of the view. Closed tiles
-     * stand facing the screen, leaning forward a little to show their tops;
-     * melds lie face up.
+     * stand square to the screen, their tops drawn above their faces (the
+     * back raised over the face, HAND_TOP_SHARE of the face's height); melds
+     * lie face up.
      */
     private handTileMesh(p: TilePlace, standing: boolean, row: HandFit, height: number): Mesh {
         const s = row.s;
-        const mesh = new Mesh(this.tileGeometry(p.w, TILE_DEPTH, p.h), this.materialsFor(p));
+        const depth = p.h * TILE_THICKNESS;
+        const mesh = new Mesh(this.tileGeometry(p.w, depth, p.h), this.materialsFor(p));
         mesh.scale.setScalar(s);
-        const tilt = (standing ? 90 + HAND_LEAN_DEG : MELD_TILT_DEG) * DEG;
+        const tilt = (standing ? 90 : MELD_TILT_DEG) * DEG;
         mesh.rotation.set(tilt, -p.angle, 0);
-        // Half of the height the tile takes on the screen once tilted.
-        const half = ((TILE_DEPTH / 2) * Math.abs(Math.cos(tilt)) + (p.h / 2) * Math.abs(Math.sin(tilt))) * s;
+        // Half of the height the tile takes on the screen: a standing one's face and the top above it.
+        const half = standing
+            ? (p.h / 2) * (1 + HAND_TOP_SHARE) * s
+            : ((depth / 2) * Math.abs(Math.cos(tilt)) + (p.h / 2) * Math.abs(Math.sin(tilt))) * s;
         const lift = (row.bottom - (p.z + p.h / 2)) * s;
         mesh.position.set(p.x * s, -height / 2 + row.margin + lift + half, 0);
+        if (standing) {
+            // Raise the back over the face, the face left as it is: y' = y - k z (z towards the screen).
+            const k = HAND_TOP_SHARE / TILE_THICKNESS;
+            mesh.updateMatrix();
+            mesh.matrix.premultiply(new Matrix4().set(1, 0, 0, 0, 0, 1, -k, 0, 0, 0, 1, 0, 0, 0, 0, 1));
+            mesh.matrixAutoUpdate = false;
+        }
         return mesh;
     }
 
@@ -644,7 +666,7 @@ export class Renderer3D extends Renderer2D {
             const r = el.getBoundingClientRect();
             const p = new Vector3(
                 (r.left + r.width / 2 - box.left) / scale - BOARD / 2,
-                TILE_DEPTH,
+                TILE_TOP,
                 (r.top + r.height / 2 - box.top) / scale - BOARD / 2,
             ).project(this.camera);
             const holder = document.createElement('div');

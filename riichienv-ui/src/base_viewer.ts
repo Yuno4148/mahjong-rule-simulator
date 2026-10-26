@@ -26,8 +26,10 @@ export interface BaseViewerInit {
 }
 
 /**
- * Abstract base class shared by Viewer (2D) and Viewer3D.
- * Subclasses implement getLayoutInfo() and createRenderer() to configure the specific renderer.
+ * Abstract base class shared by Viewer (2D) and Viewer3D. The view takes the
+ * space it is given (the container's width and the window's height), and the
+ * playback buttons are one panel in its bottom right corner, beside the hand.
+ * Subclasses implement createRenderer() to configure the specific renderer.
  */
 export abstract class BaseViewer {
     gameState: GameState;
@@ -75,75 +77,23 @@ export abstract class BaseViewer {
             WebkitUserSelect: 'none',
         });
 
-        const scrollContainer = document.createElement('div');
-        Object.assign(scrollContainer.style, {
-            width: '100%',
-            overflow: 'hidden',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'flex-start',
-        });
-        container.appendChild(scrollContainer);
-
-        const scaleWrapper = document.createElement('div');
-        Object.assign(scaleWrapper.style, {
-            position: 'relative',
-            overflow: 'hidden',
-        });
-        scrollContainer.appendChild(scaleWrapper);
-
-        // Get layout info from subclass first (dimensions only, viewArea not yet created)
-        const layoutInfo = this.getLayoutInfo(gc, init.log);
-        const fluid = layoutInfo.fluid ?? false;
-        if (fluid) scaleWrapper.style.width = '100%';
-
-        const contentWrapper = document.createElement('div');
-        Object.assign(contentWrapper.style, {
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            position: 'absolute',
-            top: '0',
-            left: '0',
-            width: `${layoutInfo.contentWidth}px`,
-            height: `${layoutInfo.contentHeight}px`,
-            flexShrink: '0',
-            transformOrigin: 'top left',
-        });
-        if (fluid) {
-            Object.assign(contentWrapper.style, { position: 'relative', width: '100%', height: 'auto' });
-        }
-        scaleWrapper.appendChild(contentWrapper);
-
-        // Create view area
+        // The view: the renderer fits the table to it (keepClearOf).
         const viewArea = document.createElement('div');
         Object.assign(viewArea.style, {
-            width: `${layoutInfo.viewAreaWidth}px`,
-            height: `${layoutInfo.viewAreaHeight}px`,
+            width: '100%',
             position: 'relative',
-            flexShrink: '0',
+            overflow: 'hidden',
             outline: 'none',
         });
-        if (fluid) Object.assign(viewArea.style, { width: '100%', overflow: 'hidden' });
         viewArea.tabIndex = 0;
-        contentWrapper.appendChild(viewArea);
+        container.appendChild(viewArea);
         this.viewArea = viewArea;
 
-        // Create the controls: a row below the table, or with `controlsOnView`
-        // one panel of playback buttons in the bottom right corner of the view,
-        // beside the hand, where the right thumb reaches it (none when frozen).
-        const onView = layoutInfo.controlsOnView ?? false;
-        const playback = onView && !this.isFrozen ? this.playbackPanel() : null;
+        // The controls: one panel of playback buttons in the bottom right
+        // corner of the view, beside the hand, where the right thumb reaches
+        // it (none when frozen).
+        const playback = this.isFrozen ? null : this.playbackPanel();
         if (playback) viewArea.appendChild(playback.holder);
-        const controls = document.createElement('div');
-        Object.assign(controls.style, {
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            justifyContent: 'center',
-            zIndex: '500',
-        });
-        if (!onView) contentWrapper.appendChild(controls);
 
         // Debug panel
         this.debugPanel = document.createElement('div');
@@ -164,34 +114,14 @@ export abstract class BaseViewer {
             this.renderer.viewpoint = init.perspective;
         }
 
-        this.setupControls(controls, playback);
+        this.setupControls(playback);
         this.renderer.keepClearOf?.(playback ? [playback.panel] : []);
         this.setupInitialSeek(init.initialStep);
-        if (fluid) this.setupFluidResize(onView ? null : controls);
-        else this.setupResize(layoutInfo.contentWidth, layoutInfo.contentHeight, scaleWrapper, contentWrapper);
+        this.setupResize();
         this.setupRendererCallbacks();
 
         this.updateImmediate();
     }
-
-    /**
-     * Return layout dimensions. Called before viewArea is created. With
-     * `fluid`, the view has no fixed size: it takes the container's width and
-     * the window's height less the controls, and the dimensions are unused.
-     * With `controlsOnView`, the controls are one panel of playback buttons at
-     * the bottom right of the view instead of a row below it.
-     */
-    protected abstract getLayoutInfo(
-        gc: GameConfig,
-        log: MjaiEvent[],
-    ): {
-        contentWidth: number;
-        contentHeight: number;
-        viewAreaWidth: number;
-        viewAreaHeight: number;
-        fluid?: boolean;
-        controlsOnView?: boolean;
-    };
 
     /** Create and return the renderer, attached to the given viewArea. */
     protected abstract createRenderer(viewArea: HTMLElement, gc: GameConfig, log: MjaiEvent[]): IRenderer;
@@ -202,52 +132,20 @@ export abstract class BaseViewer {
         return pc === 3 ? createGameConfig3P() : createGameConfig4P();
     }
 
-    /**
-     * Put the buttons in the row of controls, or the playback buttons in the
-     * panel when given (the debug panel then opens with the D key).
-     */
-    private setupControls(controls: HTMLElement, playback: { holder: HTMLElement; panel: HTMLElement } | null) {
-        if (!this.isFrozen) {
-            if (playback) {
-                playback.panel.append(...this.playbackButtons());
-                this.viewArea.addEventListener('keydown', (e) => {
-                    if (e.key === 'd' || e.key === 'D') this.controller.toggleLog(null, this.debugPanel);
-                });
-            } else {
-                const button = (label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
-                    const btn = document.createElement('button');
-                    btn.type = 'button';
-                    btn.className = 're-btn';
-                    btn.textContent = label;
-                    btn.onclick = () => onClick(btn);
-                    return btn;
-                };
-                // A turn (巡) is the next or previous draw of the player at the bottom.
-                const back = [
-                    button('前の局', () => this.controller.prevKyoku()),
-                    button('1巡戻る', () => this.controller.prevTurn()),
-                    button('1手戻る', () => this.controller.stepBackward()),
-                ];
-                const forward = [
-                    button('1手進む', () => this.controller.stepForward()),
-                    button('1巡進む', () => this.controller.nextTurn()),
-                    button('次の局', () => this.controller.nextKyoku()),
-                ];
-                const auto = button('自動再生', (btn) => this.controller.toggleAutoPlay(btn));
-                auto.dataset.control = 'auto';
-                const debug = button('デバッグ', (btn) => this.controller.toggleLog(btn, this.debugPanel));
-                controls.append(...back, ...forward, auto, debug);
-            }
+    /** The playback buttons in their panel, and the debug panel on the D key (none when frozen). */
+    private setupControls(playback: { holder: HTMLElement; panel: HTMLElement } | null) {
+        if (!playback) return;
+        playback.panel.append(...this.playbackButtons());
+        this.viewArea.addEventListener('keydown', (e) => {
+            if (e.key === 'd' || e.key === 'D') this.controller.toggleLog(this.debugPanel);
+        });
 
-            this.controller = new ReplayController(this);
-            this.controller.setupKeyboardControls(this.viewArea);
-            this.controller.setupWheelControls(this.viewArea);
+        this.controller = new ReplayController(this);
+        this.controller.setupKeyboardControls(this.viewArea);
+        this.controller.setupWheelControls(this.viewArea);
 
-            this.viewArea.addEventListener('mouseenter', () => this.viewArea.focus());
-            this.viewArea.addEventListener('click', () => this.viewArea.focus());
-        } else {
-            controls.style.display = 'none';
-        }
+        this.viewArea.addEventListener('mouseenter', () => this.viewArea.focus());
+        this.viewArea.addEventListener('click', () => this.viewArea.focus());
     }
 
     /**
@@ -270,8 +168,8 @@ export abstract class BaseViewer {
      * forward on the right. Rows from the top: the round, the turn, the move
      * (from the largest step to the smallest, so the round, the farthest jump,
      * is farthest from the thumb), then auto play across both columns. Each
-     * shows its symbol over its name (the names of the 2D row); auto play
-     * names what pressing it does (自動再生, or 一時停止 while playing).
+     * shows its symbol over its name; auto play names what pressing it does
+     * (自動再生, or 一時停止 while playing).
      */
     private playbackButtons(): HTMLButtonElement[] {
         const button = (name: string, icon: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
@@ -306,31 +204,10 @@ export abstract class BaseViewer {
         }
     }
 
-    private setupResize(baseW: number, baseH: number, scaleWrapper: HTMLElement, contentWrapper: HTMLElement) {
-        const doResize = (availableW: number) => {
-            const availableH = window.innerHeight;
-            if (availableW === 0) return;
-            const scale = Math.min(availableW / baseW, availableH / baseH, 1.0);
-            contentWrapper.style.transform = `scale(${scale})`;
-            scaleWrapper.style.width = `${Math.floor(baseW * scale)}px`;
-            scaleWrapper.style.height = `${Math.floor(baseH * scale)}px`;
-        };
-
-        this._resizeObserver = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-                doResize(entry.contentRect.width);
-            }
-        });
-        this._resizeObserver.observe(this.container);
-
-        this._windowResizeHandler = () => doResize(this.container.clientWidth);
-        window.addEventListener('resize', this._windowResizeHandler);
-    }
-
-    /** The view takes the height of the window less the row of controls, if any; its width is the container's. */
-    private setupFluidResize(controls: HTMLElement | null) {
+    /** The view takes the height of the window; its width is the container's. */
+    private setupResize() {
         const doResize = () => {
-            this.viewArea.style.height = `${Math.max(0, window.innerHeight - (controls?.offsetHeight ?? 0))}px`;
+            this.viewArea.style.height = `${window.innerHeight}px`;
         };
         doResize();
         this._resizeObserver = new ResizeObserver(doResize);

@@ -9,6 +9,26 @@ import { ResultRenderer } from './result_renderer';
 import { RiverRenderer } from './river_renderer';
 import { TileRenderer } from './tile_renderer';
 
+/** A rectangle of the view, in its -1..1 units (y up). */
+export interface ViewRect {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+}
+/** The controls over the view (see clearRects): their rectangles, and the width they take from either side. */
+export interface ClearRects {
+    rects: ViewRect[];
+    inset: number;
+}
+/**
+ * The parts over the view (the controls) take the drawing's scale, and the
+ * drawing keeps clear of them: the two are fitted together for at most this
+ * many rounds until the scale changes by less than SCALE_SETTLED.
+ */
+const SCALE_ROUNDS = 4;
+const SCALE_SETTLED = 0.01;
+
 export class Renderer2D implements IRenderer {
     container: HTMLElement;
     protected boardElement: HTMLElement | null = null;
@@ -20,6 +40,15 @@ export class Renderer2D implements IRenderer {
     private playerWrappers: HTMLElement[] = [];
     private playerDivs: HTMLElement[] = [];
     private hadModal: boolean = false;
+    /**
+     * Elements over the view (the controls) that the drawing keeps clear of.
+     * Null until they are given: the board then keeps its size, in a view of
+     * its own size (the practice screen).
+     */
+    protected clearOf: HTMLElement[] | null = null;
+    /** What the view was last fitted for (see fitView); emptied to fit it again. */
+    protected fittedKey = '';
+    protected lastState: BoardState | null = null;
 
     constructor(container: HTMLElement, layout?: LayoutConfig) {
         this.container = container;
@@ -42,6 +71,85 @@ export class Renderer2D implements IRenderer {
 
     onViewpointChange: ((pIdx: number) => void) | null = null;
     onCenterClick: (() => void) | null = null;
+
+    /**
+     * From now on fit the drawing to the view, clear of `elements` (the
+     * controls over it); the view takes the space it is given, so draw again
+     * when its size changes.
+     */
+    keepClearOf(elements: HTMLElement[]) {
+        if (this.clearOf === null) {
+            new ResizeObserver(() => {
+                if (this.lastState) this.render(this.lastState);
+            }).observe(this.container);
+        }
+        this.clearOf = elements;
+        this.fittedKey = '';
+    }
+
+    /**
+     * Fit the board to the view (once keepClearOf has been called): as large
+     * as the view allows, centred, with the margin of the 2D view around it
+     * (viewAreaSize against boardSize), and the width of the controls kept
+     * free on both sides so that they never cover it. Renderer3D fits its
+     * table instead.
+     */
+    protected fitView() {
+        const board = this.boardElement;
+        const width = this.container.clientWidth;
+        const height = this.container.clientHeight;
+        if (!board || this.clearOf === null || !width || !height) return;
+        const key = JSON.stringify([width, height]);
+        if (this.fittedKey === key) return;
+        const scale = this.settleScale(
+            width,
+            height,
+            ({ inset }) => Math.min(height, width - 2 * inset) / this.layout.viewAreaSize,
+        );
+        board.style.transform = `translate(-50%, -50%) scale(${scale})`;
+        this.fittedKey = key;
+    }
+
+    /**
+     * The scale of the drawing on the screen, which the parts over the view
+     * take too (--table-scale on the view): `scaleFor` gives it for the room
+     * the controls leave, and as the controls change with it, the two are
+     * fitted together until the scale settles.
+     */
+    protected settleScale(width: number, height: number, scaleFor: (clear: ClearRects) => number): number {
+        let scale = Number.parseFloat(this.container.style.getPropertyValue('--table-scale')) || 1;
+        for (let round = 0; round < SCALE_ROUNDS; round++) {
+            this.container.style.setProperty('--table-scale', String(scale));
+            const next = scaleFor(this.clearRects(width, height));
+            const settled = Math.abs(next - scale) < SCALE_SETTLED * scale;
+            scale = next;
+            if (settled) break;
+        }
+        this.container.style.setProperty('--table-scale', String(scale));
+        return scale;
+    }
+
+    /** The controls over the view, in its -1..1 units and in px from its left and right sides. */
+    private clearRects(width: number, height: number): ClearRects {
+        const box = this.container.getBoundingClientRect();
+        const scale = box.width / width || 1;
+        let inset = 0;
+        const rects = (this.clearOf ?? []).map((el) => {
+            const r = el.getBoundingClientRect();
+            const x0 = (r.left - box.left) / scale;
+            const x1 = (r.right - box.left) / scale;
+            const y0 = (r.top - box.top) / scale;
+            const y1 = (r.bottom - box.top) / scale;
+            inset = Math.max(inset, x0 + x1 < width ? x1 : width - x0);
+            return {
+                left: (2 * x0) / width - 1,
+                right: (2 * x1) / width - 1,
+                top: 1 - (2 * y0) / height,
+                bottom: 1 - (2 * y1) / height,
+            };
+        });
+        return { rects, inset };
+    }
 
     /** Ensure persistent board structure exists. Creates slots on first call. Rebuilds if player count changes. */
     private ensureBoardStructure(pc: number): void {
@@ -112,6 +220,7 @@ export class Renderer2D implements IRenderer {
     }
 
     render(state: BoardState, debugPanel?: HTMLElement) {
+        this.lastState = state;
         const pc = state.playerCount;
 
         // Ensure persistent DOM structure exists
@@ -330,5 +439,7 @@ export class Renderer2D implements IRenderer {
                 debugPanel.textContent = text;
             }
         }
+
+        this.fitView();
     }
 }

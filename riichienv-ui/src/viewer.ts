@@ -4,6 +4,7 @@ import { Renderer2D } from './renderers/renderer_2d';
 import type { IRenderer } from './renderers/renderer_interface';
 import type { MjaiEvent, PlayerConfig } from './types';
 
+/** The viewer with the table drawn in 2D (see Renderer2D). */
 export class Viewer extends BaseViewer {
     /** Create a viewer of this class from an HTMLElement directly (no URL parsing, no containerId). */
     static fromElement(
@@ -82,16 +83,6 @@ export class Viewer extends BaseViewer {
     /** The layout given to the constructor, or the one for the player count. */
     protected static layoutFor(gc: GameConfig): LayoutConfig {
         return Viewer._pendingLayout ?? (gc.playerCount === 3 ? createLayoutConfig3P() : createLayoutConfig4P());
-    }
-
-    protected getLayoutInfo(gc: GameConfig, _log: MjaiEvent[]) {
-        const lc = Viewer.layoutFor(gc);
-        return {
-            contentWidth: lc.contentWidth,
-            contentHeight: lc.contentHeight,
-            viewAreaWidth: lc.viewAreaSize,
-            viewAreaHeight: lc.viewAreaSize,
-        };
     }
 
     protected createRenderer(viewArea: HTMLElement, gc: GameConfig, _log: MjaiEvent[]): IRenderer {

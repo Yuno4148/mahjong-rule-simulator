@@ -211,28 +211,6 @@ export const VIEWER_CSS = `
         color: var(--accent-ink, #ffffff) !important;
     }
 
-    /* Buttons of the log viewer, as the buttons of the practice screen. */
-    .re-btn {
-        display: inline-flex;
-        align-items: center;
-        font: 700 16px ${FONT};
-        color: var(--ink, #16201b);
-        background: var(--panel, #ffffff);
-        border: 1px solid var(--line, #d3dcd7);
-        border-radius: 999px;
-        padding: 10px 20px;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.35);
-        cursor: pointer;
-        white-space: nowrap;
-    }
-    .re-btn:hover {
-        border-color: var(--accent, #0e6a51);
-    }
-    .re-btn:focus-visible {
-        outline: 2px solid var(--accent, #0e6a51);
-        outline-offset: 2px;
-    }
-
     .debug-panel {
         position: absolute;
         top: 0;
@@ -432,15 +410,16 @@ export const VIEWER_CSS = `
 
     /*
      * Parts over the view take the table's scale on the screen when the
-     * renderer gives one (--table-scale, 3D); otherwise they keep their size.
+     * renderer gives one (--table-scale, in a view it fits the table to);
+     * otherwise they keep their size.
      */
     .re-modal-content, .debug-panel {
         zoom: var(--table-scale, 1);
     }
 
     /*
-     * Playback buttons on the 3D view: one panel in the bottom right corner,
-     * beside the hand (the renderer narrows the hand to leave it room). The
+     * Playback buttons on the view: one panel in the bottom right corner,
+     * beside the hand (the renderer keeps the table clear of it). The
      * panel has the look of the centre box on the table (dark see-through
      * face, thin light edge, shadow). Its buttons are all alike, a white
      * symbol over a white name on a light face with a thin edge, so that

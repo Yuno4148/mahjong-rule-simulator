@@ -178,15 +178,9 @@ export class ReplayController {
         }
     }
 
-    /** Show or hide the debug panel; `btn`, when given, is the button that does it. */
-    toggleLog(btn: HTMLElement | null, panel: HTMLElement) {
+    /** Show or hide the debug panel. */
+    toggleLog(panel: HTMLElement) {
         const display = panel.style.display;
-        if (display === 'none' || !display) {
-            panel.style.display = 'block';
-            btn?.classList.add('active-btn');
-        } else {
-            panel.style.display = 'none';
-            btn?.classList.remove('active-btn');
-        }
+        panel.style.display = display === 'none' || !display ? 'block' : 'none';
     }
 }

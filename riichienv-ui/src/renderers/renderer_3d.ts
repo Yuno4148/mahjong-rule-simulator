@@ -31,7 +31,7 @@ import type { LayoutConfig } from '../config';
 import { COLORS, FONT } from '../constants';
 import { TILES } from '../tiles';
 import type { BoardState } from '../types';
-import { Renderer2D } from './renderer_2d';
+import { Renderer2D, type ViewRect } from './renderer_2d';
 
 /** Parts with text, shown flat above the table (not drawn in 3D). */
 const TEXT_PARTS = '.center-info, .call-overlay, .wait-indicator';
@@ -129,14 +129,6 @@ interface HandFit {
     height: number;
     margin: number;
 }
-/**
- * The parts over the view (controls) take the table's scale, and the tiles
- * keep clear of them: the two are fitted together for at most this many rounds
- * until the scale changes by less than SCALE_SETTLED.
- */
-const SCALE_ROUNDS = 4;
-const SCALE_SETTLED = 0.01;
-
 /** A rectangle of the 2D board, in board px from its centre (far: towards the top seat). */
 interface BoardRect {
     left: number;
@@ -149,14 +141,6 @@ interface ScreenPoint {
     x: number;
     y: number;
 }
-/** A rectangle of the view, in its -1..1 units (y up). */
-interface Rect {
-    left: number;
-    right: number;
-    top: number;
-    bottom: number;
-}
-
 /** A tile laid out by the 2D board: its place and look. */
 interface TilePlace {
     tile: string;
@@ -192,11 +176,8 @@ export class Renderer3D extends Renderer2D {
     private sideMaterial: MeshStandardMaterial;
     private backMaterial: MeshStandardMaterial;
     private drawQueued = false;
-    /** What the view is fitted for (its size and the hand row) and the hand's fit then. */
-    private fitted: { key: string; hand: HandFit | null } = { key: '', hand: null };
-    /** Elements over the view (the controls) that the tiles keep clear of. */
-    private clearOf: HTMLElement[] = [];
-    private lastState: BoardState | null = null;
+    /** The bottom seat's hand on the screen, as the view was last fitted (see fitTable). */
+    private handFit: HandFit | null = null;
 
     constructor(container: HTMLElement, layout?: LayoutConfig) {
         super(container, layout);
@@ -254,16 +235,6 @@ export class Renderer3D extends Renderer2D {
 
         this.sideMaterial = new MeshStandardMaterial({ map: this.sideTexture(), roughness: 0.4 });
         this.backMaterial = new MeshStandardMaterial({ color: COLORS.tileBack, roughness: 0.45 });
-
-        // The view takes the space it is given: draw again when its size changes.
-        new ResizeObserver(() => {
-            if (this.lastState) this.render(this.lastState);
-        }).observe(container);
-    }
-
-    keepClearOf(elements: HTMLElement[]) {
-        this.clearOf = elements;
-        this.fitted = { key: '', hand: null };
     }
 
     /**
@@ -273,7 +244,7 @@ export class Renderer3D extends Renderer2D {
      * aim so that they sit in the middle of that band; take the closest
      * distance where they fit. False when they fit at no distance.
      */
-    private fitCamera(handShare: number, tiles: Point[], edges: Point[], clear: Rect[]): boolean {
+    private fitCamera(handShare: number, tiles: Point[], edges: Point[], clear: ViewRect[]): boolean {
         const camera = this.camera;
         const top = 1 - VIEW_MARGIN;
         const bottom = -1 + 2 * handShare + VIEW_MARGIN;
@@ -332,7 +303,7 @@ export class Renderer3D extends Renderer2D {
      * the board that, with the camera fitted to keep the felt's far, left and
      * right edges in view, puts its near edge below the view. Returns the margin.
      */
-    private fitTableAndCamera(handShare: number, clear: Rect[]): number {
+    private fitTableAndCamera(handShare: number, clear: ViewRect[]): number {
         const edges = (margin: number): Point[] => {
             const r = BOARD / 2 + margin;
             return [
@@ -352,38 +323,15 @@ export class Renderer3D extends Renderer2D {
         return Math.max(0, this.viewBottomZ() - BOARD / 2);
     }
 
-    /** The controls over the view, in its -1..1 units and in px from its left and right sides. */
-    private clearRects(width: number, height: number): { rects: Rect[]; inset: number } {
-        const box = this.container.getBoundingClientRect();
-        const scale = box.width / width || 1;
-        let inset = 0;
-        const rects = this.clearOf.map((el) => {
-            const r = el.getBoundingClientRect();
-            const x0 = (r.left - box.left) / scale;
-            const x1 = (r.right - box.left) / scale;
-            const y0 = (r.top - box.top) / scale;
-            const y1 = (r.bottom - box.top) / scale;
-            inset = Math.max(inset, x0 + x1 < width ? x1 : width - x0);
-            return {
-                left: (2 * x0) / width - 1,
-                right: (2 * x1) / width - 1,
-                top: 1 - (2 * y0) / height,
-                bottom: 1 - (2 * y1) / height,
-            };
-        });
-        return { rects, inset };
-    }
-
     render(state: BoardState, debugPanel?: HTMLElement) {
+        // The 2D board lays the tiles out, and the view is fitted (fitView).
         super.render(state, debugPanel);
-        this.lastState = state;
         const board = this.boardElement;
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
         if (!board || !width || !height) return;
-        board.classList.add('board-webgl');
-        const hand = board.querySelector<HTMLElement>(`[data-player="${this.viewpoint}"]`);
-        const handRow = this.fitView(width, height, hand ? this.handRow(board, hand) : null);
+        const hand = this.bottomHand(board);
+        const handRow = this.handFit;
         this.tableTiles.clear();
         this.handTiles.clear();
         for (const el of board.querySelectorAll<HTMLElement>('.tile-layer')) {
@@ -401,37 +349,49 @@ export class Renderer3D extends Renderer2D {
     }
 
     /**
-     * Fit the view to its size and the hand row: the renderer, the cameras,
-     * the table, the hand's scale, and the scale of the parts over the view
-     * (--table-scale on the container, the table's scale on the screen). The
-     * controls take that scale and the tiles keep clear of them, so the two
-     * are fitted together until the scale settles.
+     * Fit the table to the view, not the 2D board: the board only lays the
+     * tiles out, hidden (and without its animations), and the table is fitted
+     * to the view and to the bottom seat's hand row on the board.
      */
-    private fitView(width: number, height: number, row: HandRow | null): HandFit | null {
+    protected fitView() {
+        const board = this.boardElement;
+        const width = this.container.clientWidth;
+        const height = this.container.clientHeight;
+        if (!board || !width || !height) return;
+        board.classList.add('board-webgl');
+        const hand = this.bottomHand(board);
+        this.fitTable(width, height, hand ? this.handRow(board, hand) : null);
+    }
+
+    /** The hand of the bottom seat (the viewpoint) on the 2D board. */
+    private bottomHand(board: HTMLElement): HTMLElement | null {
+        return board.querySelector<HTMLElement>(`[data-player="${this.viewpoint}"]`);
+    }
+
+    /**
+     * Fit the view to its size and the hand row: the renderer, the cameras,
+     * the table, the hand's scale (handFit), and the scale of the parts over
+     * the view (the table's scale on the screen), which the controls take
+     * while the tiles keep clear of them (settleScale).
+     */
+    private fitTable(width: number, height: number, row: HandRow | null) {
         const key = JSON.stringify([width, height, row]);
-        if (this.fitted.key === key) return this.fitted.hand;
+        if (this.fittedKey === key) return;
         this.gl.setSize(width, height);
         this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
-        let scale = Number.parseFloat(this.container.style.getPropertyValue('--table-scale')) || 1;
         let hand: HandFit | null = null;
         let margin = 0;
-        for (let round = 0; round < SCALE_ROUNDS; round++) {
-            this.container.style.setProperty('--table-scale', String(scale));
-            const clear = this.clearRects(width, height);
+        this.settleScale(width, height, (clear) => {
             hand = row ? this.fitHand(row, width - 2 * clear.inset, height) : null;
             margin = this.fitTableAndCamera(hand ? hand.height / height : 0, clear.rects);
-            const next = this.tableScale(width);
-            const settled = Math.abs(next - scale) < SCALE_SETTLED * scale;
-            scale = next;
-            if (settled) break;
-        }
-        this.container.style.setProperty('--table-scale', String(scale));
+            return this.tableScale(width);
+        });
         this.setTable(margin);
         Object.assign(this.handCamera, { left: -width / 2, right: width / 2, top: height / 2, bottom: -height / 2 });
         this.handCamera.updateProjectionMatrix();
-        this.fitted = { key, hand };
-        return hand;
+        this.fittedKey = key;
+        this.handFit = hand;
     }
 
     /** The table's scale on the screen: its width at its centre against the 2D board's. */

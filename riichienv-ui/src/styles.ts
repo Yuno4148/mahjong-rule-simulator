@@ -1,4 +1,4 @@
-import { COLORS } from './constants';
+import { COLORS, FONT } from './constants';
 
 export const VIEWER_CSS = `
     .mahjong-board {
@@ -13,7 +13,7 @@ export const VIEWER_CSS = `
         overflow: hidden;
         font-size: 14px;
         color: white;
-        font-family: sans-serif;
+        font-family: ${FONT};
         box-sizing: border-box;
         user-select: none;
         -webkit-user-select: none;
@@ -215,7 +215,7 @@ export const VIEWER_CSS = `
     .re-btn {
         display: inline-flex;
         align-items: center;
-        font: 700 16px var(--f-ui, "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif);
+        font: 700 16px ${FONT};
         color: var(--ink, #16201b);
         background: var(--panel, #ffffff);
         border: 1px solid var(--line, #d3dcd7);
@@ -259,6 +259,7 @@ export const VIEWER_CSS = `
         box-sizing: border-box;
         background: rgba(0,0,0,0.6);
         z-index: 2000; /* Increased z-index */
+        font-family: ${FONT};
         display: flex;
         align-items: center;
         justify-content: center;
@@ -393,7 +394,7 @@ export const VIEWER_CSS = `
         border-radius: 8px;
         background: rgba(255, 255, 255, 0.08);
         color: #ffffff;
-        font: 500 12px/1 var(--f-ui, "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif);
+        font: 500 12px/1 ${FONT};
         white-space: nowrap;
         cursor: pointer;
     }

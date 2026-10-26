@@ -21,7 +21,7 @@ A standalone, web-based UI for RiichiEnv featuring 2D/3D replay viewers and a li
   - `src/wasm/`: WASM integration layer (`loader.ts`, `bridge.ts`).
   - `src/styles.ts`: CSS styles.
 - `riichienv-mahjong-tiles-regular/`: SVG tile assets.
-- `scripts/`: Build scripts (`gen_tiles.js`, `gen_sprite.js`, `build-wasm.sh`, `compress.js`).
+- `scripts/`: Build scripts (`gen_tiles.js`, `build-wasm.sh`, `compress.js`).
 - `dist/viewer.js`: Bundled IIFE format (registers globals on `window`).
 - `dist/viewer.esm.js`: Bundled ESM format.
 - `dist/viewer.js.gz`: Gzip-compressed version for the Python package.

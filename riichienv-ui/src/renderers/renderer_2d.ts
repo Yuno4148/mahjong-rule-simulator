@@ -1,5 +1,5 @@
 import { createLayoutConfig4P, type LayoutConfig } from '../config';
-import { CALL_LABELS } from '../constants';
+import { CALL_LABELS, FONT_URL } from '../constants';
 import { VIEWER_CSS } from '../styles';
 import type { BoardState } from '../types';
 import { CenterRenderer } from './center_renderer';
@@ -33,6 +33,10 @@ export class Renderer2D implements IRenderer {
                 ${VIEWER_CSS}
             `;
             document.head.appendChild(style);
+            const font = document.createElement('link');
+            font.rel = 'stylesheet';
+            font.href = FONT_URL;
+            document.head.appendChild(font);
         }
     }
 

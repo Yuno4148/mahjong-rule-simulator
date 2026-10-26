@@ -1,5 +1,4 @@
-import { CHAR_MAP, CHAR_SPRITE_BASE64 } from '../char_assets';
-import { COLORS } from '../constants';
+import { COLORS, FONT } from '../constants';
 import { TileRenderer } from './tile_renderer';
 
 export class CenterRenderer {
@@ -31,71 +30,24 @@ export class CenterRenderer {
             if (onCenterClick) onCenterClick();
         };
 
-        // Helper to create sprite icon
-        const makeImg = (key: string, size: number = 26) => {
-            const asset = CHAR_MAP[key];
-            if (!asset) return document.createElement('div');
-
-            // Use 36 (base font size) as reference for 100% scale
-            const scale = size / 36.0;
-            // Use full asset width to ensure no clipping, margins are minimal (1px) now
-            // Round UP + 1px safety buffer to ensure we don't cut off sub-pixels in layout
-            const scaledW = Math.ceil(asset.w * scale) + 1;
-
-            const d = document.createElement('div');
-            Object.assign(d.style, {
-                width: `${asset.w + 8}px`,
-                height: `${asset.h}px`,
-                backgroundImage: `url(${CHAR_SPRITE_BASE64})`,
-                backgroundPosition: `-${asset.x}px -${asset.y}px`,
-                backgroundRepeat: 'no-repeat',
-                backgroundColor: 'transparent',
-                transformOrigin: 'center center',
-            });
-            d.style.transform = `scale(${scale})`;
-
-            // Wrapper fits the scaled content width (tight packing)
-            const w = document.createElement('div');
-            Object.assign(w.style, {
-                width: `${scaledW + 8}px`,
-                height: `${size}px`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                overflow: 'visible',
-                marginRight: '-8px',
-            });
-            w.appendChild(d);
-            return w;
-        };
-
         // 1. Render Wind Labels (Corners)
         const pc = state.playerCount || 4;
-        const windMap = ['東_red', '南', '西', '北'].slice(0, pc); // Keys in CHAR_MAP
+        const windNames = ['東', '南', '西', '北'];
         state.players.forEach((p: any, i: number) => {
             const relPos = (i - viewpoint + pc) % pc; // 0: Bottom, 1: Right, 2: Top, 3: Left
             const windIdx = p.wind; // 0: East, 1: South, ...
             if (windIdx < 0 || windIdx >= pc) return;
 
-            const key = windMap[windIdx];
-            const asset = CHAR_MAP[key];
-            if (!asset) return;
-
+            // The seat's wind, East in red.
             const icon = document.createElement('div');
+            icon.textContent = windNames[windIdx];
             Object.assign(icon.style, {
                 position: 'absolute',
-                width: `${asset.w}px`,
-                height: `${asset.h}px`,
                 pointerEvents: 'none',
-                backgroundImage: `url(${CHAR_SPRITE_BASE64})`,
-                backgroundPosition: `-${asset.x}px -${asset.y}px`,
-                backgroundRepeat: 'no-repeat',
+                font: `700 22px/1 ${FONT}`,
+                color: windIdx === 0 ? '#ff5a4f' : '#ffffff',
                 transformOrigin: 'center center',
             });
-
-            const targetSize = 26;
-            const maxDim = Math.max(asset.w, asset.h);
-            const scale = Math.min(1, targetSize / maxDim);
 
             let rotation: string;
             if (pc === 3) {
@@ -110,7 +62,7 @@ export class CenterRenderer {
                 else rotation = '0deg';
             }
 
-            icon.style.transform = `rotate(${rotation}) scale(${scale})`;
+            icon.style.transform = `rotate(${rotation})`;
 
             // Positioning Logic
             if (pc === 3) {
@@ -147,9 +99,10 @@ export class CenterRenderer {
             const row = document.createElement('div');
             row.innerText = score.toString();
             Object.assign(row.style, {
-                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-                fontSize: '15px',
-                fontWeight: '600',
+                fontFamily: FONT,
+                fontVariantNumeric: 'tabular-nums',
+                fontSize: '16px',
+                fontWeight: '700',
                 color: '#eef4ef',
                 textAlign: 'center',
                 whiteSpace: 'nowrap',
@@ -291,13 +244,11 @@ export class CenterRenderer {
             gap: '2px',
         });
 
-        // Row 1: [RoundWind] [RoundNum] [Kyoku] (Images)
+        // Row 1: [RoundWind] [RoundNum] [Kyoku]
         const row1 = document.createElement('div');
         Object.assign(row1.style, {
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '0px',
+            font: `700 26px/1 ${FONT}`,
+            color: '#ffffff',
             marginBottom: '4px',
         });
 
@@ -310,9 +261,7 @@ export class CenterRenderer {
         const rNumIdx = state.round % pc;
         const rNumKey = ['一', '二', '三', '四'][rNumIdx] || '一';
 
-        row1.appendChild(makeImg(rWindKey, 26));
-        row1.appendChild(makeImg(rNumKey, 26));
-        row1.appendChild(makeImg('局', 26));
+        row1.textContent = `${rWindKey}${rNumKey}局`;
 
         contentContainer.appendChild(row1);
 
@@ -323,7 +272,8 @@ export class CenterRenderer {
             fontSize: '12px',
             color: '#a9c4b8',
             marginBottom: '8px',
-            fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+            fontFamily: FONT,
+            fontVariantNumeric: 'tabular-nums',
         });
         contentContainer.appendChild(row2);
 

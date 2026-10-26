@@ -28,7 +28,7 @@ import {
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { LayoutConfig } from '../config';
-import { COLORS } from '../constants';
+import { COLORS, FONT } from '../constants';
 import { TILES } from '../tiles';
 import type { BoardState } from '../types';
 import { Renderer2D } from './renderer_2d';
@@ -219,6 +219,7 @@ export class Renderer3D extends Renderer2D {
             width: '0',
             height: '0',
             zIndex: '100',
+            fontFamily: FONT,
         });
         container.appendChild(this.textLayer);
 

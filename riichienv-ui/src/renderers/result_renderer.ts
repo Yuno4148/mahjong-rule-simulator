@@ -1,4 +1,4 @@
-import { RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
+import { FONT, RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
 import { ICON_ARROW_LEFT, ICON_ARROW_RIGHT } from '../icons';
 import type { BoardState } from '../types';
 import { HandRenderer } from './hand_renderer';
@@ -237,7 +237,7 @@ export class ResultRenderer {
                         paddingLeft: '0',
                         margin: '15px 0',
                         columnGap: '40px',
-                        fontFamily: '"Times New Roman", Times, serif',
+                        fontFamily: FONT,
                         fontSize: '1.8em',
                         fontWeight: 'bold',
                         lineHeight: '1.8',

@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Shippori+Mincho+B1:wght@700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+        href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap">
     <style>
         /*
          * Design standard (docs/design.md section 8): the colors and fonts of the
@@ -26,8 +26,7 @@
             --accent-ink: #ffffff;
             --err: #c0392b;
             --err-bg: #fbe9e6;
-            --f-ui: "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-            --f-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+            --f-ui: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
             color-scheme: light;
         }
 
@@ -113,7 +112,6 @@
 
         input[type="number"] {
             width: 88px;
-            font-family: var(--f-mono);
             text-align: right;
             font-variant-numeric: tabular-nums;
         }
@@ -280,7 +278,8 @@
             display: inline-block;
             width: 28px;
             color: var(--muted);
-            font: 500 12px var(--f-mono);
+            font: 500 12px var(--f-ui);
+            font-variant-numeric: tabular-nums;
         }
 
         .rule-fields {
@@ -432,7 +431,7 @@
         }
 
         .final-result td {
-            font-family: var(--f-mono);
+            font-variant-numeric: tabular-nums;
         }
 
         .final-result th:first-child,

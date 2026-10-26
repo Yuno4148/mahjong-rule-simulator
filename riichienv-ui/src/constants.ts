@@ -74,6 +74,14 @@ export const CALL_LABELS: { [key: string]: string } = {
     kita: 'キタ',
 };
 
+/**
+ * The one typeface of the viewer (docs/design.md section 8), Noto Sans JP from
+ * Google Fonts, then the system's Japanese sans when offline. Its figures are
+ * tabular, so changing numbers keep their width.
+ */
+export const FONT_URL = 'https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap';
+export const FONT = '"Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif';
+
 export const COLORS = {
     // Felt table: a radial gradient from the centre to the edge, inside a dark rim.
     boardCenter: '#25684f',

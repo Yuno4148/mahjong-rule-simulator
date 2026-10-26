@@ -269,25 +269,27 @@ export const VIEWER_CSS = `
         font-size: 1.5em; 
         font-weight: bold; 
         margin-bottom: 10px; 
-        border-bottom: 1px solid #777; 
+        border-bottom: 1px solid ${COLORS.panelLine}; 
         padding-bottom: 5px; 
     }
     .re-modal-content {
         background: ${COLORS.modalBackground};
         color: #fff;
         padding: 20px;
-        border-radius: 8px;
+        border-radius: 12px;
         max-width: 95%;
         width: fit-content;
         max-height: 90%;
         min-width: 400px;
         overflow-y: auto;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.8);
-        border: 1px solid ${COLORS.tableBorder};
+        box-shadow: 0 4px 12px rgba(0,0,0,0.6);
+        border: 1px solid ${COLORS.panelLine};
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
         text-align: left;
     }
     .re-yaku-list { margin: 10px 0; padding-left: 20px; columns: 2; }
-    .re-score-display { font-size: 1.2em; text-align: center; margin-top: 15px; font-weight: bold; background: #333; padding: 5px; border-radius: 4px;}
+    .re-score-display { font-size: 1.2em; text-align: center; margin-top: 15px; font-weight: bold; background: ${COLORS.accent}; padding: 8px; border-radius: 8px;}
 
     .re-kyoku-table {
         width: 100%;
@@ -325,17 +327,14 @@ export const VIEWER_CSS = `
         text-transform: uppercase;
         letter-spacing: 1px;
     }
-    .limit-mangan { background-color: #d32f2f; } /* Red */
-    .limit-haneman { background-color: #c2185b; } /* Pink */
-    .limit-baiman { background-color: #7b1fa2; } /* Purple */
-    .limit-sanbaiman { background-color: #512da8; } /* Deep Purple */
+    /* Limit hands, in the turn's yellow; yakuman larger. */
+    .limit-mangan, .limit-haneman, .limit-baiman, .limit-sanbaiman, .limit-yakuman {
+        background-color: ${COLORS.turn};
+        color: ${COLORS.turnInk};
+    }
     .limit-yakuman { 
-        background: linear-gradient(135deg, #ffd700 0%, #b8860b 100%);
-        color: #000;
         font-size: 1.4em;
         padding: 8px 20px;
-        box-shadow: 0 0 15px rgba(255, 215, 0, 0.6);
-        border: 1px solid #fff;
         animation: shine 2s infinite;
     }
     @keyframes shine {

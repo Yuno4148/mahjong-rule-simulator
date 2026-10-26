@@ -366,7 +366,7 @@ export abstract class BaseViewer {
         content.onclick = (e) => e.stopPropagation();
 
         const title = document.createElement('h3');
-        title.textContent = 'Jump to Round';
+        title.textContent = '局の一覧';
         title.className = 're-modal-title';
         title.style.marginTop = '0';
         content.appendChild(title);
@@ -377,14 +377,14 @@ export abstract class BaseViewer {
         const thead = document.createElement('thead');
         const headerRow = document.createElement('tr');
         const state = this.gameState.getState();
-        for (const label of ['Round', 'Honba']) {
+        for (const label of ['局', '本場']) {
             const th = document.createElement('th');
             th.textContent = label;
             headerRow.appendChild(th);
         }
         for (let i = 0; i < pc; i++) {
             const th = document.createElement('th');
-            th.textContent = state.playerNames?.[i] || `P${i}`;
+            th.textContent = state.playerNames?.[i] || `${i}`;
             headerRow.appendChild(th);
         }
         thead.appendChild(headerRow);
@@ -404,7 +404,7 @@ export abstract class BaseViewer {
             const winds = this.gameState.config.winds;
             const w = winds[Math.floor(k.round / pc)] || winds[0];
             const rNum = (k.round % pc) + 1;
-            const roundStr = `${w}${rNum}`;
+            const roundStr = `${w}${rNum}局`;
 
             let scoresCells = '';
             for (let i = 0; i < pc; i++) {

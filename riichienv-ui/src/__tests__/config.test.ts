@@ -27,7 +27,7 @@ describe('GameConfig', () => {
         it('should have 4 winds', () => {
             config = createGameConfig4P();
             expect(config.winds).toHaveLength(4);
-            expect(config.winds).toEqual(['E', 'S', 'W', 'N']);
+            expect(config.winds).toEqual(['東', '南', '西', '北']);
         });
 
         it('should have 4 wind char keys', () => {
@@ -58,7 +58,7 @@ describe('GameConfig', () => {
         it('should have 3 winds', () => {
             config = createGameConfig3P();
             expect(config.winds).toHaveLength(3);
-            expect(config.winds).toEqual(['E', 'S', 'W']);
+            expect(config.winds).toEqual(['東', '南', '西']);
         });
 
         it('should have 3 wind char keys', () => {

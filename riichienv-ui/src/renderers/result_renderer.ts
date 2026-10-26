@@ -1,4 +1,4 @@
-import { FONT, RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
+import { COLORS, FONT, RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
 import { ICON_ARROW_LEFT, ICON_ARROW_RIGHT } from '../icons';
 import type { BoardState } from '../types';
 import { HandRenderer } from './hand_renderer';
@@ -258,7 +258,7 @@ export class ResultRenderer {
                             han.textContent = ResultRenderer.hanText(yHan, !!score.yakuman);
                             li.appendChild(han);
                         }
-                        li.style.borderBottom = '1px dotted #555';
+                        li.style.borderBottom = `1px solid ${COLORS.panelLine}`;
                         li.style.marginBottom = '5px';
                         yakuList.appendChild(li);
                     });
@@ -299,7 +299,7 @@ export class ResultRenderer {
                         marginTop: '15px',
                         fontWeight: 'bold',
                         fontSize: '1.1em',
-                        borderTop: '1px solid #444',
+                        borderTop: `1px solid ${COLORS.panelLine}`,
                         paddingTop: '10px',
                     });
                     statsRow.innerHTML = `<span>${score.han} 翻</span><span>${score.fu} 符</span>`;
@@ -395,7 +395,7 @@ export class ResultRenderer {
             reasonDiv.style.fontWeight = 'bold';
 
             if (details.reason === 'Error') {
-                reasonDiv.innerHTML = '理由：<span style="color: #ff4757;">エラー（罰則）</span>';
+                reasonDiv.innerHTML = `理由：<span style="color: ${COLORS.error};">エラー（罰則）</span>`;
             } else {
                 reasonDiv.textContent = `理由：${RYUKYOKU_REASONS[details.reason] ?? details.reason}`;
             }
@@ -435,8 +435,8 @@ export class ResultRenderer {
                 val.textContent = delta > 0 ? `+${delta}` : `${delta}`;
                 val.style.fontWeight = 'bold';
                 val.style.fontSize = '1.3em';
-                if (delta > 0) val.style.color = '#7bed9f';
-                else if (delta < 0) val.style.color = '#ff6b6b';
+                if (delta > 0) val.style.color = COLORS.accentOnDark;
+                else if (delta < 0) val.style.color = COLORS.error;
                 else val.style.color = '#fff';
 
                 pDiv.appendChild(name);

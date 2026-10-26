@@ -45,7 +45,7 @@ export function createGameConfig4P(): GameConfig {
     return {
         playerCount: 4,
         defaultScores: [25000, 25000, 25000, 25000],
-        winds: ['E', 'S', 'W', 'N'],
+        winds: ['東', '南', '西', '北'],
         windCharKeys: ['東_red', '南', '西', '北'],
         initialWallRemaining: 70,
     };
@@ -69,7 +69,7 @@ export function createGameConfig3P(): GameConfig {
     return {
         playerCount: 3,
         defaultScores: [35000, 35000, 35000],
-        winds: ['E', 'S', 'W'],
+        winds: ['東', '南', '西'],
         windCharKeys: ['東_red', '南', '西'],
         initialWallRemaining: 55,
     };

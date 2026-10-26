@@ -89,12 +89,21 @@ export const COLORS = {
     boardRim: '#0b2620',
     tileBack: '#1f6a58',
     tileBackEdge: '#cfa860',
-    modalBackground: '#0f1744',
-    tableHeaderBackground: '#0f1744',
+    // Panels over the table (results, the round list): the centre box's dark
+    // green, nearly opaque, with hairlines; the accent green and the turn's
+    // yellow as on the table, and the error red.
+    modalBackground: 'rgba(5, 22, 17, 0.94)',
+    tableHeaderBackground: 'rgba(255, 255, 255, 0.06)',
+    panelLine: 'rgba(255, 255, 255, 0.14)',
+    accent: '#0e6a51',
+    accentOnDark: '#4cbf96',
+    turn: '#ffd25e',
+    turnInk: '#2a2000',
+    error: '#ff6b6b',
     centerInfoBackground: 'rgba(5, 22, 17, 0.72)',
     centerInfoHover: 'rgba(5, 22, 17, 0.88)',
 
-    highlightBoard: '#0f1744',
+    highlightBoard: 'rgba(76, 191, 150, 0.18)',
 
-    tableBorder: '#2a3c85',
+    tableBorder: 'rgba(255, 255, 255, 0.14)',
 };

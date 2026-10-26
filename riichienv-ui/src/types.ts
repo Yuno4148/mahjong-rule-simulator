@@ -10,6 +10,8 @@ export interface MjaiEvent {
             han: number;
             fu: number;
             points: number;
+            /** The part of the points from the counters (honba). */
+            honba_points?: number;
             yaku: number[];
             yaku_han?: number[];
         };

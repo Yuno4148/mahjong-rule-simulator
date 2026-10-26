@@ -306,10 +306,10 @@ export class Renderer2D implements IRenderer {
             let modal: HTMLElement | null = null;
 
             if (state.lastEvent.meta.ryukyoku) {
-                modal = ResultRenderer.renderRyukyokuModal(state.lastEvent.meta.ryukyoku, state);
+                modal = ResultRenderer.renderRyukyokuModal(state.lastEvent.meta.ryukyoku, state, this.viewpoint);
             } else if (state.lastEvent.meta.results) {
                 const results = state.lastEvent.meta.results;
-                modal = ResultRenderer.renderModal(results, state);
+                modal = ResultRenderer.renderModal(results, state, this.viewpoint);
             }
 
             if (modal) {

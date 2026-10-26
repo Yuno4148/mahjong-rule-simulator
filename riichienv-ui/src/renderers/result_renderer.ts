@@ -1,488 +1,345 @@
-import { COLORS, FONT, RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
+import { COLORS, RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
 import { ICON_ARROW_LEFT, ICON_ARROW_RIGHT } from '../icons';
 import type { BoardState } from '../types';
 import { HandRenderer } from './hand_renderer';
 import { TileRenderer } from './tile_renderer';
 
+/**
+ * The result of a hand, in a frame of a fixed shape that takes the same share
+ * of the view whatever it shows (re-result in styles.ts). Its rows: ツモ or
+ * ロン with the round and its counters, and the dora indicators; the hand;
+ * where the points come from (the yaku, what they come to, the counters and
+ * the riichi sticks) beside where they go (the seats where they sit). What
+ * is in a row fits it however much there is (more dora, more melds, more
+ * yaku), so the frame keeps its size and no row is left half empty. Each
+ * thing is shown once; who won and who paid are shown by the seats and
+ * arrows, not written out.
+ */
 export class ResultRenderer {
-    // We keep track of the current page index internally, or we can just render the modal and let it handle its own state.
-    // Since Renderer.render creates new elements every time, we should create a self-contained component.
-
-    static renderModal(results: any[], state: BoardState): HTMLElement {
-        const modal = document.createElement('div');
-        modal.className = 're-modal-overlay';
-        // Prevent click propagation to close needed? The overlay itself might be the close target...
-        // But usually we want click outside to close? The previous code didn't really support close properly.
-        // It appended modal to board.
-        // Let's implement click-to-close on the overlay background.
-
-        const content = document.createElement('div');
-        content.className = 're-modal-content';
-        // Stop propagation so clicking content doesn't close
-        content.onclick = (e) => e.stopPropagation();
-
-        modal.appendChild(content);
-
-        // State for pagination
-        let pageIndex = 0;
-        const totalPages = results.length;
-
+    static renderModal(results: any[], state: BoardState, viewpoint = 0): HTMLElement {
+        const { modal, frame } = ResultRenderer.frame();
         const renderPage = (idx: number) => {
-            content.innerHTML = ''; // Clear content
-
+            frame.replaceChildren();
             const res = results[idx];
             const score = res.score;
             const actor = res.actor;
-            const target = res.target;
-            const isTsumo = actor === target;
 
-            // Header (Result Title)
-            const header = document.createElement('div');
-            header.className = 're-modal-title';
-            const actorName = ResultRenderer.playerLabel(state, actor);
-            const targetName = ResultRenderer.playerLabel(state, target);
-            const titleText = isTsumo ? `${actorName} のツモ` : `${actorName} のロン（${targetName} から）`;
-            header.textContent = totalPages > 1 ? `${titleText} (${idx + 1}/${totalPages})` : titleText;
-            content.appendChild(header);
+            const head = ResultRenderer.head(actor === res.target ? 'ツモ' : 'ロン', state);
+            if (results.length > 1) head.appendChild(ResultRenderer.pager(idx, results.length, renderPage));
+            head.appendChild(ResultRenderer.doraRow(state, res));
+            frame.appendChild(head);
 
-            // Body
-            const body = document.createElement('div');
-            body.className = 're-result-body';
+            frame.appendChild(ResultRenderer.handRow(state, res));
 
-            // (Old Result Title removed from here)
+            // Where the points come from, top to bottom, beside where they go (the seats).
+            const cause = ResultRenderer.div('re-result-cause');
+            if (score) cause.append(ResultRenderer.yakuList(score), ResultRenderer.value(score, res));
+            else cause.appendChild(ResultRenderer.div('re-muted', '点数を計算できませんでした'));
+            frame.appendChild(cause);
+            ResultRenderer.fitText(cause, frame);
 
-            // 1. Hand & Melds
-            const player = state.players[actor];
-            if (player) {
-                const handContainer = document.createElement('div');
-                Object.assign(handContainer.style, {
-                    display: 'flex',
-                    flexWrap: 'wrap', // Allow wrapping if small screen
-                    alignItems: 'flex-end',
-                    gap: '0px', // Managed manually for precise control
-                    marginBottom: '15px',
-                    padding: '12px',
-                    background: 'rgba(0,0,0,0.3)',
-                    borderRadius: '8px',
-                });
-
-                // Closed Hand
-                const closedDiv = document.createElement('div');
-                Object.assign(closedDiv.style, {
-                    display: 'flex',
-                    alignItems: 'flex-end',
-                });
-
-                // If winningTile is known (from enriched meta), we exclude it from the main hand logic if it was a Tsumo?
-                // Actually, logic:
-                // Tsumo: Tile is in `player.hand`.
-                // Ron: Tile is NOT in `player.hand`.
-                // We want to display `[Hand] [WinningTile]`.
-                // If Tsumo, we should remove the winning tile from the `hand` array we display in the first block,
-                // and show it in the second block.
-                // If Ron, `hand` is already correct (waiting state), and we show `winningTile` in second block.
-
-                // Clone hand to avoid mutating state
-                const displayHand = [...player.hand];
-                const winningTile = res.winningTile;
-
-                /* 
-                   Correction: In our GameState.ts, for Tsumo, we pushed the tile to hand. 
-                   So for Tsumo, the winning tile IS in displayHand.
-                   For Ron, it is NOT. 
-                   So if Tsumo, we pop the winning tile (or remove the specific instance).
-                   Problem: exact instance matching. `winningTile` string (e.g. '1m').
-                   If multiple '1m', removing one is fine.
-                */
-                const tileToShow = winningTile;
-
-                if (isTsumo && winningTile) {
-                    // Remove one instance of winningTile from displayHand
-                    const idx = displayHand.indexOf(winningTile);
-                    if (idx >= 0) {
-                        displayHand.splice(idx, 1);
-                    }
-                }
-
-                // 1a. Hand Body
-                displayHand.forEach((t) => {
-                    const tDiv = document.createElement('div');
-                    tDiv.style.width = '40px';
-                    tDiv.style.height = '56px';
-                    tDiv.innerHTML = TileRenderer.getTileHtml(t);
-                    closedDiv.appendChild(tDiv);
-                });
-                handContainer.appendChild(closedDiv);
-
-                // 1b. Winning Tile (Agari Hai)
-                if (tileToShow) {
-                    const winDiv = document.createElement('div');
-                    Object.assign(winDiv.style, {
-                        display: 'flex',
-                        alignItems: 'flex-end',
-                        marginLeft: '10px', // Exact 5px gap as requested
-                    });
-
-                    const tDiv = document.createElement('div');
-                    tDiv.style.width = '40px';
-                    tDiv.style.height = '56px';
-                    // Add a glow or specific style? User didn't ask, but good for visibility.
-                    tDiv.innerHTML = TileRenderer.getTileHtml(tileToShow);
-                    winDiv.appendChild(tDiv);
-
-                    handContainer.appendChild(winDiv);
-                }
-
-                // 1c. Melds
-                if (player.melds.length > 0) {
-                    const meldsDiv = document.createElement('div');
-                    Object.assign(meldsDiv.style, {
-                        display: 'flex',
-                        alignItems: 'flex-end',
-                        gap: '5px',
-                        marginLeft: '30px', // Separated from winning tile
-                    });
-
-                    // User said: "winning tile is to the right of hand. If melds, winning tile further right is melds."
-                    // Layout: [Closed] -- [Win] -- [Melds]
-                    // My code order is correct.
-
-                    player.melds.forEach((m) => {
-                        HandRenderer.renderMeld(meldsDiv, m, actor);
-                    });
-                    handContainer.appendChild(meldsDiv);
-                }
-
-                body.appendChild(handContainer);
-            }
-
-            // 3. Dora & Ura Dora
-            const doraContainer = document.createElement('div');
-            Object.assign(doraContainer.style, {
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: '20px',
-                marginBottom: '15px',
-                padding: '5px 10px',
-                background: 'rgba(0,0,0,0.2)',
-                borderRadius: '6px',
-            });
-
-            // Dora
-            const createIndicatorRow = (label: string, tiles: string[]) => {
-                const row = document.createElement('div');
-                Object.assign(row.style, {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                });
-                const lbl = document.createElement('span');
-                lbl.style.fontWeight = 'bold';
-                lbl.textContent = label;
-                row.appendChild(lbl);
-
-                const tilesRow = document.createElement('div');
-                tilesRow.style.display = 'flex';
-                tilesRow.style.gap = '2px';
-
-                tiles.forEach((t) => {
-                    const tDiv = document.createElement('div');
-                    tDiv.style.width = '30px';
-                    tDiv.style.height = '42px'; // Smaller for indicators
-                    tDiv.innerHTML = TileRenderer.getTileHtml(t);
-                    tilesRow.appendChild(tDiv);
-                });
-                row.appendChild(tilesRow);
-                return row;
-            };
-
-            if (state.doraMarkers && state.doraMarkers.length > 0) {
-                doraContainer.appendChild(createIndicatorRow('ドラ表示牌', state.doraMarkers));
-            }
-
-            // Ura Dora
-            // Now accessed via res.uraMarkers (enriched in GameState)
-            if (res.uraMarkers && Array.isArray(res.uraMarkers) && res.uraMarkers.length > 0) {
-                doraContainer.appendChild(createIndicatorRow('裏ドラ表示牌', res.uraMarkers));
-            }
-
-            body.appendChild(doraContainer);
-
-            // Guard: if score is unavailable (WASM failed and no meta), show minimal info
-            if (!score) {
-                const noScoreMsg = document.createElement('div');
-                Object.assign(noScoreMsg.style, {
-                    marginTop: '15px',
-                    padding: '10px',
-                    textAlign: 'center',
-                    color: '#aaa',
-                    fontStyle: 'italic',
-                });
-                noScoreMsg.textContent = '点数を計算できませんでした';
-                body.appendChild(noScoreMsg);
-                content.appendChild(body);
-            } else {
-                // 4. Yaku List - Updated Style
-                if (score.yaku && score.yaku.length > 0) {
-                    // Pair each yaku with its han when known, sorted by ID ascending
-                    const sortedYaku = score.yaku
-                        .map((id: number, i: number) => [id, score.yaku_han?.[i]])
-                        .sort((a: number[], b: number[]) => a[0] - b[0]);
-
-                    const yakuList = document.createElement('ul');
-                    yakuList.className = 're-yaku-list';
-                    Object.assign(yakuList.style, {
-                        columns: '2',
-                        listStyleType: 'none',
-                        paddingLeft: '0',
-                        margin: '15px 0',
-                        columnGap: '40px',
-                        fontFamily: FONT,
-                        fontSize: '1.8em',
-                        fontWeight: 'bold',
-                        lineHeight: '1.8',
-                    });
-
-                    sortedYaku.forEach(([yId, yHan]: number[]) => {
-                        const li = document.createElement('li');
-                        Object.assign(li.style, {
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            breakInside: 'avoid',
-                        });
-                        const name = document.createElement('span');
-                        name.textContent = YAKU_MAP[yId] || `役 ${yId}`;
-                        li.appendChild(name);
-                        if (yHan !== undefined) {
-                            const han = document.createElement('span');
-                            han.textContent = ResultRenderer.hanText(yHan, !!score.yakuman);
-                            li.appendChild(han);
-                        }
-                        li.style.borderBottom = `1px solid ${COLORS.panelLine}`;
-                        li.style.marginBottom = '5px';
-                        yakuList.appendChild(li);
-                    });
-                    body.appendChild(yakuList);
-                }
-
-                // Calculate Limit / Rank
-                const han = score.han;
-                const fu = score.fu;
-                // The engine tells yakuman (a renhou of 4 or 8 han is not one);
-                // without it, yakuman IDs are 35 and above.
-                const isYakuman = score.yakuman ?? score.yaku?.some((y: number) => y >= 35) ?? false;
-                const isKazoe = !isYakuman && han >= 13;
-
-                // Apply special styling to content if Yakuman
-                if (isYakuman || isKazoe) {
-                    content.classList.add('is-yakuman'); // Helper class for specific borders
-                } else {
-                    content.classList.remove('is-yakuman');
-                }
-
-                // Limit Banner
-                const limitInfo = ResultRenderer.getLimitInfo(han, fu, isYakuman, isKazoe);
-                if (limitInfo) {
-                    const limitBanner = document.createElement('div');
-                    limitBanner.className = `limit-banner ${limitInfo.css}`;
-                    limitBanner.textContent = limitInfo.text;
-                    body.appendChild(limitBanner);
-                }
-
-                // 5. Han / Fu
-                // Yakuman hands are not scored by han/fu. Keep this line for kazoe yakuman.
-                if (!isYakuman || isKazoe) {
-                    const statsRow = document.createElement('div');
-                    Object.assign(statsRow.style, {
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        marginTop: '15px',
-                        fontWeight: 'bold',
-                        fontSize: '1.1em',
-                        borderTop: `1px solid ${COLORS.panelLine}`,
-                        paddingTop: '10px',
-                    });
-                    statsRow.innerHTML = `<span>${score.han} 翻</span><span>${score.fu} 符</span>`;
-                    body.appendChild(statsRow);
-                }
-
-                content.appendChild(body);
-
-                // 6. Points
-                const scoreDisplay = document.createElement('div');
-                scoreDisplay.className = 're-score-display';
-                scoreDisplay.textContent = `${score.points} 点`;
-                content.appendChild(scoreDisplay);
-            }
-
-            // Pagination Controls
-            if (totalPages > 1) {
-                const controls = document.createElement('div');
-                Object.assign(controls.style, {
-                    display: 'flex',
-                    justifyContent: 'center',
-                    gap: '20px',
-                    marginTop: '15px',
-                    alignItems: 'center',
-                });
-
-                const prevBtn = ResultRenderer.createNavBtn(ICON_ARROW_LEFT, idx > 0);
-                prevBtn.onclick = () => {
-                    if (pageIndex > 0) {
-                        pageIndex--;
-                        renderPage(pageIndex);
-                    }
-                };
-                controls.appendChild(prevBtn);
-
-                const indicator = document.createElement('span');
-                indicator.textContent = `${idx + 1} / ${totalPages}`;
-                controls.appendChild(indicator);
-
-                const nextBtn = ResultRenderer.createNavBtn(ICON_ARROW_RIGHT, idx < totalPages - 1);
-                nextBtn.onclick = () => {
-                    if (pageIndex < totalPages - 1) {
-                        pageIndex++;
-                        renderPage(pageIndex);
-                    }
-                };
-                controls.appendChild(nextBtn);
-
-                content.appendChild(controls);
-            }
+            if (res.deltas) frame.appendChild(ResultRenderer.seats(state, res.deltas, viewpoint, actor));
         };
-
-        // Initial Render
         renderPage(0);
-
         return modal;
     }
 
     static renderRyukyokuModal(
         details: { reason?: string; deltas?: number[]; scores?: number[] },
         state: BoardState,
+        viewpoint = 0,
     ): HTMLElement {
-        const modal = document.createElement('div');
-        modal.className = 're-modal-overlay';
-
-        const content = document.createElement('div');
-        content.className = 're-modal-content';
-        content.onclick = (e) => e.stopPropagation();
-
-        modal.appendChild(content);
-
-        // Header
-        const header = document.createElement('div');
-        header.className = 're-modal-title';
-        header.textContent = '流局';
-        content.appendChild(header);
-
-        // Body
-        const body = document.createElement('div');
-        body.className = 're-result-body';
-        Object.assign(body.style, {
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            padding: '20px',
-        });
-
-        // Reason
-        if (details.reason) {
-            const reasonDiv = document.createElement('div');
-            reasonDiv.style.marginBottom = '20px';
-            reasonDiv.style.fontSize = '1.5em';
-            reasonDiv.style.fontWeight = 'bold';
-
-            if (details.reason === 'Error') {
-                reasonDiv.innerHTML = `理由：<span style="color: ${COLORS.error};">エラー（罰則）</span>`;
-            } else {
-                reasonDiv.textContent = `理由：${RYUKYOKU_REASONS[details.reason] ?? details.reason}`;
-            }
-            body.appendChild(reasonDiv);
-        }
-
-        // Score info (Deltas)
+        const { modal, frame } = ResultRenderer.frame();
+        frame.classList.add('re-result-draw');
+        const reason =
+            details.reason === 'Error'
+                ? 'エラー（罰則）'
+                : (RYUKYOKU_REASONS[details.reason ?? ''] ?? details.reason ?? '流局');
+        const head = ResultRenderer.head(reason, state);
+        if (details.reason === 'Error') (head.firstChild as HTMLElement).style.color = COLORS.error;
+        frame.appendChild(head);
         if (details.deltas && details.deltas.length >= 3) {
-            const scoreContainer = document.createElement('div');
-            Object.assign(scoreContainer.style, {
-                display: 'flex',
-                gap: '20px',
-                marginTop: '20px',
-                width: '100%',
-                justifyContent: 'center',
-            });
-
-            details.deltas.forEach((delta: number, i: number) => {
-                const pDiv = document.createElement('div');
-                Object.assign(pDiv.style, {
-                    background: 'rgba(255,255,255,0.1)',
-                    padding: '15px',
-                    borderRadius: '8px',
-                    textAlign: 'center',
-                    minWidth: '80px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '5px',
-                });
-
-                const name = document.createElement('div');
-                name.textContent = ResultRenderer.playerLabel(state, i);
-                name.style.fontSize = '0.9em';
-                name.style.color = '#ccc';
-
-                const val = document.createElement('div');
-                val.textContent = delta > 0 ? `+${delta}` : `${delta}`;
-                val.style.fontWeight = 'bold';
-                val.style.fontSize = '1.3em';
-                if (delta > 0) val.style.color = COLORS.accentOnDark;
-                else if (delta < 0) val.style.color = COLORS.error;
-                else val.style.color = '#fff';
-
-                pDiv.appendChild(name);
-                pDiv.appendChild(val);
-                scoreContainer.appendChild(pDiv);
-            });
-            body.appendChild(scoreContainer);
+            frame.appendChild(ResultRenderer.seats(state, details.deltas, viewpoint, null));
         }
-
-        content.appendChild(body);
         return modal;
+    }
+
+    /** The yaku and their han, in two columns when many. */
+    private static yakuList(score: any): HTMLElement {
+        const list = document.createElement('ul');
+        list.className = 're-yaku';
+        const sorted = (score.yaku ?? [])
+            .map((id: number, i: number) => [id, score.yaku_han?.[i]])
+            .sort((a: number[], b: number[]) => a[0] - b[0]);
+        if (sorted.length > 6) list.classList.add('re-yaku-two');
+        sorted.forEach(([id, han]: number[]) => {
+            const li = document.createElement('li');
+            li.appendChild(ResultRenderer.div('', YAKU_MAP[id] || `役 ${id}`));
+            if (han !== undefined)
+                li.appendChild(ResultRenderer.div('re-muted', ResultRenderer.hanText(han, !!score.yakuman)));
+            list.appendChild(li);
+        });
+        return list;
+    }
+
+    /**
+     * What the yaku come to: the han and fu, the limit and the hand's points;
+     * then what the counters and the riichi sticks on the table add, all of
+     * which the winner takes (its change on its seat).
+     */
+    private static value(score: any, res: any): HTMLElement {
+        const list = document.createElement('ul');
+        list.className = 're-value';
+        const row = (cls: string, name: HTMLElement, value: string) => {
+            const li = document.createElement('li');
+            li.className = cls;
+            li.append(name, ResultRenderer.div('re-value-num', value));
+            list.appendChild(li);
+        };
+        const isYakuman = score.yakuman ?? score.yaku?.some((y: number) => y >= 35) ?? false;
+        const isKazoe = !isYakuman && score.han >= 13;
+        // Yakuman hands are not scored by han/fu. Keep them for kazoe yakuman.
+        const name = ResultRenderer.div('re-value-name', !isYakuman || isKazoe ? `${score.han}翻 ${score.fu}符` : '');
+        const limit = ResultRenderer.getLimitInfo(score.han, score.fu, isYakuman, isKazoe);
+        if (limit) name.appendChild(ResultRenderer.div(`limit-banner ${limit.css}`, limit.text));
+        const honba = score.honba_points ?? 0;
+        row('re-value-hand', name, `${score.points - honba}`);
+        if (honba > 0) row('', ResultRenderer.div('re-value-name', '本場'), `+${honba}`);
+        if (res.deltas) {
+            const paid = res.deltas.reduce(
+                (t: number, d: number, i: number) => (i !== res.actor && d < 0 ? t - d : t),
+                0,
+            );
+            const sticks = res.deltas[res.actor] - paid;
+            if (sticks > 0) row('', ResultRenderer.div('re-value-name', '供託'), `+${sticks}`);
+        }
+        return list;
+    }
+
+    /** The head: what happened, then the round and its counters (as on the centre box). */
+    private static head(what: string, state: BoardState): HTMLElement {
+        const head = ResultRenderer.div('re-result-head');
+        const pc = state.players.length;
+        const round = `${'東南西北'[Math.floor(state.round / pc)] ?? '東'}${(state.round % pc) + 1}局 ${state.honba}本場`;
+        head.append(ResultRenderer.div('re-result-what', what), ResultRenderer.div('re-result-round', round));
+        return head;
+    }
+
+    /**
+     * The largest size of text, between 3.0% and 4.4% of the frame's height
+     * (the seats' smaller and larger text), at which what is in `box` fits
+     * it; again when its size changes or the fonts arrive.
+     */
+    private static fitText(box: HTMLElement, frame: HTMLElement) {
+        const fit = () => {
+            const h = frame.clientHeight;
+            if (!h) return;
+            let lo = h * 0.03;
+            let hi = h * 0.044;
+            for (let i = 0; i < 8; i++) {
+                const mid = (lo + hi) / 2;
+                box.style.fontSize = `${mid}px`;
+                if (box.scrollHeight <= box.clientHeight && box.scrollWidth <= box.clientWidth) lo = mid;
+                else hi = mid;
+            }
+            box.style.fontSize = `${lo}px`;
+        };
+        new ResizeObserver(fit).observe(box);
+        document.fonts?.ready.then(fit);
+    }
+
+    /** A strip of tiles in their 2D sizes, zoomed to fit `row`; again when its size changes or the fonts arrive. */
+    private static fitStrip(row: HTMLElement, strip: HTMLElement) {
+        const fit = () => {
+            strip.style.zoom = '1';
+            const z = Math.min(row.clientHeight / strip.offsetHeight, row.clientWidth / strip.offsetWidth);
+            if (z > 0 && Number.isFinite(z)) strip.style.zoom = String(z);
+        };
+        new ResizeObserver(fit).observe(row);
+        document.fonts?.ready.then(fit);
+    }
+
+    private static tile(t: string): HTMLElement {
+        const d = document.createElement('div');
+        Object.assign(d.style, { width: '40px', height: '56px' });
+        d.innerHTML = TileRenderer.getTileHtml(t);
+        return d;
+    }
+
+    /** The dora and ura dora indicators (up to five each), fitted to the rest of the head. */
+    private static doraRow(state: BoardState, res: any): HTMLElement {
+        const row = ResultRenderer.div('re-result-dora');
+        const strip = ResultRenderer.div('re-result-strip');
+        for (const [label, tiles] of [
+            ['ドラ', state.doraMarkers],
+            ['裏ドラ', res.uraMarkers],
+        ] as [string, string[] | undefined][]) {
+            if (!tiles?.length) continue;
+            const g = ResultRenderer.div('re-strip-group re-strip-dora');
+            g.appendChild(ResultRenderer.div('re-strip-label', label));
+            tiles.forEach((t) => g.appendChild(ResultRenderer.tile(t)));
+            strip.appendChild(g);
+        }
+        row.appendChild(strip);
+        ResultRenderer.fitStrip(row, strip);
+        return row;
+    }
+
+    /**
+     * The overlay and the frame in it, and the grid inside the frame that
+     * takes what is shown (sized by the frame); a click on the frame stays in it.
+     */
+    private static frame(): { modal: HTMLElement; frame: HTMLElement } {
+        const modal = ResultRenderer.div('re-modal-overlay re-result-overlay');
+        const box = ResultRenderer.div('re-result');
+        box.onclick = (e) => e.stopPropagation();
+        const frame = ResultRenderer.div('re-result-grid');
+        box.appendChild(frame);
+        modal.appendChild(box);
+        return { modal, frame };
+    }
+
+    private static div(className: string, text?: string): HTMLElement {
+        const d = document.createElement('div');
+        if (className) d.className = className;
+        if (text !== undefined) d.textContent = text;
+        return d;
+    }
+
+    /** The winner's hand: the closed tiles, the winning tile apart, then the melds, fitted to the row. */
+    private static handRow(state: BoardState, res: any): HTMLElement {
+        const row = ResultRenderer.div('re-result-hand');
+        const strip = ResultRenderer.div('re-result-strip');
+        const player = state.players[res.actor];
+        if (player) {
+            const hand = [...player.hand];
+            // A tsumo's winning tile is in the hand; show it apart, as a ron's.
+            if (res.actor === res.target && res.winningTile) {
+                const i = hand.indexOf(res.winningTile);
+                if (i >= 0) hand.splice(i, 1);
+            }
+            const closed = ResultRenderer.div('re-strip-group');
+            hand.forEach((t) => closed.appendChild(ResultRenderer.tile(t)));
+            strip.appendChild(closed);
+            if (res.winningTile) strip.appendChild(ResultRenderer.tile(res.winningTile));
+            if (player.melds.length > 0) {
+                const melds = ResultRenderer.div('re-strip-group');
+                player.melds.forEach((m) => HandRenderer.renderMeld(melds, m, res.actor));
+                strip.appendChild(melds);
+            }
+        }
+        row.appendChild(strip);
+        ResultRenderer.fitStrip(row, strip);
+        return row;
+    }
+
+    /** Back and forth between the results of a hand with more than one winner. */
+    private static pager(idx: number, total: number, go: (i: number) => void): HTMLElement {
+        const pager = ResultRenderer.div('re-result-pager');
+        const prev = ResultRenderer.createNavBtn(ICON_ARROW_LEFT, idx > 0);
+        prev.onclick = () => idx > 0 && go(idx - 1);
+        const next = ResultRenderer.createNavBtn(ICON_ARROW_RIGHT, idx < total - 1);
+        next.onclick = () => idx < total - 1 && go(idx + 1);
+        pager.append(prev, ResultRenderer.div('', `${idx + 1} / ${total}`), next);
+        return pager;
+    }
+
+    /**
+     * The seats where they sit at the table (the viewer's at the bottom), each
+     * with its wind and name, the change of its points (green up, red down)
+     * and its points after; the winner's framed in green, and an arrow to it
+     * from each seat that paid. Arrows are drawn once the seats are laid out (and
+     * again when they move).
+     */
+    private static seats(state: BoardState, deltas: number[], viewpoint: number, winner: number | null): HTMLElement {
+        const pc = state.players.length;
+        // Grid cells (column, row) of the seats from the viewer's, counterclockwise.
+        const cells =
+            pc === 3
+                ? [
+                      [1, 2],
+                      [2, 1],
+                      [1, 0],
+                  ]
+                : [
+                      [1, 2],
+                      [2, 1],
+                      [1, 0],
+                      [0, 1],
+                  ];
+        const at = (i: number) => cells[(i - viewpoint + pc) % pc];
+        const map = ResultRenderer.div('re-seats');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        map.appendChild(svg);
+        const cards = state.players.map((p: any, i: number) => {
+            const delta = deltas[i] ?? 0;
+            const card = ResultRenderer.div(i === winner ? 're-seat re-seat-winner' : 're-seat');
+            const [col, row] = at(i);
+            card.style.gridArea = `${row + 1} / ${col + 1}`;
+            const change = ResultRenderer.div(
+                're-seat-change',
+                delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '±0',
+            );
+            change.style.color = delta > 0 ? COLORS.accentOnDark : delta < 0 ? COLORS.error : COLORS.textMuted;
+            card.append(
+                ResultRenderer.div('re-seat-who', ResultRenderer.playerLabel(state, i)),
+                change,
+                ResultRenderer.div('re-seat-after', `${p.score + delta}`),
+            );
+            map.appendChild(card);
+            return card;
+        });
+        if (winner === null) return map;
+
+        const draw = () => {
+            const box = map.getBoundingClientRect();
+            if (!box.width) return;
+            // The screen's px per CSS px of the frame.
+            const k = box.width / map.offsetWidth;
+            const rect = (el: HTMLElement) => {
+                const r = el.getBoundingClientRect();
+                return {
+                    x: r.left - box.left + r.width / 2,
+                    y: r.top - box.top + r.height / 2,
+                    w: r.width / 2,
+                    h: r.height / 2,
+                };
+            };
+            const w = rect(cards[winner]);
+            const arrow = (p: ReturnType<typeof rect>) => {
+                const dx = w.x - p.x;
+                const dy = w.y - p.y;
+                const gap = 4 * k;
+                const out = (c: typeof p) =>
+                    Math.min(dx ? (c.w + gap) / Math.abs(dx) : 1, dy ? (c.h + gap) / Math.abs(dy) : 1);
+                const from = [p.x + dx * out(p), p.y + dy * out(p)];
+                const to = [w.x - dx * out(w), w.y - dy * out(w)];
+                const a = Math.atan2(dy, dx);
+                const head = [-0.5, 0.5].map(
+                    (d) => `${to[0] - 10 * k * Math.cos(a + d)} ${to[1] - 10 * k * Math.sin(a + d)}`,
+                );
+                return `<line x1="${from[0]}" y1="${from[1]}" x2="${to[0]}" y2="${to[1]}" stroke="${COLORS.accentOnDark}" stroke-width="${2 * k}"/><path d="M${to[0]} ${to[1]}L${head[0]}L${head[1]}z" fill="${COLORS.accentOnDark}"/>`;
+            };
+            const parts = deltas.flatMap((d, i) => (d < 0 && i !== winner ? [arrow(rect(cards[i]))] : []));
+            svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+            svg.innerHTML = parts.join('');
+        };
+        new ResizeObserver(draw).observe(map);
+        return map;
     }
 
     private static createNavBtn(svgContent: string, enabled: boolean): HTMLElement {
         const btn = document.createElement('div');
-        Object.assign(btn.style, {
-            width: '32px',
-            height: '32px',
-            cursor: enabled ? 'pointer' : 'default',
-            opacity: enabled ? '1' : '0.3',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'white',
-        });
-
-        if (!enabled) return btn;
-
-        btn.className = 'icon-btn'; // Use existing style logic for hover effects
-
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('fill', 'none');
-        svg.setAttribute('stroke', 'currentColor');
-        svg.setAttribute('stroke-width', '1.5');
-        svg.style.width = '24px';
-        svg.style.height = '24px';
-        svg.innerHTML = svgContent;
-        btn.appendChild(svg);
-
+        btn.className = enabled ? 're-nav icon-btn' : 're-nav re-nav-off';
+        btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">${svgContent}</svg>`;
         return btn;
     }
 
-    /** A player's name, or the seat wind of the round when the player has no name. */
+    /** A seat as the hand knows it, its wind, and the player's name when the log has one. */
     private static playerLabel(state: BoardState, i: number): string {
-        return state.playerNames?.[i] || `${'東南西北'[state.players[i].wind]}家`;
+        const seat = `${'東南西北'[state.players[i].wind]}家`;
+        const name = state.playerNames?.[i];
+        return name ? `${seat} ${name}` : seat;
     }
 
     /** Han of one yaku; in a yakuman win each yakuman counts 13 for each time it counts. */

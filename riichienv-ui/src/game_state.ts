@@ -822,6 +822,7 @@ export class GameState {
                                 if (prev.actor === res.actor) {
                                     // Capture hora-time conditions for WASM scoring
                                     res._horaConditions = prev._horaConditions;
+                                    res.deltas = prev.deltas;
 
                                     if (prev.pai) {
                                         res.winningTile = prev.pai;
@@ -962,24 +963,33 @@ export class GameState {
             );
 
             if (wasmResult?.is_win) {
-                // Convert WASM result to renderer format
-                let points: number;
+                // Convert WASM result to renderer format: what the payers pay in all.
                 const koCount = this.config.playerCount - 2;
-                if (!isTsumo) {
-                    points = wasmResult.ron_agari;
-                } else if (player.wind === 0) {
+                const total = (r: any): number => {
+                    if (!isTsumo) return r.ron_agari;
                     // Dealer tsumo
-                    points = wasmResult.tsumo_agari_ko * (this.config.playerCount - 1);
-                } else {
+                    if (player.wind === 0) return r.tsumo_agari_ko * (this.config.playerCount - 1);
                     // Non-dealer tsumo
-                    points = wasmResult.tsumo_agari_oya + wasmResult.tsumo_agari_ko * koCount;
-                }
+                    return r.tsumo_agari_oya + r.tsumo_agari_ko * koCount;
+                };
+                const points = total(wasmResult);
+                // The hand's value alone, without the counters, to show the counters' part apart.
+                const bare = calculateScore(
+                    tileIds,
+                    meldInputs,
+                    winTileId,
+                    doraIds,
+                    uraIds,
+                    { ...conditions, honba: 0 },
+                    this.config.ruleJson,
+                );
 
                 res.score = {
                     yakuman: wasmResult.yakuman,
                     han: wasmResult.han,
                     fu: wasmResult.fu,
                     points: points,
+                    honba_points: bare?.is_win ? points - total(bare) : 0,
                     yaku: wasmResult.yaku,
                     yaku_han: wasmResult.yaku_han,
                 };

@@ -90,16 +90,17 @@ export const COLORS = {
     tileBack: '#1f6a58',
     tileBackEdge: '#cfa860',
     // Panels over the table (results, the round list): the centre box's dark
-    // green, nearly opaque, with hairlines; the accent green and the turn's
-    // yellow as on the table, and the error red.
+    // green, nearly opaque, with hairlines; the accent green (as on a dark
+    // background) and the turn's yellow as on the table, the error red, and
+    // a lighter white for what is secondary.
     modalBackground: 'rgba(5, 22, 17, 0.94)',
     tableHeaderBackground: 'rgba(255, 255, 255, 0.06)',
     panelLine: 'rgba(255, 255, 255, 0.14)',
-    accent: '#0e6a51',
     accentOnDark: '#4cbf96',
     turn: '#ffd25e',
     turnInk: '#2a2000',
     error: '#ff6b6b',
+    textMuted: 'rgba(255, 255, 255, 0.64)',
     centerInfoBackground: 'rgba(5, 22, 17, 0.72)',
     centerInfoHover: 'rgba(5, 22, 17, 0.88)',
 

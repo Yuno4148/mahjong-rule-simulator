@@ -288,8 +288,95 @@ export const VIEWER_CSS = `
         backdrop-filter: blur(8px);
         text-align: left;
     }
-    .re-yaku-list { margin: 10px 0; padding-left: 20px; columns: 2; }
-    .re-score-display { font-size: 1.2em; text-align: center; margin-top: 15px; font-weight: bold; background: ${COLORS.accent}; padding: 8px; border-radius: 8px;}
+    /*
+     * The result of a hand: a frame of one shape (16:10) and one share of the
+     * view on every screen (its size in units of the view, cqw and cqh of the
+     * overlay); what is in it is sized by the frame (cqh: a hundredth of the
+     * frame's height, in the grid inside it), so it looks the same on every
+     * screen. Each row fits what is in it, however much: the tiles are zoomed
+     * to their row and the yaku and points take the largest size of text
+     * that fits.
+     */
+    .re-result-overlay { container-type: size; }
+    .re-result {
+        container-type: size;
+        width: min(92cqw, 148cqh);
+        aspect-ratio: 16 / 10;
+        box-sizing: border-box;
+        overflow: hidden;
+        color: #fff;
+        background: ${COLORS.modalBackground};
+        border: 1px solid ${COLORS.panelLine};
+        border-radius: 12px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.6);
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+        font-variant-numeric: tabular-nums;
+    }
+    .re-result-grid {
+        box-sizing: border-box;
+        height: 100%;
+        padding: 3.2cqh 4.3cqh;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-rows: 9.7cqh 17.3cqh minmax(0, 1fr);
+        gap: 2.7cqh 4.3cqh;
+    }
+    /* The head: ツモ or ロン, the round and its counters; the dora indicators in the rest. */
+    .re-result-head {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        gap: 3cqh;
+        min-width: 0;
+        padding-bottom: 1.5cqh;
+        border-bottom: 1px solid ${COLORS.panelLine};
+    }
+    .re-result-what { flex: none; font-size: 6cqh; font-weight: 700; line-height: 1; }
+    .re-result-round { flex: none; font-size: 3.4cqh; color: ${COLORS.textMuted}; }
+    .re-result-dora { flex: 1; align-self: stretch; min-width: 0; display: flex; justify-content: flex-end; align-items: center; overflow: hidden; }
+    .re-result-pager { flex: none; display: flex; align-items: center; gap: 1.5cqh; font-size: 3cqh; color: ${COLORS.textMuted}; }
+    .re-nav { width: 5cqh; height: 5cqh; display: flex; cursor: pointer; }
+    .re-nav-off { opacity: 0.3; cursor: default; }
+    .re-nav svg { width: 100%; height: 100%; }
+    .re-result-hand { grid-column: 1 / -1; display: flex; align-items: center; min-height: 0; min-width: 0; overflow: hidden; }
+    .re-result-strip { display: flex; align-items: flex-end; gap: 16px; flex: none; }
+    .re-strip-group { display: flex; align-items: flex-end; }
+    .re-strip-dora { align-items: center; }
+    .re-strip-label { font-size: 22px; color: ${COLORS.textMuted}; margin-right: 8px; }
+    /* Where the points come from: the yaku, then what they come to; sizes in em of the fitted text. */
+    .re-result-cause { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 0.6em; font-weight: 500; line-height: 1.4; }
+    .re-yaku, .re-value { list-style: none; padding: 0; margin: 0; }
+    .re-yaku.re-yaku-two { columns: 2; column-gap: 1em; }
+    .re-yaku li, .re-value li { display: flex; align-items: center; justify-content: space-between; gap: 0.6em; padding: 0.2em 0; break-inside: avoid; }
+    .re-yaku li { border-bottom: 1px solid ${COLORS.panelLine}; }
+    .re-value { border-top: 1px solid ${COLORS.accentOnDark}; padding-top: 0.2em; }
+    .re-value-name { display: flex; align-items: center; gap: 0.5em; color: ${COLORS.textMuted}; }
+    .re-value-name .limit-banner { margin: 0; padding: 0.1em 0.5em; border-radius: 0.3em; font-size: 0.85em; letter-spacing: 0; }
+    .re-value-hand .re-value-num { font-size: 2em; font-weight: 700; line-height: 1.1; }
+    .re-muted { color: ${COLORS.textMuted}; }
+    .re-seats { position: relative; min-height: 0; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); }
+    .re-seats svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+    .re-seat {
+        position: relative;
+        place-self: center;
+        width: 76%;
+        height: 72%;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid ${COLORS.panelLine};
+        border-radius: 1.2cqh;
+        background: rgba(255, 255, 255, 0.04);
+        line-height: 1.25;
+    }
+    .re-seat-winner { border-color: ${COLORS.accentOnDark}; }
+    .re-seat-who, .re-seat-after { font-size: 2.6cqh; color: ${COLORS.textMuted}; }
+    .re-seat-change { font-size: 4.4cqh; font-weight: 700; }
+    .re-result-draw { grid-template-rows: 9.7cqh minmax(0, 1fr); }
+    .re-result-draw .re-seats { grid-column: 1 / -1; justify-self: center; width: 70%; }
 
     .re-kyoku-table {
         width: 100%;

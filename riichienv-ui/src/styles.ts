@@ -277,6 +277,7 @@ export const VIEWER_CSS = `
      */
     .re-result-overlay { container-type: size; }
     .re-result {
+        position: relative;
         container-type: size;
         width: min(92cqw, 148cqh);
         aspect-ratio: 16 / 10;
@@ -354,6 +355,16 @@ export const VIEWER_CSS = `
     .re-seat-who, .re-seat-after { font-size: 2.6cqh; color: ${COLORS.textMuted}; }
     .re-seat-change { font-size: 4.4cqh; font-weight: 700; }
     .re-result-draw { grid-template-rows: 9.7cqh minmax(0, 1fr); }
+    /*
+     * 閉じる, as large as the playback buttons on the same screen: in the
+     * bottom right corner of the result (where the seats leave room), and of
+     * the round list (in view while the list scrolls; the list takes the
+     * table's scale, so the button undoes it below 1).
+     */
+    .re-result-close { position: absolute; right: 4.3cqh; bottom: 3.2cqh; }
+    .re-result-close .re-control { zoom: max(1, var(--table-scale, 1)); min-width: 52px; }
+    .re-modal-footer { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding-top: 12px; background: ${COLORS.modalBackground}; }
+    .re-modal-footer .re-control { zoom: max(1, calc(1 / var(--table-scale, 1))); min-width: 52px; }
     .re-result-draw .re-seats { grid-column: 1 / -1; justify-self: center; width: 70%; }
 
     .re-kyoku-table {
@@ -392,10 +403,12 @@ export const VIEWER_CSS = `
         text-transform: uppercase;
         letter-spacing: 1px;
     }
-    /* Limit hands, in the turn's yellow; yakuman larger. */
+    /*
+     * Limit hands: white letters in a white edge, as what is only shown (the
+     * turn's yellow is for what to press); yakuman larger.
+     */
     .limit-mangan, .limit-haneman, .limit-baiman, .limit-sanbaiman, .limit-yakuman {
-        background-color: ${COLORS.turn};
-        color: ${COLORS.turnInk};
+        border: 1px solid currentColor;
     }
     .limit-yakuman { 
         font-size: 1.4em;
@@ -447,7 +460,7 @@ export const VIEWER_CSS = `
         -webkit-backdrop-filter: blur(8px);
         backdrop-filter: blur(8px);
     }
-    .re-playback button {
+    .re-control {
         height: 44px;
         padding: 0 4px;
         display: flex;
@@ -463,21 +476,45 @@ export const VIEWER_CSS = `
         white-space: nowrap;
         cursor: pointer;
     }
-    .re-playback svg {
+    .re-control svg {
         width: 20px;
         height: 20px;
         flex-shrink: 0;
         fill: currentColor;
     }
-    .re-playback button:hover {
+    .re-control:hover {
         background: rgba(255, 255, 255, 0.16);
     }
-    .re-playback button:active {
+    .re-control:active {
         background: rgba(255, 255, 255, 0.26);
     }
-    .re-playback button:focus-visible {
+    .re-control:focus-visible {
         outline: 2px solid var(--accent, #0e6a51);
         outline-offset: -2px;
+    }
+    /*
+     * What to press on what is shown over the table (閉じる): filled with the
+     * turn's yellow, the color of whose move it is, as the move there is the
+     * viewer's. Nothing else there is yellow, so it stands apart from what is
+     * only shown (the seats, the yaku, the limit) and from the other controls
+     * (thin edges on a see-through face).
+     */
+    .re-control.re-primary {
+        background: ${COLORS.turn};
+        border-color: ${COLORS.turn};
+        color: ${COLORS.turnInk};
+        font-weight: 700;
+    }
+    .re-control.re-primary:hover {
+        border-color: ${COLORS.turn};
+        filter: brightness(1.08);
+    }
+    .re-control.re-primary:active {
+        filter: brightness(0.92);
+    }
+    .re-control.re-primary:focus-visible {
+        outline-color: #ffffff;
+        outline-offset: 2px;
     }
     .re-playback .auto {
         grid-column: 1 / -1;

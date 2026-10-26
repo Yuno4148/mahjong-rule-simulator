@@ -1,4 +1,5 @@
 import { createGameConfig3P, createGameConfig4P, detectPlayerCount, type GameConfig } from './config';
+import { closeButton, controlButton } from './control_button';
 import { ReplayController } from './controller';
 import { GameState } from './game_state';
 import {
@@ -138,6 +139,8 @@ export abstract class BaseViewer {
         playback.panel.append(...this.playbackButtons());
         this.viewArea.addEventListener('keydown', (e) => {
             if (e.key === 'd' || e.key === 'D') this.controller.toggleLog(this.debugPanel);
+            // Escape closes what is shown over the table, the last first.
+            if (e.key === 'Escape') Array.from(this.viewArea.querySelectorAll('.re-modal-overlay')).pop()?.remove();
         });
 
         this.controller = new ReplayController(this);
@@ -172,27 +175,20 @@ export abstract class BaseViewer {
      * (自動再生, or 一時停止 while playing).
      */
     private playbackButtons(): HTMLButtonElement[] {
-        const button = (name: string, icon: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${name}</span>`;
-            btn.onclick = () => onClick(btn);
-            return btn;
-        };
-        const auto = button('自動再生', ICON_PLAY, (btn) => this.controller.toggleAutoPlay(btn));
-        auto.className = 'auto';
+        const auto = controlButton('自動再生', ICON_PLAY, (btn) => this.controller.toggleAutoPlay(btn));
+        auto.classList.add('auto');
         auto.dataset.control = 'auto';
         auto.innerHTML =
             `<svg class="when-stopped" viewBox="0 0 24 24" aria-hidden="true">${ICON_PLAY}</svg><span class="when-stopped">自動再生</span>` +
             `<svg class="when-playing" viewBox="0 0 24 24" aria-hidden="true">${ICON_PAUSE}</svg><span class="when-playing">一時停止</span>`;
         // A turn (巡) is the next or previous draw of the player at the bottom.
         return [
-            button('前の局', ICON_PREV_ROUND, () => this.controller.prevKyoku()),
-            button('次の局', ICON_NEXT_ROUND, () => this.controller.nextKyoku()),
-            button('1巡戻る', ICON_BACK_TURN, () => this.controller.prevTurn()),
-            button('1巡進む', ICON_FORWARD_TURN, () => this.controller.nextTurn()),
-            button('1手戻る', ICON_BACK_MOVE, () => this.controller.stepBackward()),
-            button('1手進む', ICON_FORWARD_MOVE, () => this.controller.stepForward()),
+            controlButton('前の局', ICON_PREV_ROUND, () => this.controller.prevKyoku()),
+            controlButton('次の局', ICON_NEXT_ROUND, () => this.controller.nextKyoku()),
+            controlButton('1巡戻る', ICON_BACK_TURN, () => this.controller.prevTurn()),
+            controlButton('1巡進む', ICON_FORWARD_TURN, () => this.controller.nextTurn()),
+            controlButton('1手戻る', ICON_BACK_MOVE, () => this.controller.stepBackward()),
+            controlButton('1手進む', ICON_FORWARD_MOVE, () => this.controller.stepForward()),
             auto,
         ];
     }
@@ -297,6 +293,11 @@ export abstract class BaseViewer {
         });
         table.appendChild(tbody);
         content.appendChild(table);
+
+        const footer = document.createElement('div');
+        footer.className = 're-modal-footer';
+        footer.appendChild(closeButton(overlay));
+        content.appendChild(footer);
 
         overlay.appendChild(content);
         (this.viewArea || this.container).appendChild(overlay);

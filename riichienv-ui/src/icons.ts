@@ -21,3 +21,5 @@ export const ICON_PAUSE = `<path d="M6 5h4v14H6z M14 5h4v14h-4z"/>`;
 export const ICON_FORWARD_MOVE = `<path d="M9 5l9 7-9 7z M5 5h2v14H5z"/>`;
 export const ICON_FORWARD_TURN = `<path d="M3 5l9 7-9 7z M12 5l9 7-9 7z"/>`;
 export const ICON_NEXT_ROUND = `<path d="M5 5l10 7-10 7z M17 5h2v14h-2z"/>`;
+// Close (閉じる): a cross of the same weight.
+export const ICON_CLOSE = `<path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/>`;

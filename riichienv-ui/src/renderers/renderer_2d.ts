@@ -40,6 +40,10 @@ export class Renderer2D implements IRenderer {
     private playerWrappers: HTMLElement[] = [];
     private playerDivs: HTMLElement[] = [];
     private hadModal: boolean = false;
+    /** The step (event index) of the result of a hand shown last. */
+    private resultStep = -1;
+    /** The step whose result of a hand was closed: it stays closed while the view stays on that step. */
+    private closedStep = -1;
     /**
      * Elements over the view (the controls) that the drawing keeps clear of.
      * Null until they are given: the board then keeps its size, in a view of
@@ -235,12 +239,15 @@ export class Renderer2D implements IRenderer {
             (board.style as any).contentVisibility = 'hidden';
         }
 
-        // Clear modals only if we had one previously
+        // Clear modals only if we had one previously. A result of a hand that
+        // is no longer there was closed (閉じる, Escape or a click beside it).
         if (this.hadModal) {
+            if (!this.container.querySelector('.re-result-overlay')) this.closedStep = this.resultStep;
             const oldModals = this.container.querySelectorAll('.re-modal-overlay');
             oldModals.forEach((el) => el.remove());
             this.hadModal = false;
         }
+        if (state.eventIndex !== this.closedStep) this.closedStep = -1;
 
         // Update center slot content
         const center = CenterRenderer.renderCenter(state, this.onCenterClick, this.viewpoint);
@@ -410,8 +417,13 @@ export class Renderer2D implements IRenderer {
             (board.style as any).contentVisibility = '';
         }
 
-        // End Kyoku Modal
-        if (state.lastEvent && state.lastEvent.type === 'end_kyoku' && state.lastEvent.meta) {
+        // End Kyoku Modal (not again on a step where it was closed)
+        if (
+            state.lastEvent &&
+            state.lastEvent.type === 'end_kyoku' &&
+            state.lastEvent.meta &&
+            state.eventIndex !== this.closedStep
+        ) {
             let modal: HTMLElement | null = null;
 
             if (state.lastEvent.meta.ryukyoku) {
@@ -429,6 +441,7 @@ export class Renderer2D implements IRenderer {
                 };
                 this.container.appendChild(modal);
                 this.hadModal = true;
+                this.resultStep = state.eventIndex;
             }
         }
 

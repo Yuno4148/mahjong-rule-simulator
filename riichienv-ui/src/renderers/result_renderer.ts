@@ -1,4 +1,5 @@
 import { COLORS, RYUKYOKU_REASONS, YAKU_MAP } from '../constants';
+import { closeButton } from '../control_button';
 import { ICON_ARROW_LEFT, ICON_ARROW_RIGHT } from '../icons';
 import type { BoardState } from '../types';
 import { HandRenderer } from './hand_renderer';
@@ -187,14 +188,17 @@ export class ResultRenderer {
 
     /**
      * The overlay and the frame in it, and the grid inside the frame that
-     * takes what is shown (sized by the frame); a click on the frame stays in it.
+     * takes what is shown (sized by the frame), with 閉じる in its bottom
+     * right corner; a click on the frame stays in it.
      */
     private static frame(): { modal: HTMLElement; frame: HTMLElement } {
         const modal = ResultRenderer.div('re-modal-overlay re-result-overlay');
         const box = ResultRenderer.div('re-result');
         box.onclick = (e) => e.stopPropagation();
         const frame = ResultRenderer.div('re-result-grid');
-        box.appendChild(frame);
+        const close = ResultRenderer.div('re-result-close');
+        close.appendChild(closeButton(modal));
+        box.append(frame, close);
         modal.appendChild(box);
         return { modal, frame };
     }

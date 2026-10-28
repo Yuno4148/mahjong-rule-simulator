@@ -1,8 +1,8 @@
-import { createGameConfig4P, createLayoutConfig4P, type GameConfig } from '../config';
+import { createGameConfig4P, type GameConfig } from '../config';
 import { GameState } from '../game_state';
-import { LiveViewer } from '../live_viewer';
 import { TileRenderer } from '../renderers/tile_renderer';
 import type { MjaiEvent, PlayerConfig } from '../types';
+import { Viewer } from '../viewer';
 import { getWasm } from '../wasm/loader';
 import type { Game } from '../wasm/pkg/riichienv_wasm';
 import { ACTION_LABELS, buttonActions, discardFor, type LegalAction, randomAction } from './actions';
@@ -13,16 +13,23 @@ interface SeatObservation {
     new_events: MjaiEvent[];
 }
 
-const GAME_MODES: [string, string][] = [
+export const GAME_MODES: [string, string][] = [
     ['4p-half', '半荘戦'],
     ['4p-east', '東風戦'],
     ['4p-single', '1局'],
 ];
 
-const SEATS = ['東家', '南家', '西家', '北家'];
+export const SEATS = ['東家', '南家', '西家', '北家'];
 
-/** Height of the tabs and the settings above the table, kept free when fitting the table. */
-const PAGE_TOP_HEIGHT = 120;
+/** What a game is played with, from the game preparation (see SetupScreen). */
+export interface GameSettings {
+    ruleJson: string;
+    /** One of GAME_MODES. */
+    mode: string;
+    seat: number;
+    /** The wall's number; null for a new one each game. */
+    seed: number | null;
+}
 
 /** Pause after the random players act, so their moves can be followed. */
 const RANDOM_PLAYER_DELAY_MS = 300;
@@ -36,15 +43,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * of each round all hands are opened to show the result.
  */
 export class PracticeScreen {
-    private viewer: LiveViewer;
+    private viewer: Viewer;
     private board: HTMLElement;
     private prompt: HTMLElement;
     private actions: HTMLElement;
     private result: HTMLElement;
-    private ruleLabel: HTMLElement;
-    private modeSelect: HTMLSelectElement;
-    private seatSelect: HTMLSelectElement;
-    private seedInput: HTMLInputElement;
+    private settings: GameSettings | null = null;
 
     private game: Game | null = null;
     /** Increases with every new game, so that an old game's loop stops. */
@@ -57,44 +61,8 @@ export class PracticeScreen {
     private legal: LegalAction[] = [];
     private resolveChoice: ((action: LegalAction) => void) | null = null;
 
-    constructor(
-        root: HTMLElement,
-        private currentRule: () => { json: string | null; name: string },
-    ) {
+    constructor(root: HTMLElement) {
         root.replaceChildren();
-
-        const bar = el('div');
-        bar.className = 'toolbar';
-        this.modeSelect = el('select');
-        for (const [value, label] of GAME_MODES) {
-            const opt = el('option', label);
-            opt.value = value;
-            this.modeSelect.append(opt);
-        }
-        this.seatSelect = el('select');
-        SEATS.forEach((label, seat) => {
-            const opt = el('option', label);
-            opt.value = String(seat);
-            this.seatSelect.append(opt);
-        });
-        this.seedInput = el('input');
-        this.seedInput.type = 'number';
-        this.seedInput.min = '0';
-        this.seedInput.placeholder = 'ランダム';
-        const start = el('button', '対局を始める');
-        start.onclick = () => this.start();
-        this.ruleLabel = el('span');
-        this.ruleLabel.className = 'rule-name';
-        bar.append(
-            el('label', '対局の長さ'),
-            this.modeSelect,
-            el('label', '自分の席'),
-            this.seatSelect,
-            el('label', '牌山の番号'),
-            this.seedInput,
-            start,
-            this.ruleLabel,
-        );
 
         this.prompt = el('div');
         this.prompt.className = 'prompt';
@@ -111,51 +79,37 @@ export class PracticeScreen {
         this.result.className = 'final-result';
         this.result.hidden = true;
 
-        root.append(bar, this.result, this.board);
-        const layout = createLayoutConfig4P();
-        this.viewer = new LiveViewer(this.board.id, {
-            // The table only: no side bar.
-            layout: { ...layout, contentWidth: layout.viewAreaSize, contentHeight: layout.viewAreaSize },
-            heightOffset: PAGE_TOP_HEIGHT,
-            debug: false,
-        });
+        root.append(this.result, this.board);
+        // The log viewer's screen, frozen: no playback panel, no round list,
+        // no change of seat and no keys; the game moves it on (pushEvent).
+        this.viewer = Viewer.fromElement(this.board, [], undefined, undefined, true);
         // The action buttons sit on the table above the user's hand
         // (the viewer clears the container when it is created).
         this.board.append(controls);
-        this.refreshRule();
     }
 
-    /** Show the rule the next game will use. */
-    refreshRule() {
-        const rule = this.currentRule();
-        this.ruleLabel.textContent = rule.json ? `ルール：${rule.name}` : 'ルールが使えません';
-    }
-
-    private start() {
-        const rule = this.currentRule();
-        if (!rule.json) {
-            this.setPrompt('ルールが使えません');
-            return;
-        }
-        const seed = this.seedInput.value === '' ? Math.floor(Math.random() * 2 ** 32) : Number(this.seedInput.value);
+    /** Start a game with `settings` (the game preparation's). */
+    start(settings: GameSettings) {
+        this.stop();
+        this.settings = settings;
+        const seed = settings.seed ?? Math.floor(Math.random() * 2 ** 32);
         const wasm = getWasm()!;
         let game: Game;
         try {
-            game = new wasm.Game(this.modeSelect.value, BigInt(seed), rule.json);
+            game = new wasm.Game(settings.mode, BigInt(seed), settings.ruleJson);
         } catch (e) {
             this.setPrompt(`対局を作れませんでした：${e}`);
             return;
         }
-        this.runId++;
-        this.resolveChoice = null;
+        this.setPrompt('');
         this.game?.free();
         this.game = game;
-        this.human = Number(this.seatSelect.value);
-        const ruleObject = JSON.parse(rule.json);
+        this.human = settings.seat;
+        const ruleObject = JSON.parse(settings.ruleJson);
         this.config = {
             ...createGameConfig4P(),
             defaultScores: Array(4).fill(ruleObject.starting_score),
-            ruleJson: rule.json,
+            ruleJson: settings.ruleJson,
         };
         this.players = [0, 1, 2, 3].map(() => ({ name: '' }));
         this.seatState = new GameState([], this.config, this.players);
@@ -163,7 +117,6 @@ export class PracticeScreen {
         this.viewer.renderer.viewpoint = this.human;
         this.board.dataset.human = String(this.human);
         this.result.hidden = true;
-        this.ruleLabel.textContent = `ルール：${rule.name}　牌山の番号：${seed}`;
         this.play(game, this.runId).catch((e) => this.setPrompt(`対局を続けられませんでした：${e}`));
     }
 
@@ -174,8 +127,7 @@ export class PracticeScreen {
             const obs: SeatObservation = game.observe(human);
             for (const event of obs.new_events) {
                 shown++;
-                this.seatState.appendEvent(event);
-                this.viewer.update();
+                this.viewer.pushEvent(event);
                 if (event.type === 'end_kyoku') {
                     await this.showRoundResult(game, shown, run);
                     if (run !== this.runId) return;
@@ -303,7 +255,7 @@ export class PracticeScreen {
             downloadText(`practice-${stamp}.jsonl`, `${log.join('\n')}\n`, 'application/jsonl');
         };
         const again = el('button', 'もう一度');
-        again.onclick = () => this.start();
+        again.onclick = () => this.start(this.settings!);
         const buttons = el('div');
         buttons.className = 'toolbar';
         buttons.append(save, again);
@@ -311,6 +263,13 @@ export class PracticeScreen {
         this.result.hidden = false;
         this.actions.replaceChildren();
         this.result.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    /** Stop the game being played (leaving the screen, or starting another). */
+    stop() {
+        this.runId++;
+        this.resolveChoice = null;
+        this.actions.replaceChildren();
     }
 
     private setPrompt(text: string) {

@@ -227,6 +227,12 @@ export abstract class BaseViewer {
         }
     }
 
+    /** Add an event that has just happened (a game being played) and show the table after it. */
+    pushEvent(event: MjaiEvent) {
+        this.gameState.appendEvent(event);
+        this.update();
+    }
+
     showRoundSelector() {
         const pc = this.gameState.config.playerCount;
 

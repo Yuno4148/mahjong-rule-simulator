@@ -1,17 +1,15 @@
 # RiichiEnv UI
 
-A standalone, web-based UI for RiichiEnv featuring 2D/3D replay viewers and a live game viewer.
+A standalone, web-based UI for RiichiEnv featuring 2D/3D replay viewers, which also show a game as it is played.
 
 ## Structure
 
 - `src/`: TypeScript source code.
-  - `src/index.ts`: Entry point. Exports `Viewer`, `Viewer3D`, `LiveViewer`, `RiichiViewer`.
+  - `src/index.ts`: Entry point. Exports `Viewer`, `Viewer3D`, `RiichiViewer`.
   - `src/riichi_viewer.ts`: High-level API (`RiichiViewer.mount()`) with event system.
   - `src/base_viewer.ts`: Abstract base class shared by `Viewer` (2D) and `Viewer3D`.
   - `src/viewer.ts`: 2D replay viewer.
   - `src/viewer_3d.ts`: 3D replay viewer (the 2D viewer with `renderer_3d.ts`, sized to the space it is given).
-  - `src/live_viewer.ts`: Live game viewer (incremental event processing).
-  - `src/live_controller.ts`: Keyboard/UI controller for live mode.
   - `src/game_state.ts`: Game state management with WASM-accelerated wait calculation.
   - `src/config.ts`: Layout configuration for 3P/4P games.
   - `src/renderers/`: Renderer implementations.
@@ -87,7 +85,6 @@ When loaded via `<script src="dist/viewer.js">`, the following globals are avail
 - `window.RiichiViewer` - High-level API
 - `window.RiichiEnvViewer` - 2D viewer (`Viewer`)
 - `window.RiichiEnv3DViewer` - 3D viewer (`Viewer3D`)
-- `window.RiichiEnvLiveViewer` - Live viewer (`LiveViewer`)
 
 ```javascript
 // 3D viewer
@@ -97,14 +94,14 @@ new RiichiEnv3DViewer('container-id', events);
 new RiichiEnvViewer('container-id', events);
 ```
 
-### LiveViewer
+### A game as it is played
 
-The `LiveViewer` class supports real-time game visualization by accepting events incrementally:
+A viewer shows a game as it is played when its events are added one at a time with `pushEvent`. Frozen (the fifth argument of `fromElement`), it has no playback panel, round list, change of seat or keys, so the table moves only with the game (the app's game screen):
 
 ```typescript
-import { LiveViewer } from 'riichienv-ui';
+import { Viewer } from 'riichienv-ui';
 
-const viewer = new LiveViewer(container, { viewpoint: 0 });
+const viewer = Viewer.fromElement(container, [], undefined, 0, true);
 viewer.pushEvent({ type: 'start_kyoku', ... });
 viewer.pushEvent({ type: 'tsumo', ... });
 ```

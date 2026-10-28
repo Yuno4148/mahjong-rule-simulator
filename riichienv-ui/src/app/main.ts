@@ -1,26 +1,48 @@
 import { initWasm } from '../wasm/loader';
+import { el } from './dom';
 import { PracticeScreen } from './practice';
 import { RuleEditor } from './rule_editor';
+import { SetupScreen } from './setup';
 
-/** Entry of app.html: the screens of the simulator (docs/design.md section 8.3). */
+/**
+ * Entry of app.html: the menu and the screens it opens (docs/design.md
+ * section 8.3). The game preparation and the rule settings go back to it with
+ * メニューへ; 対局を始める brings the game (the log viewer) to the front.
+ */
 async function main() {
     await initWasm();
 
+    const section = (name: string) => document.querySelector<HTMLElement>(`[data-screen="${name}"]`)!;
     const screens = document.querySelectorAll<HTMLElement>('[data-screen]');
-    const tabs = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
-    const show = (name: string) => {
-        screens.forEach((s) => (s.hidden = s.dataset.screen !== name));
-        tabs.forEach((t) => t.setAttribute('aria-pressed', String(t.dataset.tab === name)));
-    };
-    tabs.forEach((t) => (t.onclick = () => show(t.dataset.tab!)));
+    const setup = new SetupScreen(section('setup'));
+    const practice = new PracticeScreen(section('practice'));
+    new RuleEditor(section('rule'));
 
-    const editor = new RuleEditor(document.querySelector<HTMLElement>('[data-screen="rule"]')!);
-    const practice = new PracticeScreen(document.querySelector<HTMLElement>('[data-screen="practice"]')!, () => ({
-        json: editor.ruleJson(),
-        name: editor.displayName(),
-    }));
-    editor.onChange = () => practice.refreshRule();
-    show('rule');
+    const show = (name: string) => {
+        if (name !== 'practice') practice.stop();
+        if (name === 'setup') setup.refresh();
+        screens.forEach((s) => (s.hidden = s.dataset.screen !== name));
+    };
+    for (const name of ['setup', 'rule']) {
+        const back = el('button', 'メニューへ');
+        back.onclick = () => show('menu');
+        const screen = section(name);
+        let bar = screen.querySelector<HTMLElement>(':scope > .toolbar');
+        if (!bar) {
+            bar = el('div');
+            bar.className = 'toolbar';
+            screen.prepend(bar);
+        }
+        bar.prepend(back);
+    }
+    section('menu')
+        .querySelectorAll<HTMLButtonElement>('[data-go]')
+        .forEach((b) => (b.onclick = () => show(b.dataset.go!)));
+    setup.onStart = (settings) => {
+        show('practice');
+        practice.start(settings);
+    };
+    show('menu');
 }
 
 main().catch((e) => {

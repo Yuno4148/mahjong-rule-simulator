@@ -14,7 +14,7 @@ RiichiEnv（https://github.com/smly/RiichiEnv 、コミット `479c1fa`、Apache
 | Python 用の部品（Rust） | `riichienv-python/` | 本体を Python から呼ぶ口（PyO3） |
 | Python のパッケージ | `src/riichienv/` | Python から使う `riichienv` パッケージ |
 | WASM 用の部品（Rust） | `riichienv-wasm/` | 本体をブラウザから呼ぶ口（wasm-bindgen） |
-| GUI（TypeScript） | `riichienv-ui/` | ルールの設定、練習、牌譜の閲覧の画面 |
+| GUI（TypeScript） | `riichienv-ui/` | メニュー、対局の準備、ルールの設定、練習、牌譜の閲覧の画面 |
 
 学習コードは Python 用の部品を、GUI は WASM 用の部品を通して、同じ本体のルール設定と対局処理を使う。牌譜は MJAI の形でやり取りする。
 
@@ -217,7 +217,7 @@ RiichiEnv の GUI（`riichienv-ui`、TypeScript）を土台にし、アーティ
 | 動作確認 | 利用者が確認する |
 | 牌譜の閲覧 | メニューの「牌譜を見る」から開く。牌譜（MJAI 形式・天鳳 JSON）を読み込んで再生する。ルールを選び、役と点数の表示に使う。各家の向聴・待ちを表示する |
 
-画面の文言は日本語にそろえる。練習と動作確認は四人打ちで行う。牌譜の閲覧は、RiichiEnv の GUI と同じく三人打ちの牌譜も表示できる。
+対局の準備とルールの設定の画面は、左上の「メニューへ」でメニューに戻る。画面の文言は日本語にそろえる。練習と動作確認は四人打ちで行う。牌譜の閲覧は、RiichiEnv の GUI と同じく三人打ちの牌譜も表示できる。
 
 練習画面の細部は次のとおりとする。
 

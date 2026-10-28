@@ -202,17 +202,72 @@
         }
 
         /* Frame */
-        header {
-            padding: 12px 24px 0;
-        }
-
-        header .tabs {
-            display: inline-flex;
-        }
-
         main {
             padding: 16px 24px 24px;
             max-width: 1100px;
+        }
+
+        /*
+         * The menu: what to do, one under another in the order of how often
+         * it is done, in the middle of the window; 対局する, what the app is
+         * opened for, the largest.
+         */
+        .menu:not([hidden]) {
+            min-height: calc(100dvh - 40px);
+            display: grid;
+            align-content: center;
+            justify-content: center;
+            gap: 12px;
+        }
+
+        .menu button {
+            width: min(24rem, 80vw);
+            padding: 12px;
+            font-size: 16px;
+        }
+
+        .menu button.main {
+            padding: 20px;
+            font-size: 22px;
+            font-weight: 700;
+        }
+
+        /*
+         * The game preparation: what the game is played with, then
+         * 対局を始める, in the middle of the window below メニューへ, as the
+         * menu.
+         */
+        [data-screen="setup"]:not([hidden]) {
+            min-height: calc(100dvh - 40px);
+            display: grid;
+            grid-template-rows: auto 1fr;
+        }
+
+        .setup {
+            align-self: center;
+            display: grid;
+            grid-template-columns: max-content min(16rem, 50vw);
+            justify-content: center;
+            gap: 12px 16px;
+            align-items: center;
+        }
+
+        .setup label {
+            color: var(--muted);
+        }
+
+        .setup select,
+        .setup input {
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        .setup button {
+            grid-column: 2;
+            justify-self: start;
+            padding: 10px 24px;
+            font-size: 15px;
+            font-weight: 700;
         }
 
         .toolbar {
@@ -226,12 +281,6 @@
         .toolbar label {
             color: var(--muted);
             font-size: 12px;
-        }
-
-        .rule-name {
-            color: var(--muted);
-            font-size: 12px;
-            margin-left: 8px;
         }
 
         /* Rule settings */
@@ -334,6 +383,14 @@
             transform: translateY(-8px);
         }
 
+        /* The game: the log viewer's screen alone, black outside the table as on the viewer's page. */
+        [data-screen="practice"]:not([hidden]) {
+            position: fixed;
+            inset: 0;
+            overflow-y: auto;
+            background: #000;
+        }
+
         #practice-board {
             position: relative;
         }
@@ -348,7 +405,8 @@
             left: 0;
             right: 0;
             bottom: 15%;
-            z-index: 1000;
+            /* Over the result the viewer shows over the table (z-index 2000). */
+            z-index: 2001;
             display: flex;
             flex-wrap: wrap;
             gap: 8px;
@@ -401,9 +459,10 @@
             display: block;
         }
 
+        /* The game's result, above the viewer, as far in from the window's edges as the page's frame. */
         .final-result {
             max-width: 640px;
-            margin-bottom: 16px;
+            margin: 16px 24px;
             padding: 16px;
             background: var(--panel);
             border: 1px solid var(--line);
@@ -451,10 +510,6 @@
         }
 
         @media (max-width: 640px) {
-            header {
-                padding: 12px 16px 0;
-            }
-
             main {
                 padding: 16px;
             }
@@ -467,15 +522,15 @@
 </head>
 
 <body>
-    <header>
-        <div class="segmented tabs">
-            <button data-tab="rule">ルールの設定</button>
-            <button data-tab="practice">練習</button>
-        </div>
-    </header>
     <main>
-        <section data-screen="rule" hidden></section>
+        <section data-screen="menu" class="menu" hidden>
+            <button class="primary main" data-go="setup">対局する</button>
+            <button>牌譜を見る</button>
+            <button data-go="rule">ルールの設定</button>
+        </section>
+        <section data-screen="setup" hidden></section>
         <section data-screen="practice" hidden></section>
+        <section data-screen="rule" hidden></section>
     </main>
     <script src="dist/app.js"></script>
 </body>

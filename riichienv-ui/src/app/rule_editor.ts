@@ -13,6 +13,57 @@ function loadSaved(): Record<string, Rule> {
     }
 }
 
+/** A rule to choose: a preset or a rule saved in this browser. */
+export interface RuleChoice {
+    /** `preset:<name>` or `saved:<name>`. */
+    key: string;
+    label: string;
+    /** The rule as GameRule JSON. */
+    json: () => string;
+}
+
+/** The rules to choose from: the presets, then the rules saved in this browser. */
+export function ruleChoices(): { label: string; rules: RuleChoice[] }[] {
+    const wasm = getWasm()!;
+    const presets = wasm.rule_preset_names().map((name) => ({
+        key: `preset:${name}`,
+        label: PRESET_LABELS[name] ?? name,
+        json: () => wasm.rule_preset(name),
+    }));
+    const saved = Object.entries(loadSaved()).map(([name, rule]) => ({
+        key: `saved:${name}`,
+        label: name,
+        json: () => JSON.stringify(rule),
+    }));
+    return [
+        { label: 'プリセット', rules: presets },
+        { label: '保存したルール', rules: saved },
+    ].filter((group) => group.rules.length > 0);
+}
+
+/** Fill `select` with the rules to choose from (see ruleChoices), with `selected` chosen. */
+export function fillRuleSelect(select: HTMLSelectElement, selected: string) {
+    select.replaceChildren();
+    for (const group of ruleChoices()) {
+        const optgroup = el('optgroup');
+        optgroup.label = group.label;
+        for (const rule of group.rules) {
+            const opt = el('option', rule.label);
+            opt.value = rule.key;
+            optgroup.append(opt);
+        }
+        select.append(optgroup);
+    }
+    select.value = selected;
+}
+
+/** The rule to choose by its key (see RuleChoice), if there is one. */
+export function ruleChoice(key: string): RuleChoice | undefined {
+    return ruleChoices()
+        .flatMap((group) => group.rules)
+        .find((rule) => rule.key === key);
+}
+
 function storeSaved(rules: Record<string, Rule>): boolean {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(rules));
@@ -25,18 +76,16 @@ function storeSaved(rules: Record<string, Rule>): boolean {
 /**
  * The rule settings screen: the 30 items as on/off, choices and numbers,
  * the presets, rules saved in the browser, and JSON export and import.
- * The engine checks every change (`rule_normalize`); `onChange` tells the
- * other screens about the rule.
+ * The engine checks every change (`rule_normalize`). Saved rules are chosen
+ * in the game preparation (see ruleChoices).
  */
 export class RuleEditor {
     /** The rule in the form, as GameRule JSON. */
     rule: Rule = {};
     /** Name of the preset or saved rule the form started from. */
     name = '';
-    modified = false;
     /** Why the engine cannot use the rule, or null. */
     error: string | null = null;
-    onChange: (() => void) | null = null;
 
     private source: HTMLSelectElement;
     private status: HTMLElement;
@@ -91,47 +140,13 @@ export class RuleEditor {
         this.loadSource('preset:renmei');
     }
 
-    /** The rule as JSON for the engine, or null when it cannot be used. */
-    ruleJson(): string | null {
-        return this.error ? null : JSON.stringify(this.rule);
-    }
-
-    displayName(): string {
-        return this.modified ? `${this.name}（変更あり）` : this.name;
-    }
-
     private refreshSources(selected: string) {
-        this.source.replaceChildren();
-        const presets = el('optgroup');
-        presets.label = 'プリセット';
-        for (const name of getWasm()!.rule_preset_names()) {
-            const opt = el('option', PRESET_LABELS[name] ?? name);
-            opt.value = `preset:${name}`;
-            presets.append(opt);
-        }
-        this.source.append(presets);
-        const saved = Object.keys(loadSaved());
-        if (saved.length > 0) {
-            const group = el('optgroup');
-            group.label = '保存したルール';
-            for (const name of saved) {
-                const opt = el('option', name);
-                opt.value = `saved:${name}`;
-                group.append(opt);
-            }
-            this.source.append(group);
-        }
-        this.source.value = selected;
+        fillRuleSelect(this.source, selected);
     }
 
     private loadSource(value: string) {
-        const [kind, name] = [value.slice(0, value.indexOf(':')), value.slice(value.indexOf(':') + 1)];
-        if (kind === 'preset') {
-            this.setRule(getWasm()!.rule_preset(name), PRESET_LABELS[name] ?? name);
-        } else {
-            const rule = loadSaved()[name];
-            if (rule) this.setRule(JSON.stringify(rule), name);
-        }
+        const rule = ruleChoice(value);
+        if (rule) this.setRule(rule.json(), rule.label);
     }
 
     /** Load GameRule JSON into the form. Returns false when the engine rejects it. */
@@ -145,7 +160,6 @@ export class RuleEditor {
         }
         this.rule = JSON.parse(normalized);
         this.name = name;
-        this.modified = false;
         this.error = null;
         for (const fill of this.fillers) fill();
         this.changed(false);
@@ -154,7 +168,6 @@ export class RuleEditor {
 
     private changed(edited: boolean) {
         if (edited) {
-            this.modified = true;
             try {
                 getWasm()!.rule_normalize(JSON.stringify(this.rule));
                 this.error = null;
@@ -163,7 +176,6 @@ export class RuleEditor {
             }
         }
         this.showMessage(this.error ? `このルールは使えません：${this.error}` : '', !!this.error);
-        this.onChange?.();
     }
 
     private showMessage(text: string, isError: boolean) {
@@ -189,7 +201,6 @@ export class RuleEditor {
         }
         this.refreshSources(`saved:${name}`);
         this.name = name;
-        this.modified = false;
         this.changed(false);
     }
 

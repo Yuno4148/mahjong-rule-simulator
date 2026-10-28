@@ -572,6 +572,97 @@
             font-weight: 700;
         }
 
+        /*
+         * The saved games: the list in the middle of the window's width, below
+         * メニュー; a game opens below it in the log viewer, black outside the
+         * table as on the viewer's page.
+         */
+        [data-screen="logs"]:not([hidden]) {
+            position: fixed;
+            inset: 0;
+            overflow-y: auto;
+            background: var(--bg);
+        }
+
+        .log-top {
+            padding: 16px 24px 24px;
+        }
+
+        .log-list table {
+            margin: 0 auto;
+            border-collapse: collapse;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Words at the left; the points, figures, at the right. */
+        .log-list th,
+        .log-list td {
+            padding: 8px 16px;
+            border-bottom: 1px solid var(--line);
+            text-align: left;
+        }
+
+        .log-list th:first-child,
+        .log-list td:first-child {
+            padding-left: 0;
+        }
+
+        .log-list th:last-child,
+        .log-list td:last-child {
+            padding-right: 0;
+            text-align: right;
+        }
+
+        /* A heading puts the games in its column's order; ▲ / ▼ marks that column and the way. */
+        .log-list th {
+            color: var(--muted);
+            font-size: var(--fs-note);
+            font-weight: 500;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .log-list th[aria-sort] {
+            color: var(--ink);
+        }
+
+        .log-list tr.out {
+            visibility: collapse;
+        }
+
+        /* The row picking games out: one choice under each heading that can. */
+        .log-list .picks th {
+            padding-top: 0;
+            cursor: default;
+        }
+
+        .log-list .sort-mark {
+            margin-left: 4px;
+            visibility: hidden;
+        }
+
+        .log-list th[aria-sort] .sort-mark {
+            visibility: visible;
+        }
+
+        /* The games, what this screen is for, in the largest step; a game opens when pressed. */
+        .log-list td {
+            font-size: var(--fs-main);
+            line-height: 1.2;
+            cursor: pointer;
+        }
+
+        /* With a mouse, the row under it lights up (a touch leaves no hover behind). */
+        @media (hover: hover) {
+            .log-list tr:hover td {
+                background: var(--panel2);
+            }
+        }
+
+        .log-board {
+            background: #000;
+        }
+
         @media (max-width: 640px) {
             main {
                 padding: 16px;
@@ -588,12 +679,13 @@
     <main>
         <section data-screen="menu" class="menu" hidden>
             <button class="primary main" data-go="setup">対局する</button>
-            <button>牌譜を見る</button>
+            <button data-go="logs">牌譜を見る</button>
             <button data-go="rule">ルールの設定</button>
         </section>
         <section data-screen="setup" hidden></section>
         <section data-screen="practice" hidden></section>
         <section data-screen="rule" hidden></section>
+        <section data-screen="logs" hidden></section>
     </main>
     <script src="dist/app.js"></script>
 </body>

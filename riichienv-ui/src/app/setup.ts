@@ -1,5 +1,6 @@
 import { el } from './dom';
-import { GAME_MODES, type GameSettings, SEATS } from './practice';
+import { GAME_MODES, SEATS } from './games';
+import type { GameSettings } from './practice';
 import { fillRuleSelect, ruleChoice } from './rule_editor';
 
 /**

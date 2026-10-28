@@ -1,5 +1,6 @@
 import { initWasm } from '../wasm/loader';
 import { el } from './dom';
+import { LogScreen } from './logs';
 import { PracticeScreen } from './practice';
 import { RuleEditor } from './rule_editor';
 import { SetupScreen } from './setup';
@@ -17,10 +18,12 @@ async function main() {
     const setup = new SetupScreen(section('setup'));
     const practice = new PracticeScreen(section('practice'));
     new RuleEditor(section('rule'));
+    const logs = new LogScreen(section('logs'));
 
     const show = (name: string) => {
         if (name !== 'practice') practice.stop();
         if (name === 'setup') setup.refresh();
+        if (name === 'logs') logs.refresh();
         screens.forEach((s) => (s.hidden = s.dataset.screen !== name));
     };
     for (const name of ['setup', 'rule']) {
@@ -39,6 +42,7 @@ async function main() {
         .querySelectorAll<HTMLButtonElement>('[data-go]')
         .forEach((b) => (b.onclick = () => show(b.dataset.go!)));
     practice.onMenu = () => show('menu');
+    logs.onMenu = () => show('menu');
     setup.onStart = (settings) => {
         show('practice');
         practice.start(settings);

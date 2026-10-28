@@ -15,6 +15,9 @@ export interface SavedGame {
     /** The whole log, one MJAI event a line. */
     log: string[];
     done: boolean;
+    /** The user's place and points once the game is over; null before. */
+    rank: number | null;
+    points: number | null;
 }
 
 const DB_NAME = 'mahjong-rule-simulator';
@@ -27,6 +30,21 @@ function openDb(): Promise<IDBDatabase> {
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
     });
+}
+
+/** The saved games, the latest first. */
+export async function listGames(): Promise<SavedGame[]> {
+    const db = await openDb();
+    try {
+        const games = await new Promise<SavedGame[]>((resolve, reject) => {
+            const request = db.transaction(STORE).objectStore(STORE).getAll();
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        return games.sort((a, b) => b.started.localeCompare(a.started));
+    } finally {
+        db.close();
+    }
 }
 
 /** Save `game`, in place of what was saved of it before. */

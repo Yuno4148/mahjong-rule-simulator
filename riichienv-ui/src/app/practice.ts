@@ -8,20 +8,13 @@ import type { Game } from '../wasm/pkg/riichienv_wasm';
 import { ACTION_LABELS, buttonActions, discardFor, type LegalAction, randomAction } from './actions';
 import { el } from './dom';
 import { type SavedGame, saveGame } from './game_store';
+import { modeName, SEATS } from './games';
 import { type Settlement, settlementRows } from './settlement';
 
 interface SeatObservation {
     legal_actions: LegalAction[];
     new_events: MjaiEvent[];
 }
-
-export const GAME_MODES: [string, string][] = [
-    ['4p-half', '半荘戦'],
-    ['4p-east', '東風戦'],
-    ['4p-single', '1局'],
-];
-
-export const SEATS = ['東家', '南家', '西家', '北家'];
 
 /** What a game is played with, from the game preparation (see SetupScreen). */
 export interface GameSettings {
@@ -32,6 +25,25 @@ export interface GameSettings {
     seat: number;
     /** The wall's number; null for a new one each game. */
     seed: number | null;
+}
+
+/** The table's settings for a game under `ruleJson`: the rule's starting scores, and no players' names. */
+export function tableSettings(ruleJson: string): { config: GameConfig; players: PlayerConfig[] } {
+    return {
+        config: {
+            ...createGameConfig4P(),
+            defaultScores: Array(4).fill(JSON.parse(ruleJson).starting_score),
+            ruleJson,
+        },
+        players: [0, 1, 2, 3].map(() => ({ name: '' })),
+    };
+}
+
+/** A game's whole log (one MJAI event a line) in the log viewer with its playback, seen from `seat`. */
+export function logViewer(container: HTMLElement, log: string[], seat: number, ruleJson: string): Viewer {
+    const { config, players } = tableSettings(ruleJson);
+    const events = log.map((line) => JSON.parse(line));
+    return Viewer.fromElement(container, events, undefined, seat, false, config, undefined, players);
 }
 
 /** Pause after the random players act, so their moves can be followed. */
@@ -156,15 +168,11 @@ export class PracticeScreen {
             seed,
             log: [],
             done: false,
+            rank: null,
+            points: null,
         };
         this.human = settings.seat;
-        const ruleObject = JSON.parse(settings.ruleJson);
-        this.config = {
-            ...createGameConfig4P(),
-            defaultScores: Array(4).fill(ruleObject.starting_score),
-            ruleJson: settings.ruleJson,
-        };
-        this.players = [0, 1, 2, 3].map(() => ({ name: '' }));
+        ({ config: this.config, players: this.players } = tableSettings(settings.ruleJson));
         this.seatState = new GameState([], this.config, this.players);
         this.viewer.destroy();
         this.viewer = this.gameViewer();
@@ -172,6 +180,8 @@ export class PracticeScreen {
         this.viewer.renderer.viewpoint = this.human;
         this.board.dataset.human = String(this.human);
         this.result.hidden = true;
+        // Saved from its start, so that a game left at any time is in the list.
+        this.save();
         this.play(game, this.runId).catch((e) => this.setPrompt(`対局を続けられませんでした：${e}`));
     }
 
@@ -205,6 +215,8 @@ export class PracticeScreen {
                 if (run !== this.runId) return;
             }
             game.step(JSON.stringify(actions));
+            // After each of the user's moves: leaving the page cannot be relied on to save.
+            if (human in actions) this.save();
         }
         this.showFinalResult(game);
     }
@@ -293,10 +305,9 @@ export class PracticeScreen {
         next.onclick = () => this.start(settings);
         const menu = el('button', 'メニュー');
         menu.onclick = () => this.onMenu?.();
-        const mode = GAME_MODES.find(([value]) => value === settings.mode)?.[1] ?? settings.mode;
         const panel = resultPanel(
             {
-                heading: `${settings.ruleName}・${mode}`,
+                heading: `${settings.ruleName}・${modeName(settings.mode)}`,
                 scores: game.scores(),
                 ranks: game.ranks(),
                 points: game.points(),
@@ -313,18 +324,8 @@ export class PracticeScreen {
 
     /** The finished game's whole log in the log viewer, below the result. */
     private review(game: Game) {
-        const log = game.mjai_log().map((line) => JSON.parse(line));
         this.viewer.destroy();
-        this.viewer = Viewer.fromElement(
-            this.board,
-            log,
-            undefined,
-            this.human,
-            false,
-            this.config,
-            undefined,
-            this.players,
-        );
+        this.viewer = logViewer(this.board, game.mjai_log(), this.human, this.settings!.ruleJson);
         this.board.classList.add('review');
         this.board.scrollIntoView({ behavior: 'smooth' });
     }
@@ -333,9 +334,15 @@ export class PracticeScreen {
     private save() {
         const game = this.game;
         if (!this.saved || !game) return;
-        saveGame({ ...this.saved, log: game.mjai_log(), done: game.done() }).catch(() =>
-            this.setPrompt('対局を保存できませんでした'),
-        );
+        const seat = this.saved.seat;
+        const done = game.done();
+        saveGame({
+            ...this.saved,
+            log: game.mjai_log(),
+            done,
+            rank: done ? game.ranks()[seat] : null,
+            points: done ? game.points()[seat] : null,
+        }).catch(() => this.setPrompt('対局を保存できませんでした'));
     }
 
     /** Stop the game being played (leaving the screen, or starting another). */

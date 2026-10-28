@@ -6,7 +6,9 @@ import { Viewer } from '../viewer';
 import { getWasm } from '../wasm/loader';
 import type { Game } from '../wasm/pkg/riichienv_wasm';
 import { ACTION_LABELS, buttonActions, discardFor, type LegalAction, randomAction } from './actions';
-import { downloadText, el } from './dom';
+import { el } from './dom';
+import { type SavedGame, saveGame } from './game_store';
+import { type Settlement, settlementRows } from './settlement';
 
 interface SeatObservation {
     legal_actions: LegalAction[];
@@ -24,6 +26,7 @@ export const SEATS = ['東家', '南家', '西家', '北家'];
 /** What a game is played with, from the game preparation (see SetupScreen). */
 export interface GameSettings {
     ruleJson: string;
+    ruleName: string;
     /** One of GAME_MODES. */
     mode: string;
     seat: number;
@@ -37,18 +40,48 @@ const RANDOM_PLAYER_DELAY_MS = 300;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The game's result: how it was settled under its rule (see settlementRows),
+ * under the rule's name and the game's length; then `buttons`.
+ */
+function resultPanel(s: Settlement, buttons: HTMLElement[]): HTMLElement {
+    const table = el('table');
+    const head = el('tr');
+    for (const h of ['順位', '席', '持ち点', '素点', '順位点', 'ポイント']) head.append(el('th', h));
+    table.append(head);
+    for (const r of settlementRows(s)) {
+        const row = el('tr');
+        if (r.seat === s.human) row.className = 'me';
+        for (const text of [r.rank, SEATS[r.seat], r.score, r.base, r.rankPoints, r.points]) row.append(el('td', text));
+        table.append(row);
+    }
+    const bar = el('div');
+    bar.className = 'toolbar';
+    bar.append(...buttons);
+    const panel = el('div');
+    panel.className = 'final-result';
+    panel.append(el('h2', s.heading), table, bar);
+    return panel;
+}
+
+/**
  * The practice screen: the user plays one seat against three random players
  * (docs/design.md section 8.3). The game runs in the engine (WASM); the board
  * shows the user's own log, where other players' hands are hidden. At the end
- * of each round all hands are opened to show the result.
+ * of each round all hands are opened to show the result. Every game is saved
+ * as it is played (see game_store).
  */
 export class PracticeScreen {
+    onMenu: (() => void) | null = null;
+
     private viewer: Viewer;
     private board: HTMLElement;
+    private controls: HTMLElement;
     private prompt: HTMLElement;
     private actions: HTMLElement;
     private result: HTMLElement;
     private settings: GameSettings | null = null;
+    /** The game being played as saved, without its log. */
+    private saved: SavedGame | null = null;
 
     private game: Game | null = null;
     /** Increases with every new game, so that an old game's loop stops. */
@@ -68,24 +101,34 @@ export class PracticeScreen {
         this.prompt.className = 'prompt';
         this.actions = el('div');
         this.actions.className = 'action-buttons';
-        const controls = el('div');
-        controls.className = 'practice-controls';
-        controls.append(this.prompt, this.actions);
+        this.controls = el('div');
+        this.controls.className = 'practice-controls';
+        this.controls.append(this.prompt, this.actions);
 
         this.board = el('div');
         this.board.id = 'practice-board';
         this.board.onclick = (e) => this.onBoardClick(e);
         this.result = el('div');
-        this.result.className = 'final-result';
+        this.result.className = 'final-result-area';
         this.result.hidden = true;
 
         root.append(this.result, this.board);
-        // The log viewer's screen, frozen: no playback panel, no round list,
-        // no change of seat and no keys; the game moves it on (pushEvent).
-        this.viewer = Viewer.fromElement(this.board, [], undefined, undefined, true);
-        // The action buttons sit on the table above the user's hand
-        // (the viewer clears the container when it is created).
-        this.board.append(controls);
+        this.viewer = this.gameViewer();
+        // Leaving the page keeps the game as far as it has gone.
+        window.addEventListener('pagehide', () => this.save());
+    }
+
+    /**
+     * The table of a game: the log viewer's screen, frozen (no playback
+     * panel, round list, change of seat or keys); the game moves it on
+     * (pushEvent). The action buttons sit on it above the user's hand (the
+     * viewer clears the container when it is created).
+     */
+    private gameViewer(): Viewer {
+        const viewer = Viewer.fromElement(this.board, [], undefined, undefined, true);
+        this.board.classList.remove('review');
+        this.board.append(this.controls);
+        return viewer;
     }
 
     /** Start a game with `settings` (the game preparation's). */
@@ -104,6 +147,16 @@ export class PracticeScreen {
         this.setPrompt('');
         this.game?.free();
         this.game = game;
+        this.saved = {
+            started: new Date().toISOString(),
+            ruleName: settings.ruleName,
+            rule: settings.ruleJson,
+            mode: settings.mode,
+            seat: settings.seat,
+            seed,
+            log: [],
+            done: false,
+        };
         this.human = settings.seat;
         const ruleObject = JSON.parse(settings.ruleJson);
         this.config = {
@@ -113,6 +166,8 @@ export class PracticeScreen {
         };
         this.players = [0, 1, 2, 3].map(() => ({ name: '' }));
         this.seatState = new GameState([], this.config, this.players);
+        this.viewer.destroy();
+        this.viewer = this.gameViewer();
         this.viewer.gameState = this.seatState;
         this.viewer.renderer.viewpoint = this.human;
         this.board.dataset.human = String(this.human);
@@ -129,6 +184,7 @@ export class PracticeScreen {
                 shown++;
                 this.viewer.pushEvent(event);
                 if (event.type === 'end_kyoku') {
+                    this.save();
                     await this.showRoundResult(game, shown, run);
                     if (run !== this.runId) return;
                 }
@@ -228,45 +284,63 @@ export class PracticeScreen {
         });
     }
 
+    /** The game's result (see resultPanel), with what to do next. */
     private showFinalResult(game: Game) {
-        const scores = game.scores();
-        const ranks = game.ranks();
-        const points = game.points();
-        const table = el('table');
-        const head = el('tr');
-        for (const h of ['席', '点数', '順位', 'ポイント']) head.append(el('th', h));
-        table.append(head);
-        for (let seat = 0; seat < 4; seat++) {
-            const row = el('tr');
-            if (seat === this.human) row.className = 'me';
-            const p = points[seat];
-            row.append(
-                el('td', SEATS[seat]),
-                el('td', scores[seat].toLocaleString()),
-                el('td', `${ranks[seat]}位`),
-                el('td', `${p > 0 ? '+' : ''}${p.toFixed(1)}`),
-            );
-            table.append(row);
-        }
-        const save = el('button', '牌譜を保存（MJAI 形式）');
-        const log = game.mjai_log();
-        save.onclick = () => {
-            const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-            downloadText(`practice-${stamp}.jsonl`, `${log.join('\n')}\n`, 'application/jsonl');
-        };
-        const again = el('button', 'もう一度');
-        again.onclick = () => this.start(this.settings!);
-        const buttons = el('div');
-        buttons.className = 'toolbar';
-        buttons.append(save, again);
-        this.result.replaceChildren(el('h2', '対局の結果'), table, buttons);
+        const settings = this.settings!;
+        const log = el('button', '牌譜');
+        log.onclick = () => this.review(game);
+        const next = el('button', '次の対局');
+        next.onclick = () => this.start(settings);
+        const menu = el('button', 'メニュー');
+        menu.onclick = () => this.onMenu?.();
+        const mode = GAME_MODES.find(([value]) => value === settings.mode)?.[1] ?? settings.mode;
+        const panel = resultPanel(
+            {
+                heading: `${settings.ruleName}・${mode}`,
+                scores: game.scores(),
+                ranks: game.ranks(),
+                points: game.points(),
+                returnScore: JSON.parse(settings.ruleJson).return_score,
+                human: this.human,
+            },
+            [log, next, menu],
+        );
+        this.result.replaceChildren(panel);
         this.result.hidden = false;
         this.actions.replaceChildren();
         this.result.scrollIntoView({ behavior: 'smooth' });
     }
 
+    /** The finished game's whole log in the log viewer, below the result. */
+    private review(game: Game) {
+        const log = game.mjai_log().map((line) => JSON.parse(line));
+        this.viewer.destroy();
+        this.viewer = Viewer.fromElement(
+            this.board,
+            log,
+            undefined,
+            this.human,
+            false,
+            this.config,
+            undefined,
+            this.players,
+        );
+        this.board.classList.add('review');
+        this.board.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    /** Save the game being played as far as it has gone. */
+    private save() {
+        const game = this.game;
+        if (!this.saved || !game) return;
+        saveGame({ ...this.saved, log: game.mjai_log(), done: game.done() }).catch(() =>
+            this.setPrompt('対局を保存できませんでした'),
+        );
+    }
+
     /** Stop the game being played (leaving the screen, or starting another). */
     stop() {
+        this.save();
         this.runId++;
         this.resolveChoice = null;
         this.actions.replaceChildren();

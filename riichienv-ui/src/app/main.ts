@@ -38,6 +38,7 @@ async function main() {
     section('menu')
         .querySelectorAll<HTMLButtonElement>('[data-go]')
         .forEach((b) => (b.onclick = () => show(b.dataset.go!)));
+    practice.onMenu = () => show('menu');
     setup.onStart = (settings) => {
         show('practice');
         practice.start(settings);

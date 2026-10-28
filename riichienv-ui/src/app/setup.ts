@@ -60,6 +60,7 @@ export class SetupScreen {
         if (!rule) return;
         this.onStart?.({
             ruleJson: rule.json(),
+            ruleName: rule.label,
             mode: this.modeSelect.value,
             seat: Number(this.seatSelect.value),
             seed: this.seedInput.value === '' ? null : Number(this.seedInput.value),

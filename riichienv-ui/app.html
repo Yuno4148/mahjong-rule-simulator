@@ -13,9 +13,17 @@
         /*
          * Design standard (docs/design.md section 8): the colors and fonts of the
          * three-player log viewer; spacing on a 4px scale (4, 8, 12, 16, 24, 32);
-         * radius 8 for controls, 12 for panels, 22 for the table.
+         * radius 8 for controls, 12 for panels, 22 for the table. Text sizes are
+         * fixed by the device, not by the window: those below on the phone and
+         * the tablet; on a PC, seen from farther away, a step larger (below).
          */
         :root {
+            --fs-note: 12px;
+            --fs-control: 13px;
+            --fs-body: 14px;
+            --fs-start: 15px;
+            --fs-large: 16px;
+            --fs-main: 22px;
             --bg: #edf1ee;
             --panel: #ffffff;
             --panel2: #f5f8f6;
@@ -43,6 +51,22 @@
                 --err: #ff7b6c;
                 --err-bg: #3a1d19;
                 color-scheme: dark;
+            }
+        }
+
+        /*
+         * A PC (operated with a mouse): body text at the browser's standard
+         * 16px, the other sizes as many times larger (16 / 14), so the steps
+         * between them stay; a narrow PC window keeps them.
+         */
+        @media (hover: hover) and (pointer: fine) {
+            :root {
+                --fs-note: 14px;
+                --fs-control: 15px;
+                --fs-body: 16px;
+                --fs-start: 17px;
+                --fs-large: 18px;
+                --fs-main: 25px;
             }
         }
 
@@ -74,14 +98,14 @@
             margin: 0;
             background: var(--bg);
             color: var(--ink);
-            font: 14px/1.6 var(--f-ui);
+            font: var(--fs-body)/1.6 var(--f-ui);
         }
 
         /* Controls */
         button,
         select,
         input {
-            font: 500 13px var(--f-ui);
+            font: 500 var(--fs-control) var(--f-ui);
             color: var(--ink);
             background: var(--panel);
             border: 1px solid var(--line);
@@ -202,9 +226,9 @@
         }
 
         /* Frame */
+        /* The screens take the window's width; each places its content in it. */
         main {
             padding: 16px 24px 24px;
-            max-width: 1100px;
         }
 
         /*
@@ -223,12 +247,12 @@
         .menu button {
             width: min(24rem, 80vw);
             padding: 12px;
-            font-size: 16px;
+            font-size: var(--fs-large);
         }
 
         .menu button.main {
             padding: 20px;
-            font-size: 22px;
+            font-size: var(--fs-main);
             font-weight: 700;
         }
 
@@ -266,7 +290,7 @@
             grid-column: 2;
             justify-self: start;
             padding: 10px 24px;
-            font-size: 15px;
+            font-size: var(--fs-start);
             font-weight: 700;
         }
 
@@ -280,7 +304,7 @@
 
         .toolbar label {
             color: var(--muted);
-            font-size: 12px;
+            font-size: var(--fs-note);
         }
 
         /* Rule settings */
@@ -299,7 +323,10 @@
             background: var(--err-bg);
         }
 
+        /* The items' names in one column, as wide as the longest of them. */
         .rule-form {
+            display: grid;
+            grid-template-columns: max-content 1fr;
             background: var(--panel);
             border: 1px solid var(--line);
             border-radius: 12px;
@@ -307,8 +334,9 @@
         }
 
         .rule-item {
+            grid-column: 1 / -1;
             display: grid;
-            grid-template-columns: 240px 1fr;
+            grid-template-columns: subgrid;
             gap: 8px 16px;
             align-items: center;
             padding: 12px 16px;
@@ -327,7 +355,7 @@
             display: inline-block;
             width: 28px;
             color: var(--muted);
-            font: 500 12px var(--f-ui);
+            font: 500 var(--fs-note) var(--f-ui);
             font-variant-numeric: tabular-nums;
         }
 
@@ -346,7 +374,7 @@
 
         .field-label {
             color: var(--muted);
-            font-size: 12px;
+            font-size: var(--fs-note);
         }
 
         .uma {
@@ -367,7 +395,7 @@
 
         .uma-table span {
             color: var(--muted);
-            font-size: 12px;
+            font-size: var(--fs-note);
         }
 
         .uma-table span:nth-child(5n+1) {
@@ -395,8 +423,11 @@
             position: relative;
         }
 
-        /* The result of a hand closes with 次の局へ, so it has no 閉じる of its own. */
-        #practice-board .re-result-close {
+        /*
+         * While a game is played, the result of a hand closes with 次の局へ, so
+         * it has no 閉じる of its own; looking back on the game (.review), it has.
+         */
+        #practice-board:not(.review) .re-result-close {
             display: none;
         }
 
@@ -440,7 +471,7 @@
             display: inline-flex;
             gap: 2px;
             align-items: center;
-            font-size: 16px;
+            font-size: var(--fs-large);
             font-weight: 700;
             padding: 10px 20px;
             border-radius: 999px;
@@ -459,10 +490,16 @@
             display: block;
         }
 
-        /* The game's result, above the viewer, as far in from the window's edges as the page's frame. */
+        /* The game's result in the middle of the window, above the viewer. */
+        .final-result-area {
+            min-height: 100%;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+        }
+
         .final-result {
-            max-width: 640px;
-            margin: 16px 24px;
+            width: fit-content;
             padding: 16px;
             background: var(--panel);
             border: 1px solid var(--line);
@@ -471,7 +508,7 @@
 
         .final-result h2 {
             margin: 0 0 8px;
-            font-size: 16px;
+            font-size: var(--fs-large);
         }
 
         .final-result table {
@@ -481,27 +518,53 @@
             font-variant-numeric: tabular-nums;
         }
 
+        /*
+         * Columns: the place and the seat read as words, at the left; the
+         * figures at the right, so their decimal points line up. The table's
+         * outer edges are the heading's and the buttons'.
+         */
         .final-result th,
         .final-result td {
-            padding: 8px;
+            padding: 8px 16px;
             border-bottom: 1px solid var(--line);
             text-align: right;
         }
 
+        .final-result th:first-child,
+        .final-result td:first-child {
+            padding-left: 0;
+        }
+
+        .final-result th:last-child,
+        .final-result td:last-child {
+            padding-right: 0;
+        }
+
         .final-result th {
             color: var(--muted);
-            font-size: 12px;
+            font-size: var(--fs-note);
             font-weight: 500;
         }
 
+        /*
+         * The ranks, scores and points: what this screen is for, in the largest
+         * step, with the line height of figures rather than of running text.
+         */
         .final-result td {
+            font-size: var(--fs-main);
+            line-height: 1.2;
             font-variant-numeric: tabular-nums;
         }
 
-        .final-result th:first-child,
-        .final-result td:first-child {
+        .final-result th:nth-child(-n + 2),
+        .final-result td:nth-child(-n + 2) {
             text-align: left;
-            font-family: var(--f-ui);
+        }
+
+        /* What to do next, at the bottom right, where the eye ends. */
+        .final-result .toolbar {
+            justify-content: flex-end;
+            margin-bottom: 0;
         }
 
         .final-result tr.me td {
@@ -514,7 +577,7 @@
                 padding: 16px;
             }
 
-            .rule-item {
+            .rule-form {
                 grid-template-columns: 1fr;
             }
         }

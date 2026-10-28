@@ -194,10 +194,12 @@ export class RiichiViewer {
 
     // Events
     on<K extends keyof ViewerEventMap>(event: K, handler: EventHandler<ViewerEventMap[K]>): void {
-        if (!this._listeners[event]) {
-            this._listeners[event] = new Set();
+        // The listeners of the one event K, so that a set of K's handlers can be put in.
+        const listeners: { [P in K]?: Set<EventHandler<ViewerEventMap[P]>> } = this._listeners;
+        if (!listeners[event]) {
+            listeners[event] = new Set();
         }
-        (this._listeners[event] as Set<EventHandler<ViewerEventMap[K]>>).add(handler);
+        (listeners[event] as Set<EventHandler<ViewerEventMap[K]>>).add(handler);
     }
 
     off<K extends keyof ViewerEventMap>(event: K, handler: EventHandler<ViewerEventMap[K]>): void {

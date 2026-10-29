@@ -105,6 +105,8 @@ export class PracticeScreen {
     private seatState: GameState = new GameState([]);
     private legal: LegalAction[] = [];
     private resolveChoice: ((action: LegalAction) => void) | null = null;
+    /** Waits for the result of a hand to be closed (see resultClosed). */
+    private resultWatch: MutationObserver | null = null;
 
     constructor(root: HTMLElement) {
         root.replaceChildren();
@@ -138,7 +140,6 @@ export class PracticeScreen {
      */
     private gameViewer(): Viewer {
         const viewer = Viewer.fromElement(this.board, [], undefined, undefined, true);
-        this.board.classList.remove('review');
         this.board.append(this.controls);
         return viewer;
     }
@@ -267,7 +268,7 @@ export class PracticeScreen {
         }
     }
 
-    /** Open all hands at the end of a round, and wait until the user goes on. */
+    /** Open all hands at the end of a round, and wait until the result is closed. */
     private async showRoundResult(game: Game, shown: number, run: number) {
         // The whole log and the user's own log have the same events in the same order.
         const events = game
@@ -278,21 +279,29 @@ export class PracticeScreen {
         opened.jumpTo(opened.events.length);
         this.viewer.gameState = opened;
         this.viewer.update();
-        await this.waitNext(game.done() ? '対局の結果を見る' : '次の局へ');
+        await this.resultClosed();
         if (run !== this.runId || game.done()) return;
         this.viewer.gameState = this.seatState;
         this.viewer.update();
     }
 
-    private waitNext(label: string): Promise<void> {
+    /**
+     * Wait until the result of the hand the viewer shows over the table is
+     * closed: it is shown, and then gone (閉じる, or a click beside it).
+     */
+    private resultClosed(): Promise<void> {
         return new Promise((resolve) => {
-            const btn = el('button', label);
-            this.resolveChoice = null;
-            btn.onclick = () => {
-                this.actions.replaceChildren();
-                resolve();
-            };
-            this.actions.replaceChildren(btn);
+            let shown = false;
+            this.resultWatch = new MutationObserver(() => {
+                if (this.board.querySelector('.re-result-overlay')) {
+                    shown = true;
+                } else if (shown) {
+                    this.resultWatch?.disconnect();
+                    this.resultWatch = null;
+                    resolve();
+                }
+            });
+            this.resultWatch.observe(this.board, { childList: true, subtree: true });
         });
     }
 
@@ -326,7 +335,6 @@ export class PracticeScreen {
     private review(game: Game) {
         this.viewer.destroy();
         this.viewer = logViewer(this.board, game.mjai_log(), this.human, this.settings!.ruleJson);
-        this.board.classList.add('review');
         this.board.scrollIntoView({ behavior: 'smooth' });
     }
 
@@ -350,6 +358,8 @@ export class PracticeScreen {
         this.save();
         this.runId++;
         this.resolveChoice = null;
+        this.resultWatch?.disconnect();
+        this.resultWatch = null;
         this.actions.replaceChildren();
     }
 

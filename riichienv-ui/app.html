@@ -423,21 +423,12 @@
             position: relative;
         }
 
-        /*
-         * While a game is played, the result of a hand closes with 次の局へ, so
-         * it has no 閉じる of its own; looking back on the game (.review), it has.
-         */
-        #practice-board:not(.review) .re-result-close {
-            display: none;
-        }
-
         .practice-controls {
             position: absolute;
             left: 0;
             right: 0;
             bottom: 15%;
-            /* Over the result the viewer shows over the table (z-index 2000). */
-            z-index: 2001;
+            z-index: 1000;
             display: flex;
             flex-wrap: wrap;
             gap: 8px;

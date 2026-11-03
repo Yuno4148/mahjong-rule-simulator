@@ -92,11 +92,10 @@ export class Renderer2D implements IRenderer {
     }
 
     /**
-     * Fit the board to the view (once keepClearOf has been called): as large
-     * as the view allows, centred, with the margin of the 2D view around it
-     * (viewAreaSize against boardSize), and the width of the controls kept
-     * free on both sides so that they never cover it. Renderer3D fits its
-     * table instead.
+     * Fit the board to the view (once keepClearOf has been called): the board
+     * itself as large as the view allows, with no margin around it, centred,
+     * and the width of the controls kept free on both sides so that they
+     * never cover it. Renderer3D fits its table instead.
      */
     protected fitView() {
         const board = this.boardElement;
@@ -108,7 +107,7 @@ export class Renderer2D implements IRenderer {
         const scale = this.settleScale(
             width,
             height,
-            ({ inset }) => Math.min(height, width - 2 * inset) / this.layout.viewAreaSize,
+            ({ inset }) => Math.min(height, width - 2 * inset) / this.layout.boardSize,
         );
         board.style.transform = `translate(-50%, -50%) scale(${scale})`;
         this.fittedKey = key;

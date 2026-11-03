@@ -1,4 +1,4 @@
-import type { Viewer } from '../viewer';
+import type { BaseViewer } from '../base_viewer';
 import { el } from './dom';
 import { listGames, type SavedGame } from './game_store';
 import { COLUMNS, choices, isPicked, type ListOrder, sortGames } from './log_list';
@@ -16,7 +16,7 @@ export class LogScreen {
 
     private list: HTMLElement;
     private board: HTMLElement;
-    private viewer: Viewer | null = null;
+    private viewer: BaseViewer | null = null;
     private games: SavedGame[] = [];
     private order: ListOrder = { column: 0, ascending: false };
     /** What each column picks the games out by (null: all of them). */

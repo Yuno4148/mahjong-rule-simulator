@@ -1,8 +1,9 @@
+import type { BaseViewer } from '../base_viewer';
 import { createGameConfig4P, type GameConfig } from '../config';
 import { GameState } from '../game_state';
 import { TileRenderer } from '../renderers/tile_renderer';
+import { RiichiViewer } from '../riichi_viewer';
 import type { MjaiEvent, PlayerConfig } from '../types';
-import { Viewer } from '../viewer';
 import { getWasm } from '../wasm/loader';
 import type { Game } from '../wasm/pkg/riichienv_wasm';
 import { ACTION_LABELS, buttonActions, discardFor, type LegalAction, randomAction } from './actions';
@@ -39,11 +40,35 @@ export function tableSettings(ruleJson: string): { config: GameConfig; players: 
     };
 }
 
+/**
+ * The log viewer on `container`, by the one entry the game being played and
+ * the saved games both open it with (RiichiViewer): seen from `seat`, with the
+ * table's settings of `ruleJson`, frozen for a game being played; in 2D until
+ * the viewer's switch between 2D and 3D is used.
+ */
+export function openViewer(
+    container: HTMLElement,
+    log: MjaiEvent[],
+    { seat, ruleJson, freeze = false }: { seat?: number; ruleJson?: string; freeze?: boolean },
+): BaseViewer {
+    const table = ruleJson ? tableSettings(ruleJson) : undefined;
+    return RiichiViewer.mount(container, {
+        log,
+        renderer: '2d',
+        perspective: seat,
+        freeze,
+        config: table?.config,
+        players: table?.players,
+    }).viewer;
+}
+
 /** A game's whole log (one MJAI event a line) in the log viewer with its playback, seen from `seat`. */
-export function logViewer(container: HTMLElement, log: string[], seat: number, ruleJson: string): Viewer {
-    const { config, players } = tableSettings(ruleJson);
-    const events = log.map((line) => JSON.parse(line));
-    return Viewer.fromElement(container, events, undefined, seat, false, config, undefined, players);
+export function logViewer(container: HTMLElement, log: string[], seat: number, ruleJson: string): BaseViewer {
+    return openViewer(
+        container,
+        log.map((line) => JSON.parse(line)),
+        { seat, ruleJson },
+    );
 }
 
 /** Pause after the random players act, so their moves can be followed. */
@@ -85,7 +110,7 @@ function resultPanel(s: Settlement, buttons: HTMLElement[]): HTMLElement {
 export class PracticeScreen {
     onMenu: (() => void) | null = null;
 
-    private viewer: Viewer;
+    private viewer: BaseViewer;
     private board: HTMLElement;
     private controls: HTMLElement;
     private prompt: HTMLElement;
@@ -133,13 +158,14 @@ export class PracticeScreen {
     }
 
     /**
-     * The table of a game: the log viewer's screen, frozen (no playback
-     * panel, round list, change of seat or keys); the game moves it on
+     * The table of a game: the log viewer, opened as the saved games open it
+     * (openViewer), frozen (no playback panel, round list, change of seat or
+     * keys; its switch between 2D and 3D stays); the game moves it on
      * (pushEvent). The action buttons sit on it above the user's hand (the
      * viewer clears the container when it is created).
      */
-    private gameViewer(): Viewer {
-        const viewer = Viewer.fromElement(this.board, [], undefined, undefined, true);
+    private gameViewer(): BaseViewer {
+        const viewer = openViewer(this.board, [], { freeze: true });
         this.board.append(this.controls);
         return viewer;
     }

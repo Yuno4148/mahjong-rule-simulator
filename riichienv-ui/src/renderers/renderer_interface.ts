@@ -22,4 +22,7 @@ export interface IRenderer {
 
     /** Optional: from now on fit the drawing to the view, clear of the elements over it (the controls). */
     keepClearOf?(elements: HTMLElement[]): void;
+
+    /** Optional: take the drawing out of the view (the viewer changes its renderer, or closes). */
+    destroy?(): void;
 }

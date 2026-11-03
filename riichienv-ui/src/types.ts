@@ -1,3 +1,5 @@
+import type { GameConfig } from './config';
+
 export interface MjaiEvent {
     type: string;
     actor?: number;
@@ -59,11 +61,14 @@ export interface PlayerConfig {
 
 export interface ViewerOptions {
     log: MjaiEvent[];
+    /** How the table is drawn until the viewer's switch is used (the last choice with it wins). */
     renderer?: '2d' | '3d';
     perspective?: number;
     freeze?: boolean;
     initialPosition?: { kyoku?: number; step?: number };
     players?: PlayerConfig[];
+    /** The table's settings (the rule, the starting scores); by the player count when not given. */
+    config?: GameConfig;
 }
 
 export interface ViewerPosition {

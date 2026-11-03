@@ -29,11 +29,42 @@ export interface ClearRects {
 const SCALE_ROUNDS = 4;
 const SCALE_SETTLED = 0.01;
 
+/**
+ * Hand of the bottom seat (the viewpoint), in 2D and in 3D alike: drawn apart
+ * from the table at the bottom of the view, as wide as the view allows but at
+ * most HAND_MAX_SHARE of its height (as tall as the hand of the reference,
+ * Mahjong Soul); the table takes the height above it. HAND_MARGIN, around
+ * it, is in the units of the 2D board and takes the hand's scale.
+ */
+export const HAND_MARGIN = 8;
+export const HAND_MAX_SHARE = 0.13;
+/** The bottom seat's hand row on the board (closed tiles, drawn tile and melds), in board px from its centre. */
+export interface HandRow {
+    left: number;
+    right: number;
+    bottom: number;
+    height: number;
+}
+/** The bottom seat's hand on the screen: its scale, its row's bottom on the board, and the height and margin it takes. */
+export interface HandFit {
+    s: number;
+    bottom: number;
+    /** Height it takes on the screen, with its margin. */
+    height: number;
+    margin: number;
+}
+
 export class Renderer2D implements IRenderer {
     container: HTMLElement;
     protected boardElement: HTMLElement | null = null;
     private layout: LayoutConfig;
     viewpoint: number = 0;
+    /** Draws the board again when the view's size changes (see keepClearOf). */
+    private resizeObserver: ResizeObserver | null = null;
+    /** The layer over the view that holds the bottom seat's hand, apart from the board (see placeHand). */
+    private handLayer: HTMLElement | null = null;
+    /** The bottom seat's hand on the screen, as the view was last fitted (see fitHand). */
+    protected handFit: HandFit | null = null;
 
     // Persistent DOM slots to avoid full destruction/rebuild
     private centerSlot: HTMLElement | null = null;
@@ -82,35 +113,120 @@ export class Renderer2D implements IRenderer {
      * when its size changes.
      */
     keepClearOf(elements: HTMLElement[]) {
-        if (this.clearOf === null) {
-            new ResizeObserver(() => {
+        if (this.resizeObserver === null) {
+            this.resizeObserver = new ResizeObserver(() => {
                 if (this.lastState) this.render(this.lastState);
-            }).observe(this.container);
+            });
+            this.resizeObserver.observe(this.container);
         }
         this.clearOf = elements;
         this.fittedKey = '';
     }
 
+    /** Take the drawing out of the view (the viewer changes its renderer, or closes). */
+    destroy() {
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
+        this.boardElement?.remove();
+        this.boardElement = null;
+        this.handLayer?.remove();
+        this.handLayer = null;
+        this.lastState = null;
+    }
+
     /**
-     * Fit the board to the view (once keepClearOf has been called): the board
-     * itself as large as the view allows, with no margin around it, centred,
-     * and the width of the controls kept free on both sides so that they
-     * never cover it. Renderer3D fits its table instead.
+     * Fit the board to the view (once keepClearOf has been called): the
+     * bottom seat's hand at the bottom of the view (fitHand, placeHand), and
+     * above it the board itself as large as the room allows, with no margin
+     * around it, centred, the width of the controls kept free on both sides
+     * so that they never cover it. Renderer3D fits its table instead.
      */
     protected fitView() {
         const board = this.boardElement;
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
         if (!board || this.clearOf === null || !width || !height) return;
-        const key = JSON.stringify([width, height]);
-        if (this.fittedKey === key) return;
-        const scale = this.settleScale(
-            width,
-            height,
-            ({ inset }) => Math.min(height, width - 2 * inset) / this.layout.boardSize,
+        const hand = this.bottomHand(board);
+        const row = hand ? this.handRow(board, hand) : null;
+        const key = JSON.stringify([width, height, row]);
+        if (this.fittedKey !== key) {
+            const scale = this.settleScale(width, height, ({ inset }) => {
+                const fit = row ? this.fitHand(row, width - 2 * inset, height) : null;
+                this.handFit = fit;
+                return Math.min(height - (fit ? fit.height : 0), width - 2 * inset) / this.layout.boardSize;
+            });
+            board.style.top = `${(height - (this.handFit?.height ?? 0)) / 2}px`;
+            board.style.transform = `translate(-50%, -50%) scale(${scale})`;
+            this.fittedKey = key;
+        }
+        if (hand && this.handFit) this.placeHand(board, hand, this.handFit);
+    }
+
+    /** The hand of the bottom seat (the viewpoint) on the board. */
+    protected bottomHand(board: HTMLElement): HTMLElement | null {
+        return board.querySelector<HTMLElement>(`[data-player="${this.viewpoint}"]`);
+    }
+
+    /**
+     * The row of the bottom seat's hand on the board (closed tiles, drawn
+     * tile and melds, in the order and spacing of the board), in board px
+     * from its centre.
+     */
+    protected handRow(board: HTMLElement, hand: HTMLElement): HandRow {
+        const size = this.layout.boardSize;
+        const box = board.getBoundingClientRect();
+        const scale = box.width / size;
+        const row = hand.getBoundingClientRect();
+        const round = (v: number) => Math.round(v * 10) / 10;
+        return {
+            left: round((row.left - box.left) / scale - size / 2),
+            right: round((row.right - box.left) / scale - size / 2),
+            bottom: round((row.bottom - box.top) / scale - size / 2),
+            height: round(row.height / scale),
+        };
+    }
+
+    /**
+     * The scale of the hand row on the screen: as wide as `width` (the view's,
+     * less the controls in its corners) allows with the 13 dealt tiles centred
+     * as on the board, but no taller than HAND_MAX_SHARE of the view, a tile
+     * standing `top` of its face's height taller on the screen (the top drawn
+     * above the face in 3D).
+     */
+    protected fitHand(row: HandRow, width: number, height: number, top = 0): HandFit {
+        const standing = row.height * (1 + top);
+        const s = Math.min(
+            width / 2 / (Math.max(-row.left, row.right) + HAND_MARGIN),
+            (HAND_MAX_SHARE * height) / (standing + HAND_MARGIN),
         );
-        board.style.transform = `translate(-50%, -50%) scale(${scale})`;
-        this.fittedKey = key;
+        return { s, bottom: row.bottom, height: (standing + HAND_MARGIN) * s, margin: HAND_MARGIN * s };
+    }
+
+    /**
+     * Move the bottom seat's hand from the board to the layer over the view,
+     * at its scale there (`fit`): its tiles as far from the board's centre
+     * line as on the board, times that scale, and its row's bottom fit.margin
+     * above the bottom of the view, as Renderer3D draws it.
+     */
+    private placeHand(board: HTMLElement, hand: HTMLElement, fit: HandFit) {
+        if (!this.handLayer) {
+            this.handLayer = document.createElement('div');
+            this.handLayer.className = 're-hand-layer';
+            this.container.appendChild(this.handLayer);
+        }
+        const view = this.container.getBoundingClientRect();
+        const box = board.getBoundingClientRect();
+        const row = hand.getBoundingClientRect();
+        const scale = box.width / this.layout.boardSize;
+        const centre = box.left + box.width / 2;
+        Object.assign(hand.style, {
+            left: `${centre - view.left + ((row.left - centre) / scale) * fit.s}px`,
+            top: `${view.height - fit.margin - (row.height / scale) * fit.s}px`,
+            bottom: 'auto',
+            transformOrigin: '0 0',
+            transform: `scale(${fit.s})`,
+        });
+        this.handLayer.replaceChildren(hand);
     }
 
     /**
@@ -225,6 +341,8 @@ export class Renderer2D implements IRenderer {
     render(state: BoardState, debugPanel?: HTMLElement) {
         this.lastState = state;
         const pc = state.playerCount;
+        // The hand placed apart last time goes; this one's is laid out on the board first.
+        this.handLayer?.replaceChildren();
 
         // Ensure persistent DOM structure exists
         this.ensureBoardStructure(pc);

@@ -56,7 +56,7 @@ export class RiichiViewer {
                 initialStep,
                 options.perspective,
                 options.freeze ?? false,
-                undefined,
+                options.config,
                 undefined,
                 options.players,
             );
@@ -67,7 +67,7 @@ export class RiichiViewer {
                 initialStep,
                 options.perspective,
                 options.freeze ?? false,
-                undefined,
+                options.config,
                 undefined,
                 options.players,
             );
@@ -81,6 +81,11 @@ export class RiichiViewer {
         }
 
         return rv;
+    }
+
+    /** The viewer itself, for a page that moves it on as a game is played (pushEvent, gameState). */
+    get viewer(): BaseViewer {
+        return this._viewer;
     }
 
     // Navigation

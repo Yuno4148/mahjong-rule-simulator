@@ -16,6 +16,29 @@ import type { IRenderer } from './renderers/renderer_interface';
 import type { MjaiEvent, PlayerConfig } from './types';
 import { initWasm } from './wasm/loader';
 
+/** How the table is drawn: in 2D (Renderer2D) or in 3D (Renderer3D). */
+export type RendererKind = '2d' | '3d';
+
+/** Where the viewer keeps the way of drawing last chosen with its switch (in this browser). */
+const RENDERER_KEY = 'riichienv-renderer';
+
+function storedRenderer(): RendererKind | null {
+    try {
+        const kind = localStorage.getItem(RENDERER_KEY);
+        return kind === '2d' || kind === '3d' ? kind : null;
+    } catch {
+        return null;
+    }
+}
+
+function storeRenderer(kind: RendererKind) {
+    try {
+        localStorage.setItem(RENDERER_KEY, kind);
+    } catch {
+        // Kept for this viewer only.
+    }
+}
+
 export interface BaseViewerInit {
     container: HTMLElement;
     log: MjaiEvent[];
@@ -24,17 +47,23 @@ export interface BaseViewerInit {
     freeze?: boolean;
     config?: GameConfig;
     players?: PlayerConfig[];
+    /** How the table is drawn until the switch is used (the last choice with it wins). */
+    renderer?: RendererKind;
 }
 
 /**
  * Abstract base class shared by Viewer (2D) and Viewer3D. The view takes the
- * space it is given (the container's width and the window's height), and the
- * playback buttons are one panel in its bottom right corner, beside the hand.
- * Subclasses implement createRenderer() to configure the specific renderer.
+ * space it is given (the container's width and the window's height), the
+ * playback buttons are one panel in its bottom right corner, beside the hand,
+ * and the switch between the table in 2D and in 3D is in its top right corner
+ * (also on a frozen viewer, a game being played). Subclasses implement
+ * createRenderer() to make the renderer of each kind.
  */
 export abstract class BaseViewer {
     gameState: GameState;
     renderer: IRenderer;
+    /** How the table is drawn now (see setRenderer). */
+    rendererKind: RendererKind;
     container: HTMLElement;
     log: MjaiEvent[];
     controller!: ReplayController;
@@ -42,6 +71,9 @@ export abstract class BaseViewer {
     debugPanel!: HTMLElement;
 
     protected viewArea!: HTMLElement;
+    /** The switch between 2D and 3D, and the controls over the view the table keeps clear of. */
+    private rendererSwitch: HTMLElement;
+    private controls: HTMLElement[];
     private _rafId: number = 0;
     private _resizeObserver: ResizeObserver | null = null;
     private _windowResizeHandler: (() => void) | null = null;
@@ -92,9 +124,14 @@ export abstract class BaseViewer {
 
         // The controls: one panel of playback buttons in the bottom right
         // corner of the view, beside the hand, where the right thumb reaches
-        // it (none when frozen).
+        // it (none when frozen), and the switch between 2D and 3D in the top
+        // right corner.
         const playback = this.isFrozen ? null : this.playbackPanel();
         if (playback) viewArea.appendChild(playback.holder);
+        this.rendererKind = storedRenderer() ?? init.renderer ?? this.defaultRenderer();
+        this.rendererSwitch = this.rendererSwitchPanel();
+        viewArea.appendChild(this.rendererSwitch);
+        this.controls = playback ? [playback.panel, this.rendererSwitch] : [this.rendererSwitch];
 
         // Debug panel
         this.debugPanel = document.createElement('div');
@@ -109,14 +146,15 @@ export abstract class BaseViewer {
         viewArea.appendChild(this.debugPanel);
 
         // Now create the renderer with the real viewArea
-        this.renderer = this.createRenderer(viewArea, gc, init.log);
+        this.renderer = this.newRenderer(this.rendererKind, gc);
+        this.markRendererSwitch();
 
         if (typeof init.perspective === 'number') {
             this.renderer.viewpoint = init.perspective;
         }
 
         this.setupControls(playback);
-        this.renderer.keepClearOf?.(playback ? [playback.panel] : []);
+        this.renderer.keepClearOf?.(this.controls);
         this.setupInitialSeek(init.initialStep);
         this.setupResize();
         this.setupRendererCallbacks();
@@ -124,8 +162,70 @@ export abstract class BaseViewer {
         this.updateImmediate();
     }
 
-    /** Create and return the renderer, attached to the given viewArea. */
-    protected abstract createRenderer(viewArea: HTMLElement, gc: GameConfig, log: MjaiEvent[]): IRenderer;
+    /** Create and return the renderer of `kind`, attached to the given viewArea. */
+    protected abstract createRenderer(viewArea: HTMLElement, gc: GameConfig, kind: RendererKind): IRenderer;
+
+    /** How the table is drawn when nothing else says (Viewer3D: in 3D). */
+    protected defaultRenderer(): RendererKind {
+        return '2d';
+    }
+
+    /** The renderer of `kind` on the view; in 2D where 3D cannot be drawn (no WebGL). */
+    private newRenderer(kind: RendererKind, gc: GameConfig): IRenderer {
+        if (kind === '3d') {
+            try {
+                return this.createRenderer(this.viewArea, gc, '3d');
+            } catch {
+                this.rendererKind = '2d';
+            }
+        }
+        return this.createRenderer(this.viewArea, gc, '2d');
+    }
+
+    /**
+     * Draw the table in `kind` from now on (the switch): the renderer is made
+     * anew on the same view, from the same seat, and the choice is kept for
+     * the viewers opened later in this browser. What was shown over the table
+     * (the result of a hand) is drawn again by the new renderer at once.
+     */
+    setRenderer(kind: RendererKind) {
+        if (this._destroyed || kind === this.rendererKind) return;
+        const old = this.renderer;
+        old.destroy?.();
+        for (const el of this.viewArea.querySelectorAll('.re-modal-overlay')) el.remove();
+        this.rendererKind = kind;
+        this.renderer = this.newRenderer(kind, this.gameState.config);
+        this.renderer.viewpoint = old.viewpoint;
+        this.setupRendererCallbacks();
+        this.renderer.keepClearOf?.(this.controls);
+        storeRenderer(this.rendererKind);
+        this.markRendererSwitch();
+        this.updateImmediate();
+    }
+
+    /** The switch between the table in 2D and in 3D: a button for each, the one in use pressed. */
+    private rendererSwitchPanel(): HTMLElement {
+        const panel = document.createElement('div');
+        panel.className = 're-renderer-switch';
+        panel.setAttribute('role', 'group');
+        panel.setAttribute('aria-label', '卓');
+        for (const kind of ['2d', '3d'] as const) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 're-control';
+            btn.dataset.renderer = kind;
+            btn.textContent = kind.toUpperCase();
+            btn.onclick = () => this.setRenderer(kind);
+            panel.appendChild(btn);
+        }
+        return panel;
+    }
+
+    private markRendererSwitch() {
+        for (const btn of this.rendererSwitch.querySelectorAll<HTMLButtonElement>('button')) {
+            btn.setAttribute('aria-pressed', String(btn.dataset.renderer === this.rendererKind));
+        }
+    }
 
     private resolveGameConfig(init: BaseViewerInit): GameConfig {
         if (init.config) return init.config;
@@ -200,10 +300,15 @@ export abstract class BaseViewer {
         }
     }
 
-    /** The view takes the height of the window; its width is the container's. */
+    /**
+     * The view takes the height of the window as it is at each moment (100dvh
+     * where the browser has it: a phone's window can be found shorter than it
+     * is when a page opens); its width is the container's.
+     */
     private setupResize() {
+        const dynamic = typeof CSS !== 'undefined' && CSS.supports?.('height', '100dvh');
         const doResize = () => {
-            this.viewArea.style.height = `${window.innerHeight}px`;
+            this.viewArea.style.height = dynamic ? '100dvh' : `${window.innerHeight}px`;
         };
         doResize();
         this._resizeObserver = new ResizeObserver(doResize);
@@ -341,6 +446,7 @@ export abstract class BaseViewer {
             window.removeEventListener('resize', this._windowResizeHandler);
             this._windowResizeHandler = null;
         }
+        this.renderer.destroy?.();
         this.container.innerHTML = '';
     }
 }

@@ -529,6 +529,51 @@ export const VIEWER_CSS = `
         display: block;
     }
 
+    /*
+     * The switch between the table in 2D and in 3D, in the top right corner
+     * of the view: a control for each, side by side as in the playback panel,
+     * the one in use filled with the turn's yellow as 閉じる is. Sized by the
+     * table's scale, like the playback panel.
+     */
+    .re-renderer-switch {
+        position: absolute;
+        top: 0;
+        right: 0;
+        z-index: 500;
+        zoom: max(1, var(--table-scale, 1));
+        margin: 8px;
+        display: flex;
+        gap: 8px;
+    }
+    .re-renderer-switch .re-control {
+        min-width: 44px;
+        font-size: 13px;
+    }
+    .re-renderer-switch .re-control[aria-pressed="true"] {
+        background: ${COLORS.turn};
+        border-color: ${COLORS.turn};
+        color: ${COLORS.turnInk};
+        font-weight: 700;
+    }
+
+    /* 2D (Renderer2D.placeHand): the bottom seat's hand, apart from the board at the bottom of the view. */
+    .re-hand-layer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 10;
+        pointer-events: none;
+        font-size: 14px;
+        color: white;
+        font-family: ${FONT};
+    }
+    .re-hand-layer > * {
+        pointer-events: auto;
+    }
+    .re-hand-layer svg { width: 100%; height: 100%; display: block; }
+
     /* 3D (Renderer3D): the board only lays the tiles out; WebGL draws them. */
     .mahjong-board.board-webgl {
         visibility: hidden;

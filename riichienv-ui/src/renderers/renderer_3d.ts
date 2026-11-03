@@ -31,7 +31,7 @@ import type { LayoutConfig } from '../config';
 import { COLORS, FONT } from '../constants';
 import { TILES } from '../tiles';
 import type { BoardState } from '../types';
-import { Renderer2D, type ViewRect } from './renderer_2d';
+import { type HandFit, type HandRow, Renderer2D, type ViewRect } from './renderer_2d';
 
 /** Parts with text, shown flat above the table (not drawn in 3D). */
 const TEXT_PARTS = '.center-info, .call-overlay, .wait-indicator';
@@ -100,34 +100,24 @@ const FAR_DISTANCE = 12000;
 const DISTANCE_STEP = 40;
 const DISTANCE_FINE_STEP = 4;
 /**
- * Hand of the bottom seat: drawn apart from the table, standing square to the
- * screen (not leaning), as wide as the view allows but at most HAND_MAX_SHARE
- * of its height (as tall as the hand of the reference, Mahjong Soul).
- * HAND_MARGIN, around it, is in the units of the 2D board and takes the hand's
- * scale. Above each standing tile's face its top is drawn, HAND_TOP_SHARE of
- * the face's height, as in the reference.
+ * Hand of the bottom seat: drawn apart from the table as in 2D (see
+ * Renderer2D.fitHand), standing square to the screen (not leaning). Above
+ * each standing tile's face its top is drawn, HAND_TOP_SHARE of the face's
+ * height, as in the reference.
  */
-const HAND_MARGIN = 8;
 const HAND_TOP_SHARE = 0.12;
-const HAND_MAX_SHARE = 0.13;
 /** Melds of the bottom seat lie face up, seen from the table camera's height. */
 const MELD_TILT_DEG = ELEVATION_DEG;
 /** Side of a tile: the body next to its face, then the color of its back's edge. */
 const TILE_BODY = '#efe9da';
 
-/** The bottom seat's hand row in 2D (board px from the centre) and its scale on the screen. */
-interface HandRow {
+/** A standing tile of the bottom seat's hand on the screen (px from the view's top left), and its tile on the board. */
+interface HandHit {
     left: number;
     right: number;
+    top: number;
     bottom: number;
-    height: number;
-}
-interface HandFit {
-    s: number;
-    bottom: number;
-    /** Height it takes on the screen, with its margin. */
-    height: number;
-    margin: number;
+    el: HTMLElement;
 }
 /** A rectangle of the 2D board, in board px from its centre (far: towards the top seat). */
 interface BoardRect {
@@ -176,8 +166,9 @@ export class Renderer3D extends Renderer2D {
     private sideMaterial: MeshStandardMaterial;
     private backMaterial: MeshStandardMaterial;
     private drawQueued = false;
-    /** The bottom seat's hand on the screen, as the view was last fitted (see fitTable). */
-    private handFit: HandFit | null = null;
+    private destroyed = false;
+    /** The standing tiles of the bottom seat's hand on the screen, as last drawn (see pressHandTile). */
+    private handHits: HandHit[] = [];
 
     constructor(container: HTMLElement, layout?: LayoutConfig) {
         super(container, layout);
@@ -189,6 +180,7 @@ export class Renderer3D extends Renderer2D {
         this.gl.shadowMap.type = PCFSoftShadowMap;
         this.gl.toneMapping = NeutralToneMapping;
         Object.assign(this.gl.domElement.style, { position: 'absolute', left: '0', top: '0' });
+        this.gl.domElement.addEventListener('click', (e) => this.pressHandTile(e));
         container.appendChild(this.gl.domElement);
 
         // No area of its own, so clicks between the parts reach the page.
@@ -334,18 +326,56 @@ export class Renderer3D extends Renderer2D {
         const handRow = this.handFit;
         this.tableTiles.clear();
         this.handTiles.clear();
+        this.handHits = [];
         for (const el of board.querySelectorAll<HTMLElement>('.tile-layer')) {
             if (el.closest(TEXT_PARTS)) continue;
             const p = this.tilePlace(board, el);
             if (hand && handRow && hand.contains(el)) {
                 const standing = hand.firstElementChild?.contains(el) ?? false;
                 this.handTiles.add(this.handTileMesh(p, standing, handRow, height));
+                if (standing) this.handHits.push(this.handHit(p, handRow, width, height, el));
             } else {
                 this.tableTiles.add(this.tableTileMesh(p));
             }
         }
         this.liftTextParts(board);
         this.draw();
+    }
+
+    /** Take the table out of the view (the viewer changes its renderer, or closes) and free what WebGL holds. */
+    destroy() {
+        super.destroy();
+        this.destroyed = true;
+        this.gl.dispose();
+        this.gl.forceContextLoss();
+        this.gl.domElement.remove();
+        this.textLayer.remove();
+        for (const geometry of this.geometries.values()) geometry.dispose();
+        for (const texture of this.faceTextures.values()) texture.dispose();
+        for (const materials of this.tileMaterials.values()) for (const m of materials) m.dispose();
+        this.sideMaterial.map?.dispose();
+    }
+
+    /** Where a standing tile of the bottom seat's hand is on the screen (as handTileMesh puts it). */
+    private handHit(p: TilePlace, row: HandFit, width: number, height: number, el: HTMLElement): HandHit {
+        const half = (p.h / 2) * (1 + HAND_TOP_SHARE) * row.s;
+        const lift = (row.bottom - (p.z + p.h / 2)) * row.s;
+        const y = height - row.margin - lift - half;
+        const x = width / 2 + p.x * row.s;
+        return { left: x - (p.w / 2) * row.s, right: x + (p.w / 2) * row.s, top: y - half, bottom: y + half, el };
+    }
+
+    /**
+     * A click on a standing tile of the bottom seat's hand goes to that tile
+     * on the board (hidden, under the table), as a click on it in 2D would:
+     * a page finds the tile pressed there (data-index), in 2D and 3D alike.
+     */
+    private pressHandTile(e: MouseEvent) {
+        const view = this.container.getBoundingClientRect();
+        const x = e.clientX - view.left;
+        const y = e.clientY - view.top;
+        const hit = this.handHits.find((h) => x >= h.left && x <= h.right && y >= h.top && y <= h.bottom);
+        hit?.el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     }
 
     /**
@@ -363,11 +393,6 @@ export class Renderer3D extends Renderer2D {
         this.fitTable(width, height, hand ? this.handRow(board, hand) : null);
     }
 
-    /** The hand of the bottom seat (the viewpoint) on the 2D board. */
-    private bottomHand(board: HTMLElement): HTMLElement | null {
-        return board.querySelector<HTMLElement>(`[data-player="${this.viewpoint}"]`);
-    }
-
     /**
      * Fit the view to its size and the hand row: the renderer, the cameras,
      * the table, the hand's scale (handFit), and the scale of the parts over
@@ -383,7 +408,7 @@ export class Renderer3D extends Renderer2D {
         let hand: HandFit | null = null;
         let margin = 0;
         this.settleScale(width, height, (clear) => {
-            hand = row ? this.fitHand(row, width - 2 * clear.inset, height) : null;
+            hand = row ? this.fitHand(row, width - 2 * clear.inset, height, HAND_TOP_SHARE) : null;
             margin = this.fitTableAndCamera(hand ? hand.height / height : 0, clear.rects);
             return this.tableScale(width);
         });
@@ -399,38 +424,6 @@ export class Renderer3D extends Renderer2D {
         const left = new Vector3(-BOARD / 2, TILE_TOP, 0).project(this.camera);
         const right = new Vector3(BOARD / 2, TILE_TOP, 0).project(this.camera);
         return ((right.x - left.x) / 2) * (width / BOARD);
-    }
-
-    /**
-     * The 2D row of the bottom seat's hand (closed tiles, drawn tile and
-     * melds, in the order and spacing of 2D), in board px from the centre.
-     */
-    private handRow(board: HTMLElement, hand: HTMLElement): HandRow {
-        const box = board.getBoundingClientRect();
-        const scale = box.width / BOARD;
-        const row = hand.getBoundingClientRect();
-        const round = (v: number) => Math.round(v * 10) / 10;
-        return {
-            left: round((row.left - box.left) / scale - BOARD / 2),
-            right: round((row.right - box.left) / scale - BOARD / 2),
-            bottom: round((row.bottom - box.top) / scale - BOARD / 2),
-            height: round(row.height / scale),
-        };
-    }
-
-    /**
-     * The scale of the hand row on the screen: as wide as `width` (the view's,
-     * less the controls in its corners) allows with the 13 dealt tiles centred
-     * as in 2D, but no taller than HAND_MAX_SHARE of the view.
-     */
-    private fitHand(row: HandRow, width: number, height: number): HandFit {
-        // Height on the screen of a standing tile of the row, its face and the top above it, at scale 1.
-        const standing = row.height * (1 + HAND_TOP_SHARE);
-        const s = Math.min(
-            width / 2 / (Math.max(-row.left, row.right) + HAND_MARGIN),
-            (HAND_MAX_SHARE * height) / (standing + HAND_MARGIN),
-        );
-        return { s, bottom: row.bottom, height: (standing + HAND_MARGIN) * s, margin: HAND_MARGIN * s };
     }
 
     /** Place of a tile the 2D board laid out, in board px from its centre. */
@@ -708,10 +701,11 @@ export class Renderer3D extends Renderer2D {
 
     /** Draw the table, then the hand over it, on the next frame (once, however often it is asked). */
     private draw() {
-        if (this.drawQueued) return;
+        if (this.drawQueued || this.destroyed) return;
         this.drawQueued = true;
         requestAnimationFrame(() => {
             this.drawQueued = false;
+            if (this.destroyed) return;
             this.gl.clear();
             this.gl.render(this.scene, this.camera);
             this.gl.clearDepth();

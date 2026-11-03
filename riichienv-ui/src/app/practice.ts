@@ -248,8 +248,16 @@ export class PracticeScreen {
         this.showFinalResult(game);
     }
 
-    /** Wait for the user's action: a click on a hand tile to discard, or a button. */
+    /**
+     * Wait for the user's action: a hand tile pressed twice to discard it
+     * (onBoardClick), or a button. After riichi, with the drawn tile the only
+     * discard, it is discarded by itself; when a win or a closed kan can be
+     * made instead, 見送り discards it.
+     */
     private choose(legal: LegalAction[]): Promise<LegalAction> {
+        this.select(null);
+        const locked = this.riichiDiscard(legal);
+        if (locked && legal.length === 1) return sleep(RANDOM_PLAYER_DELAY_MS).then(() => locked);
         return new Promise((resolve) => {
             this.legal = legal;
             this.actions.replaceChildren();
@@ -258,6 +266,7 @@ export class PracticeScreen {
             this.resolveChoice = (action) => {
                 this.resolveChoice = null;
                 this.legal = [];
+                this.viewer.renderer.selectedTile = null;
                 this.board.classList.remove('awaiting-discard');
                 this.actions.replaceChildren();
                 this.setPrompt('');
@@ -265,8 +274,8 @@ export class PracticeScreen {
             };
             for (const a of buttonActions(legal)) {
                 const btn = el('button', ACTION_LABELS[a.action.action_type] ?? a.action.action_type);
-                // Winning and riichi are the main actions.
-                if (['Tsumo', 'Ron', 'Riichi'].includes(a.action.action_type)) btn.className = 'primary';
+                // The buttons that do something stand out from 見送り.
+                if (a.action.action_type !== 'Pass') btn.className = 'act';
                 for (const tile of a.mjai.consumed ?? []) {
                     const img = el('span');
                     img.className = 'button-tile';
@@ -276,9 +285,26 @@ export class PracticeScreen {
                 btn.onclick = () => this.resolveChoice?.(a);
                 this.actions.append(btn);
             }
+            if (locked) {
+                const pass = el('button', ACTION_LABELS.Pass);
+                pass.onclick = () => this.resolveChoice?.(locked);
+                this.actions.append(pass);
+            }
         });
     }
 
+    /** After riichi: the discard of the drawn tile, when it is the only discard. */
+    private riichiDiscard(legal: LegalAction[]): LegalAction | null {
+        if (!this.seatState.getState().players[this.human].riichi) return null;
+        const discards = legal.filter((a) => a.action.action_type === 'Discard');
+        return discards.length === 1 ? discards[0] : null;
+    }
+
+    /**
+     * A press on a tile of the user's hand: the first picks it out (raised),
+     * a second on the same tile discards it; a press on another picks that
+     * one out instead.
+     */
     private onBoardClick(e: MouseEvent) {
         if (!this.resolveChoice) return;
         const tileEl = (e.target as HTMLElement).closest<HTMLElement>('[data-index]');
@@ -287,11 +313,21 @@ export class PracticeScreen {
         const hand = this.seatState.getState().players[this.human].hand;
         const index = Number(tileEl.dataset.index);
         const action = discardFor(this.legal, hand[index], index === hand.length - 1);
-        if (action) {
+        if (!action) {
+            if (this.legal.some((a) => a.action.action_type === 'Discard')) this.setPrompt('その牌は捨てられません');
+        } else if (this.viewer.renderer.selectedTile !== index) {
+            this.setPrompt('');
+            this.select(index);
+        } else {
             this.resolveChoice(action);
-        } else if (this.legal.some((a) => a.action.action_type === 'Discard')) {
-            this.setPrompt('その牌は捨てられません');
         }
+    }
+
+    /** Pick out the tile `index` of the user's hand (raised), or none. */
+    private select(index: number | null) {
+        if ((this.viewer.renderer.selectedTile ?? null) === index) return;
+        this.viewer.renderer.selectedTile = index;
+        this.viewer.update();
     }
 
     /** Open all hands at the end of a round, and wait until the result is closed. */

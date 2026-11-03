@@ -11,6 +11,9 @@ export interface IRenderer {
     /** Index of the player shown at the bottom of the board. */
     viewpoint: number;
 
+    /** The tile of the bottom seat's hand picked out to be discarded (raised), by its index in the hand. */
+    selectedTile?: number | null;
+
     /** Callback fired when the user clicks a player info area to change viewpoint. */
     onViewpointChange: ((pIdx: number) => void) | null;
 

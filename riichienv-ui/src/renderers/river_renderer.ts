@@ -43,10 +43,11 @@ export class RiverRenderer {
                 tileContent.style.width = '100%';
                 tileContent.style.height = '100%';
 
-                // Handle Riichi Rotation
+                // Handle Riichi Rotation: the tile keeps its own shape (34 x 46),
+                // turned on its side in the middle of a cell as wide as it is tall.
                 if (d.isRiichi) {
-                    // Make space for rotated tile in cell
                     cell.style.width = '46px';
+                    Object.assign(tileContent.style, { width: '34px', height: '46px', marginLeft: '6px' });
                     // Rotate the inner content, NOT the animating wrapper
                     tileContent.className = 'tile-rotated';
                 }

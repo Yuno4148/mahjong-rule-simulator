@@ -35,6 +35,9 @@
             --line: #d3dcd7;
             --accent: #0e6a51;
             --accent-ink: #ffffff;
+            /* The board's colour of "your turn" (the viewer's COLORS.turn, turnInk), in both themes. */
+            --turn: #ffd25e;
+            --turn-ink: #2a2000;
             --err: #c0392b;
             --err-bg: #fbe9e6;
             --f-ui: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
@@ -410,8 +413,11 @@
             cursor: pointer;
         }
 
-        .awaiting-discard [data-index]:hover {
-            transform: translateY(-8px);
+        /* With a mouse, the tile under it rises a little; the tile picked out (pressed once) rises more. */
+        @media (hover: hover) {
+            .awaiting-discard [data-index]:not(.selected-tile):hover {
+                transform: translateY(-8px);
+            }
         }
 
         /* The game: the log viewer's screen alone, black outside the table as on the viewer's page. */
@@ -470,6 +476,13 @@
             padding: 10px 20px;
             border-radius: 999px;
             box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        }
+
+        /* The buttons that do something (チー, ポン, カン, リーチ, ツモ, ロン, 九種九牌): the board's yellow; 見送り stays plain. */
+        .action-buttons button.act {
+            background: var(--turn);
+            border-color: var(--turn);
+            color: var(--turn-ink);
         }
 
         .button-tile {

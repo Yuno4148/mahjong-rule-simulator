@@ -80,8 +80,28 @@ export const VIEWER_CSS = `
     }
 
     .tile-rotated {
-        transform: rotate(90deg) scale(0.9);
+        transform: rotate(90deg);
         transform-origin: center center;
+    }
+
+    /* A tile of the bottom seat's hand picked out to be discarded (pressed once): raised from the row. */
+    .selected-tile {
+        transform: translateY(-16px);
+    }
+
+    /* The same step drawn again (a tile picked out, the view resized): its moves are not played again. */
+    .re-still * {
+        animation: none !important;
+    }
+
+    /* 2D: the board lies on its felt (Renderer2D.placeFelt), which reaches down under the bottom seat's hand. */
+    .mahjong-board.board-on-felt {
+        background: transparent;
+        box-shadow: none;
+    }
+    .re-felt {
+        position: absolute;
+        pointer-events: none;
     }
 
     .center-info {
@@ -171,6 +191,7 @@ export const VIEWER_CSS = `
         transform: translate(-50%, -50%);
         font-size: 3em;
         font-weight: bold;
+        white-space: nowrap;
         color: white;
         text-shadow: 0 0 5px #ff0000, 0 0 10px #000;
         padding: 10px 30px;

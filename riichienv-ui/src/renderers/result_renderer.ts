@@ -251,9 +251,10 @@ export class ResultRenderer {
     /**
      * The seats where they sit at the table (the viewer's at the bottom), each
      * with its wind and name, the change of its points (green up, red down)
-     * and its points after; the winner's framed in green, and an arrow to it
-     * from each seat that paid. Arrows are drawn once the seats are laid out (and
-     * again when they move).
+     * and its points after; the winner's framed in green, and an arrow from
+     * each seat that paid to each seat that was paid (the winner; in a drawn
+     * hand, the seats in tenpai). Arrows are drawn once the seats are laid
+     * out (and again when they move).
      */
     private static seats(state: BoardState, deltas: number[], viewpoint: number, winner: number | null): HTMLElement {
         const pc = state.players.length;
@@ -293,7 +294,8 @@ export class ResultRenderer {
             map.appendChild(card);
             return card;
         });
-        if (winner === null) return map;
+        const paid = winner !== null ? [winner] : deltas.flatMap((d, i) => (d > 0 ? [i] : []));
+        if (paid.length === 0) return map;
 
         const draw = () => {
             const box = map.getBoundingClientRect();
@@ -309,8 +311,7 @@ export class ResultRenderer {
                     h: r.height / 2,
                 };
             };
-            const w = rect(cards[winner]);
-            const arrow = (p: ReturnType<typeof rect>) => {
+            const arrow = (p: ReturnType<typeof rect>, w: ReturnType<typeof rect>) => {
                 const dx = w.x - p.x;
                 const dy = w.y - p.y;
                 const gap = 4 * k;
@@ -324,7 +325,9 @@ export class ResultRenderer {
                 );
                 return `<line x1="${from[0]}" y1="${from[1]}" x2="${to[0]}" y2="${to[1]}" stroke="${COLORS.accentOnDark}" stroke-width="${2 * k}"/><path d="M${to[0]} ${to[1]}L${head[0]}L${head[1]}z" fill="${COLORS.accentOnDark}"/>`;
             };
-            const parts = deltas.flatMap((d, i) => (d < 0 && i !== winner ? [arrow(rect(cards[i]))] : []));
+            const parts = deltas.flatMap((d, i) =>
+                d < 0 && !paid.includes(i) ? paid.map((to) => arrow(rect(cards[i]), rect(cards[to]))) : [],
+            );
             svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
             svg.innerHTML = parts.join('');
         };

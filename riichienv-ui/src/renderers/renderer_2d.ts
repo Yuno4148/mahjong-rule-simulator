@@ -1,5 +1,5 @@
 import { createLayoutConfig4P, type LayoutConfig } from '../config';
-import { CALL_LABELS, FONT_URL } from '../constants';
+import { CALL_LABELS, COLORS, FONT_URL } from '../constants';
 import { VIEWER_CSS } from '../styles';
 import type { BoardState } from '../types';
 import { CenterRenderer } from './center_renderer';
@@ -63,8 +63,13 @@ export class Renderer2D implements IRenderer {
     private resizeObserver: ResizeObserver | null = null;
     /** The layer over the view that holds the bottom seat's hand, apart from the board (see placeHand). */
     private handLayer: HTMLElement | null = null;
+    /** The felt under the board, reaching down under the bottom seat's hand (see placeFelt). */
+    private felt: HTMLElement | null = null;
     /** The bottom seat's hand on the screen, as the view was last fitted (see fitHand). */
     protected handFit: HandFit | null = null;
+    selectedTile: number | null = null;
+    /** The step drawn last: the moves are animated only on a step drawn for the first time. */
+    private drawnStep = -1;
 
     // Persistent DOM slots to avoid full destruction/rebuild
     private centerSlot: HTMLElement | null = null;
@@ -131,6 +136,8 @@ export class Renderer2D implements IRenderer {
         this.boardElement = null;
         this.handLayer?.remove();
         this.handLayer = null;
+        this.felt?.remove();
+        this.felt = null;
         this.lastState = null;
     }
 
@@ -139,7 +146,8 @@ export class Renderer2D implements IRenderer {
      * bottom seat's hand at the bottom of the view (fitHand, placeHand), and
      * above it the board itself as large as the room allows, with no margin
      * around it, centred, the width of the controls kept free on both sides
-     * so that they never cover it. Renderer3D fits its table instead.
+     * so that they never cover it; its felt reaches down under the hand
+     * (placeFelt). Renderer3D fits its table instead.
      */
     protected fitView() {
         const board = this.boardElement;
@@ -155,11 +163,41 @@ export class Renderer2D implements IRenderer {
                 this.handFit = fit;
                 return Math.min(height - (fit ? fit.height : 0), width - 2 * inset) / this.layout.boardSize;
             });
-            board.style.top = `${(height - (this.handFit?.height ?? 0)) / 2}px`;
+            const top = (height - (this.handFit?.height ?? 0)) / 2;
+            board.style.top = `${top}px`;
             board.style.transform = `translate(-50%, -50%) scale(${scale})`;
+            this.placeFelt(board, width, height, top, scale);
             this.fittedKey = key;
         }
         if (hand && this.handFit) this.placeHand(board, hand, this.handFit);
+    }
+
+    /**
+     * The felt of the board as one piece with the felt under the bottom seat's
+     * hand: from the board's top down past the bottom of the view (the near
+     * edge out of sight, as the 3D table's), as wide as the board, with the
+     * board's light at its centre and its rim; the board itself goes
+     * see-through over it. `top` is the board's centre, `scale` its size.
+     */
+    private placeFelt(board: HTMLElement, width: number, height: number, top: number, scale: number) {
+        if (!this.felt) {
+            this.felt = document.createElement('div');
+            this.felt.className = 're-felt';
+            this.container.insertBefore(this.felt, board);
+        }
+        board.classList.add('board-on-felt');
+        const size = this.layout.boardSize * scale;
+        const boardTop = top - size / 2;
+        const radius = 22 * scale;
+        Object.assign(this.felt.style, {
+            left: `${width / 2 - size / 2}px`,
+            top: `${boardTop}px`,
+            width: `${size}px`,
+            height: `${height - boardTop + radius}px`,
+            borderRadius: `${radius}px`,
+            background: `radial-gradient(circle ${(size / 2) * Math.SQRT2}px at 50% ${size / 2}px, ${COLORS.boardCenter} 0%, ${COLORS.boardEdge} 78%)`,
+            boxShadow: `inset 0 0 0 ${10 * scale}px ${COLORS.boardRim}, inset 0 0 ${60 * scale}px rgba(0,0,0,0.45)`,
+        });
     }
 
     /** The hand of the bottom seat (the viewpoint) on the board. */
@@ -214,6 +252,7 @@ export class Renderer2D implements IRenderer {
             this.handLayer.className = 're-hand-layer';
             this.container.appendChild(this.handLayer);
         }
+        this.handLayer.classList.toggle('re-still', board.classList.contains('re-still'));
         const view = this.container.getBoundingClientRect();
         const box = board.getBoundingClientRect();
         const row = hand.getBoundingClientRect();
@@ -347,6 +386,9 @@ export class Renderer2D implements IRenderer {
         // Ensure persistent DOM structure exists
         this.ensureBoardStructure(pc);
         const board = this.boardElement!;
+        // The same step drawn again (a tile picked out, the view resized) plays no moves again.
+        board.classList.toggle('re-still', state.eventIndex === this.drawnStep);
+        this.drawnStep = state.eventIndex;
 
         // Suppress style recalculation during DOM batch updates.
         // content-visibility: hidden tells the browser to skip layout/paint/style
@@ -453,6 +495,7 @@ export class Renderer2D implements IRenderer {
                     display: 'flex',
                     gap: '4px',
                     alignItems: 'center',
+                    whiteSpace: 'nowrap',
                     pointerEvents: 'none',
                 });
                 const waitLabel = document.createElement('span');
@@ -520,6 +563,7 @@ export class Renderer2D implements IRenderer {
                 dAnim,
                 shouldAnimate,
                 pc,
+                i === this.viewpoint ? this.selectedTile : null,
             );
             children.push(hand);
 

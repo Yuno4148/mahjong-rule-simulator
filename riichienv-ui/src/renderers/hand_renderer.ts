@@ -10,6 +10,8 @@ export class HandRenderer {
         dahaiAnim?: { insertIdx: number; tsumogiri: boolean },
         shouldAnimate: boolean = true,
         playerCount: number = 4,
+        /** The tile picked out to be discarded (pressed once), raised from the row. */
+        selectedIndex?: number | null,
     ): HTMLElement {
         // Hand & Melds Area: the 13 dealt tiles are centred on the seat axis,
         // the drawn tile hangs to their right and melds are pinned to the right
@@ -50,6 +52,7 @@ export class HandRenderer {
             tDiv.style.position = 'relative'; // For absolute overlay
             tDiv.dataset.index = String(idx);
             tDiv.dataset.tile = t;
+            if (idx === selectedIndex) tDiv.classList.add('selected-tile');
             tDiv.appendChild(TileRenderer.getTileElement(t));
             // Only separate if isSeparated is true AND it's the very last tile of the hand
             if (isSeparated && idx === hand.length - 1) {

@@ -196,6 +196,7 @@ export abstract class BaseViewer {
         this.rendererKind = kind;
         this.renderer = this.newRenderer(kind, this.gameState.config);
         this.renderer.viewpoint = old.viewpoint;
+        this.renderer.selectedTile = old.selectedTile;
         this.setupRendererCallbacks();
         this.renderer.keepClearOf?.(this.controls);
         storeRenderer(this.rendererKind);

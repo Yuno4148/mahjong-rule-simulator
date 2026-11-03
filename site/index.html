@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>麻雀シミュレーター</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap">
+    <style>
+        /*
+         * Design standard (docs/design.md section 8): the colors and fonts of the
+         * three-player log viewer; spacing on a 4px scale (4, 8, 12, 16, 24, 32);
+         * radius 8 for controls, 12 for panels, 22 for the table. Text sizes are
+         * fixed by the device, not by the window: those below on the phone and
+         * the tablet; on a PC, seen from farther away, a step larger (below).
+         */
+        :root {
+            --fs-note: 12px;
+            --fs-control: 13px;
+            --fs-body: 14px;
+            --fs-start: 15px;
+            --fs-large: 16px;
+            --fs-main: 22px;
+            --bg: #edf1ee;
+            --panel: #ffffff;
+            --panel2: #f5f8f6;
+            --ink: #16201b;
+            --muted: #5b6a63;
+            --line: #d3dcd7;
+            --accent: #0e6a51;
+            --accent-ink: #ffffff;
+            --err: #c0392b;
+            --err-bg: #fbe9e6;
+            --f-ui: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+            color-scheme: light;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) {
+                --bg: #0e1412;
+                --panel: #151d1a;
+                --panel2: #1b2521;
+                --ink: #e4ebe7;
+                --muted: #91a199;
+                --line: #283530;
+                --accent: #4cbf96;
+                --accent-ink: #06231a;
+                --err: #ff7b6c;
+                --err-bg: #3a1d19;
+                color-scheme: dark;
+            }
+        }
+
+        /*
+         * A PC (operated with a mouse): body text at the browser's standard
+         * 16px, the other sizes as many times larger (16 / 14), so the steps
+         * between them stay; a narrow PC window keeps them.
+         */
+        @media (hover: hover) and (pointer: fine) {
+            :root {
+                --fs-note: 14px;
+                --fs-control: 15px;
+                --fs-body: 16px;
+                --fs-start: 17px;
+                --fs-large: 18px;
+                --fs-main: 25px;
+            }
+        }
+
+        :root[data-theme="dark"] {
+            --bg: #0e1412;
+            --panel: #151d1a;
+            --panel2: #1b2521;
+            --ink: #e4ebe7;
+            --muted: #91a199;
+            --line: #283530;
+            --accent: #4cbf96;
+            --accent-ink: #06231a;
+            --err: #ff7b6c;
+            --err-bg: #3a1d19;
+            color-scheme: dark;
+        }
+
+        *,
+        *::before,
+        *::after {
+            box-sizing: border-box;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font: var(--fs-body)/1.6 var(--f-ui);
+        }
+
+        /* Controls */
+        button,
+        select,
+        input {
+            font: 500 var(--fs-control) var(--f-ui);
+            color: var(--ink);
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 7px 12px;
+        }
+
+        button {
+            cursor: pointer;
+        }
+
+        button:hover:not(:disabled) {
+            border-color: var(--accent);
+        }
+
+        button.primary {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: var(--accent-ink);
+        }
+
+        button:focus-visible,
+        select:focus-visible,
+        input:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        input[type="number"] {
+            width: 88px;
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .segmented {
+            display: inline-flex;
+            flex-wrap: wrap;
+            padding: 3px;
+            gap: 2px;
+            background: var(--panel2);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+        }
+
+        .segmented button {
+            border: none;
+            background: none;
+            padding: 5px 12px;
+            border-radius: 6px;
+            color: var(--muted);
+        }
+
+        .segmented button[aria-pressed="true"] {
+            background: var(--panel);
+            color: var(--ink);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+        }
+
+        .chip {
+            border-radius: 999px;
+            padding: 5px 14px;
+            color: var(--muted);
+        }
+
+        .chip[aria-pressed="true"] {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: var(--accent-ink);
+        }
+
+        .switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+        }
+
+        .switch input {
+            position: absolute;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .switch .track {
+            position: relative;
+            width: 36px;
+            height: 20px;
+            flex: none;
+            border-radius: 999px;
+            background: var(--line);
+            transition: background 0.15s;
+        }
+
+        .switch .track::after {
+            content: "";
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #fff;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+            transition: transform 0.15s;
+        }
+
+        .switch input:checked+.track {
+            background: var(--accent);
+        }
+
+        .switch input:checked+.track::after {
+            transform: translateX(16px);
+        }
+
+        .switch input:focus-visible+.track {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        /* Frame */
+        /* The screens take the window's width; each places its content in it. */
+        main {
+            padding: 16px 24px 24px;
+        }
+
+        /*
+         * The menu: what to do, one under another in the order of how often
+         * it is done, in the middle of the window; 対局する, what the app is
+         * opened for, the largest.
+         */
+        .menu:not([hidden]) {
+            min-height: calc(100dvh - 40px);
+            display: grid;
+            align-content: center;
+            justify-content: center;
+            gap: 12px;
+        }
+
+        .menu button {
+            width: min(24rem, 80vw);
+            padding: 12px;
+            font-size: var(--fs-large);
+        }
+
+        .menu button.main {
+            padding: 20px;
+            font-size: var(--fs-main);
+            font-weight: 700;
+        }
+
+        /*
+         * The game preparation: what the game is played with, then
+         * 対局を始める, in the middle of the window below メニューへ, as the
+         * menu.
+         */
+        [data-screen="setup"]:not([hidden]) {
+            min-height: calc(100dvh - 40px);
+            display: grid;
+            grid-template-rows: auto 1fr;
+        }
+
+        .setup {
+            align-self: center;
+            display: grid;
+            grid-template-columns: max-content min(16rem, 50vw);
+            justify-content: center;
+            gap: 12px 16px;
+            align-items: center;
+        }
+
+        .setup label {
+            color: var(--muted);
+        }
+
+        .setup select,
+        .setup input {
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        .setup button {
+            grid-column: 2;
+            justify-self: start;
+            padding: 10px 24px;
+            font-size: var(--fs-start);
+            font-weight: 700;
+        }
+
+        .toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+            margin-bottom: 16px;
+        }
+
+        .toolbar label {
+            color: var(--muted);
+            font-size: var(--fs-note);
+        }
+
+        /* Rule settings */
+        .rule-status:empty {
+            display: none;
+        }
+
+        .rule-status {
+            margin-bottom: 16px;
+            padding: 8px 12px;
+            border-radius: 8px;
+        }
+
+        .rule-status.error {
+            color: var(--err);
+            background: var(--err-bg);
+        }
+
+        /* The items' names in one column, as wide as the longest of them. */
+        .rule-form {
+            display: grid;
+            grid-template-columns: max-content 1fr;
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .rule-item {
+            grid-column: 1 / -1;
+            display: grid;
+            grid-template-columns: subgrid;
+            gap: 8px 16px;
+            align-items: center;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .rule-item:last-child {
+            border-bottom: none;
+        }
+
+        .rule-title {
+            font-weight: 700;
+        }
+
+        .rule-no {
+            display: inline-block;
+            width: 28px;
+            color: var(--muted);
+            font: 500 var(--fs-note) var(--f-ui);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .rule-fields {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 16px;
+            align-items: center;
+        }
+
+        .rule-field {
+            display: inline-flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .field-label {
+            color: var(--muted);
+            font-size: var(--fs-note);
+        }
+
+        .uma {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 8px;
+        }
+
+        .uma-table {
+            display: grid;
+            grid-template-columns: auto repeat(4, 88px);
+            gap: 4px 8px;
+            align-items: center;
+            justify-items: end;
+            width: max-content;
+        }
+
+        .uma-table span {
+            color: var(--muted);
+            font-size: var(--fs-note);
+        }
+
+        .uma-table span:nth-child(5n+1) {
+            justify-self: start;
+        }
+
+        /* Practice */
+        .awaiting-discard [data-player] [data-index] {
+            cursor: pointer;
+        }
+
+        .awaiting-discard [data-index]:hover {
+            transform: translateY(-8px);
+        }
+
+        /* The game: the log viewer's screen alone, black outside the table as on the viewer's page. */
+        [data-screen="practice"]:not([hidden]) {
+            position: fixed;
+            inset: 0;
+            overflow-y: auto;
+            background: #000;
+        }
+
+        #practice-board {
+            position: relative;
+        }
+
+        .practice-controls {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 15%;
+            z-index: 1000;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+        }
+
+        .practice-controls>* {
+            pointer-events: auto;
+        }
+
+        .prompt:empty {
+            display: none;
+        }
+
+        .prompt {
+            padding: 6px 14px;
+            border-radius: 999px;
+            color: var(--err);
+            background: var(--err-bg);
+        }
+
+        .action-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .action-buttons button {
+            display: inline-flex;
+            gap: 2px;
+            align-items: center;
+            font-size: var(--fs-large);
+            font-weight: 700;
+            padding: 10px 20px;
+            border-radius: 999px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        }
+
+        .button-tile {
+            display: inline-block;
+            width: 22px;
+            height: 31px;
+        }
+
+        .button-tile svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* The game's result in the middle of the window, above the viewer. */
+        .final-result-area {
+            min-height: 100%;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+        }
+
+        .final-result {
+            width: fit-content;
+            padding: 16px;
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+        }
+
+        .final-result h2 {
+            margin: 0 0 8px;
+            font-size: var(--fs-large);
+        }
+
+        .final-result table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 12px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /*
+         * Columns: the place and the seat read as words, at the left; the
+         * figures at the right, so their decimal points line up. The table's
+         * outer edges are the heading's and the buttons'.
+         */
+        .final-result th,
+        .final-result td {
+            padding: 8px 16px;
+            border-bottom: 1px solid var(--line);
+            text-align: right;
+        }
+
+        .final-result th:first-child,
+        .final-result td:first-child {
+            padding-left: 0;
+        }
+
+        .final-result th:last-child,
+        .final-result td:last-child {
+            padding-right: 0;
+        }
+
+        .final-result th {
+            color: var(--muted);
+            font-size: var(--fs-note);
+            font-weight: 500;
+        }
+
+        /*
+         * The ranks, scores and points: what this screen is for, in the largest
+         * step, with the line height of figures rather than of running text.
+         */
+        .final-result td {
+            font-size: var(--fs-main);
+            line-height: 1.2;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .final-result th:nth-child(-n + 2),
+        .final-result td:nth-child(-n + 2) {
+            text-align: left;
+        }
+
+        /* What to do next, at the bottom right, where the eye ends. */
+        .final-result .toolbar {
+            justify-content: flex-end;
+            margin-bottom: 0;
+        }
+
+        .final-result tr.me td {
+            color: var(--accent);
+            font-weight: 700;
+        }
+
+        /*
+         * The saved games: the list in the middle of the window's width, below
+         * メニュー; a game opens below it in the log viewer, black outside the
+         * table as on the viewer's page.
+         */
+        [data-screen="logs"]:not([hidden]) {
+            position: fixed;
+            inset: 0;
+            overflow-y: auto;
+            background: var(--bg);
+        }
+
+        .log-top {
+            padding: 16px 24px 24px;
+        }
+
+        .log-list table {
+            margin: 0 auto;
+            border-collapse: collapse;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Words at the left; the points, figures, at the right. */
+        .log-list th,
+        .log-list td {
+            padding: 8px 16px;
+            border-bottom: 1px solid var(--line);
+            text-align: left;
+        }
+
+        .log-list th:first-child,
+        .log-list td:first-child {
+            padding-left: 0;
+        }
+
+        .log-list th:last-child,
+        .log-list td:last-child {
+            padding-right: 0;
+            text-align: right;
+        }
+
+        /* A heading puts the games in its column's order; ▲ / ▼ marks that column and the way. */
+        .log-list th {
+            color: var(--muted);
+            font-size: var(--fs-note);
+            font-weight: 500;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .log-list th[aria-sort] {
+            color: var(--ink);
+        }
+
+        .log-list tr.out {
+            visibility: collapse;
+        }
+
+        /* The row picking games out: one choice under each heading that can. */
+        .log-list .picks th {
+            padding-top: 0;
+            cursor: default;
+        }
+
+        .log-list .sort-mark {
+            margin-left: 4px;
+            visibility: hidden;
+        }
+
+        .log-list th[aria-sort] .sort-mark {
+            visibility: visible;
+        }
+
+        /* The games, what this screen is for, in the largest step; a game opens when pressed. */
+        .log-list td {
+            font-size: var(--fs-main);
+            line-height: 1.2;
+            cursor: pointer;
+        }
+
+        /* With a mouse, the row under it lights up (a touch leaves no hover behind). */
+        @media (hover: hover) {
+            .log-list tr:hover td {
+                background: var(--panel2);
+            }
+        }
+
+        .log-board {
+            background: #000;
+        }
+
+        @media (max-width: 640px) {
+            main {
+                padding: 16px;
+            }
+
+            .rule-form {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <section data-screen="menu" class="menu" hidden>
+            <button class="primary main" data-go="setup">対局する</button>
+            <button data-go="logs">牌譜を見る</button>
+            <button data-go="rule">ルールの設定</button>
+        </section>
+        <section data-screen="setup" hidden></section>
+        <section data-screen="practice" hidden></section>
+        <section data-screen="rule" hidden></section>
+        <section data-screen="logs" hidden></section>
+    </main>
+    <script src="app.js"></script>
+</body>
+
+</html>

@@ -2,6 +2,7 @@ import { initWasm } from '../wasm/loader';
 import { el } from './dom';
 import { LogScreen } from './logs';
 import { PracticeScreen } from './practice';
+import { startProbe } from './probe';
 import { RuleEditor } from './rule_editor';
 import { SetupScreen } from './setup';
 
@@ -11,6 +12,8 @@ import { SetupScreen } from './setup';
  * メニューへ; 対局を始める brings the game (the log viewer) to the front.
  */
 async function main() {
+    // TEMPORARY: what the browser gives the page, shown over the screens (see probe.ts).
+    startProbe();
     await initWasm();
 
     const section = (name: string) => document.querySelector<HTMLElement>(`[data-screen="${name}"]`)!;

@@ -75,8 +75,6 @@ export abstract class BaseViewer {
     private rendererSwitch: HTMLElement;
     private controls: HTMLElement[];
     private _rafId: number = 0;
-    private _resizeObserver: ResizeObserver | null = null;
-    private _windowResizeHandler: (() => void) | null = null;
     private _destroyed = false;
 
     /** Callback invoked after any navigation action changes position. */
@@ -110,10 +108,14 @@ export abstract class BaseViewer {
             WebkitUserSelect: 'none',
         });
 
-        // The view: the renderer fits the table to it (keepClearOf).
+        // The view: the whole of the container (the page gives the container
+        // its size: the area really shown), and the renderer fits the table to
+        // it (keepClearOf). No height the browser reports (100dvh) is used:
+        // it changes with the page's settings, apart from the area shown.
         const viewArea = document.createElement('div');
         Object.assign(viewArea.style, {
             width: '100%',
+            height: '100%',
             position: 'relative',
             overflow: 'hidden',
             outline: 'none',
@@ -156,7 +158,6 @@ export abstract class BaseViewer {
         this.setupControls(playback);
         this.renderer.keepClearOf?.(this.controls);
         this.setupInitialSeek(init.initialStep);
-        this.setupResize();
         this.setupRendererCallbacks();
 
         this.updateImmediate();
@@ -302,20 +303,11 @@ export abstract class BaseViewer {
     }
 
     /**
-     * The view takes the height of the window as it is at each moment (100dvh
-     * where the browser has it: a phone's window can be found shorter than it
-     * is when a page opens); its width is the container's.
+     * The view the table is drawn in. A page puts its own parts over the
+     * table here: they get --hand-top, the top of the bottom seat's hand.
      */
-    private setupResize() {
-        const dynamic = typeof CSS !== 'undefined' && CSS.supports?.('height', '100dvh');
-        const doResize = () => {
-            this.viewArea.style.height = dynamic ? '100dvh' : `${window.innerHeight}px`;
-        };
-        doResize();
-        this._resizeObserver = new ResizeObserver(doResize);
-        this._resizeObserver.observe(this.container);
-        this._windowResizeHandler = doResize;
-        window.addEventListener('resize', this._windowResizeHandler);
+    get view(): HTMLElement {
+        return this.viewArea;
     }
 
     private setupRendererCallbacks() {
@@ -438,14 +430,6 @@ export abstract class BaseViewer {
         if (this._rafId) {
             cancelAnimationFrame(this._rafId);
             this._rafId = 0;
-        }
-        if (this._resizeObserver) {
-            this._resizeObserver.disconnect();
-            this._resizeObserver = null;
-        }
-        if (this._windowResizeHandler) {
-            window.removeEventListener('resize', this._windowResizeHandler);
-            this._windowResizeHandler = null;
         }
         this.renderer.destroy?.();
         this.container.innerHTML = '';

@@ -74,6 +74,9 @@ export const CALL_LABELS: { [key: string]: string } = {
     kita: 'キタ',
 };
 
+/** How far a tile of the bottom seat's hand picked out to be discarded rises from the row, in board px. */
+export const SELECTED_RISE = 16;
+
 /**
  * The one typeface of the viewer (docs/design.md section 8), Noto Sans JP from
  * Google Fonts, then the system's Japanese sans when offline. Its figures are

@@ -161,12 +161,13 @@ export class PracticeScreen {
      * The table of a game: the log viewer, opened as the saved games open it
      * (openViewer), frozen (no playback panel, round list, change of seat or
      * keys; its switch between 2D and 3D stays); the game moves it on
-     * (pushEvent). The action buttons sit on it above the user's hand (the
-     * viewer clears the container when it is created).
+     * (pushEvent). The action buttons sit on its view, just above the user's
+     * hand (--hand-top), in 2D and 3D alike (the viewer clears the container
+     * when it is created).
      */
     private gameViewer(): BaseViewer {
         const viewer = openViewer(this.board, [], { freeze: true });
-        this.board.append(this.controls);
+        viewer.view.append(this.controls);
         return viewer;
     }
 

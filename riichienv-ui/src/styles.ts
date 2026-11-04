@@ -1,4 +1,4 @@
-import { COLORS, FONT } from './constants';
+import { COLORS, FONT, SELECTED_RISE } from './constants';
 
 export const VIEWER_CSS = `
     .mahjong-board {
@@ -86,7 +86,7 @@ export const VIEWER_CSS = `
 
     /* A tile of the bottom seat's hand picked out to be discarded (pressed once): raised from the row. */
     .selected-tile {
-        transform: translateY(-16px);
+        transform: translateY(-${SELECTED_RISE}px);
     }
 
     /* The same step drawn again (a tile picked out, the view resized): its moves are not played again. */

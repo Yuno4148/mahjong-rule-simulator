@@ -1,5 +1,5 @@
 import { createLayoutConfig4P, type LayoutConfig } from '../config';
-import { CALL_LABELS, COLORS, FONT_URL } from '../constants';
+import { CALL_LABELS, COLORS, FONT_URL, SELECTED_RISE } from '../constants';
 import { VIEWER_CSS } from '../styles';
 import type { BoardState } from '../types';
 import { CenterRenderer } from './center_renderer';
@@ -16,10 +16,31 @@ export interface ViewRect {
     top: number;
     bottom: number;
 }
-/** The controls over the view (see clearRects): their rectangles, and the width they take from either side. */
+/**
+ * The controls over the view (see clearRects): their rectangles, the width
+ * they take from either side, and the height those in the top half take from
+ * the top and those in the bottom half from the bottom (px).
+ */
 export interface ClearRects {
     rects: ViewRect[];
     inset: number;
+    top: number;
+    bottom: number;
+}
+/**
+ * Where the table and the bottom seat's hand below it (the unit) may go, clear
+ * of the controls (see unitRoom): its width, and its top and bottom in px from
+ * the top of the view.
+ */
+export interface UnitRoom {
+    width: number;
+    top: number;
+    bottom: number;
+}
+/** The unit on the view: its top (the table's) and its bottom (under the hand), in px from the top of the view. */
+export interface Unit {
+    top: number;
+    bottom: number;
 }
 /**
  * The parts over the view (the controls) take the drawing's scale, and the
@@ -31,10 +52,10 @@ const SCALE_SETTLED = 0.01;
 
 /**
  * Hand of the bottom seat (the viewpoint), in 2D and in 3D alike: drawn apart
- * from the table at the bottom of the view, as wide as the view allows but at
- * most HAND_MAX_SHARE of its height (as tall as the hand of the reference,
- * Mahjong Soul); the table takes the height above it. HAND_MARGIN, around
- * it, is in the units of the 2D board and takes the hand's scale.
+ * from the table, just under its near edge (the two make one unit), as wide
+ * as the view allows but at most HAND_MAX_SHARE of its height (as tall as the
+ * hand of the reference, Mahjong Soul). HAND_MARGIN, around it, is in the
+ * units of the 2D board and takes the hand's scale.
  */
 export const HAND_MARGIN = 8;
 export const HAND_MAX_SHARE = 0.13;
@@ -67,6 +88,8 @@ export class Renderer2D implements IRenderer {
     private felt: HTMLElement | null = null;
     /** The bottom seat's hand on the screen, as the view was last fitted (see fitHand). */
     protected handFit: HandFit | null = null;
+    /** The table and the hand below it on the view, as the view was last fitted (see placeUnit). */
+    protected unit: Unit | null = null;
     selectedTile: number | null = null;
     /** The step drawn last: the moves are animated only on a step drawn for the first time. */
     private drawnStep = -1;
@@ -142,12 +165,14 @@ export class Renderer2D implements IRenderer {
     }
 
     /**
-     * Fit the board to the view (once keepClearOf has been called): the
-     * bottom seat's hand at the bottom of the view (fitHand, placeHand), and
-     * above it the board itself as large as the room allows, with no margin
-     * around it, centred, the width of the controls kept free on both sides
-     * so that they never cover it; its felt reaches down under the hand
-     * (placeFelt). Renderer3D fits its table instead.
+     * Fit the board to the view (once keepClearOf has been called): the board
+     * and the bottom seat's hand just under it (fitHand, placeHand) make one
+     * unit, as large as the room clear of the controls allows (unitRoom), in
+     * the middle of the view's height (placeUnit), with no margin around it.
+     * On a wide view the unit takes the whole height and the hand comes to the
+     * bottom of the view; on a tall view it takes the whole width. The board's
+     * felt reaches down under the hand (placeFelt). Renderer3D fits its table
+     * instead.
      */
     protected fitView() {
         const board = this.boardElement;
@@ -158,44 +183,81 @@ export class Renderer2D implements IRenderer {
         const row = hand ? this.handRow(board, hand) : null;
         const key = JSON.stringify([width, height, row]);
         if (this.fittedKey !== key) {
-            const scale = this.settleScale(width, height, ({ inset }) => {
-                const fit = row ? this.fitHand(row, width - 2 * inset, height) : null;
+            let side = 0;
+            const scale = this.settleScale(width, height, (clear) => {
+                const room = this.unitRoom(width, height, clear);
+                const fit = row ? this.fitHand(row, room.width, height) : null;
+                const handHeight = fit ? fit.height : 0;
+                side = Math.min(room.bottom - room.top - handHeight, room.width);
                 this.handFit = fit;
-                return Math.min(height - (fit ? fit.height : 0), width - 2 * inset) / this.layout.boardSize;
+                this.unit = this.placeUnit(height, side + handHeight, room);
+                return side / this.layout.boardSize;
             });
-            const top = (height - (this.handFit?.height ?? 0)) / 2;
-            board.style.top = `${top}px`;
+            const unit = this.unit ?? { top: 0, bottom: height };
+            board.style.top = `${unit.top + side / 2}px`;
             board.style.transform = `translate(-50%, -50%) scale(${scale})`;
-            this.placeFelt(board, width, height, top, scale);
+            this.placeFelt(board, width, height, side, scale);
+            this.markHandTop();
             this.fittedKey = key;
         }
         if (hand && this.handFit) this.placeHand(board, hand, this.handFit);
     }
 
     /**
-     * The felt of the board as one piece with the felt under the bottom seat's
-     * hand: from the board's top down past the bottom of the view (the near
-     * edge out of sight, as the 3D table's), as wide as the board, with the
-     * board's light at its centre and its rim; the board itself goes
-     * see-through over it. `top` is the board's centre, `scale` its size.
+     * Where the unit (the table and the hand below it) may go, clear of the
+     * controls: on a wide view, the whole height, the width of the controls
+     * kept free on both sides; on a tall view (taller than wide), the whole
+     * width, between the controls at the top and those at the bottom.
      */
-    private placeFelt(board: HTMLElement, width: number, height: number, top: number, scale: number) {
+    protected unitRoom(width: number, height: number, clear: ClearRects): UnitRoom {
+        return height > width
+            ? { width, top: clear.top, bottom: height - clear.bottom }
+            : { width: width - 2 * clear.inset, top: 0, bottom: height };
+    }
+
+    /** The unit, `size` tall, in the middle of the view's height, moved only as far as keeps it in `room`. */
+    protected placeUnit(height: number, size: number, room: UnitRoom): Unit {
+        const top = Math.max(room.top, Math.min((height - size) / 2, room.bottom - size));
+        return { top, bottom: top + size };
+    }
+
+    /**
+     * The top of the bottom seat's hand on the view, a tile picked out of it
+     * included, as --hand-top on the view: a page sets its parts just above
+     * the hand with it (the buttons of a game).
+     */
+    protected markHandTop() {
+        const fit = this.handFit;
+        const bottom = this.unit?.bottom ?? this.container.clientHeight;
+        const top = fit ? bottom - fit.height - SELECTED_RISE * fit.s : bottom;
+        this.container.style.setProperty('--hand-top', `${top}px`);
+    }
+
+    /**
+     * The felt of the board as one piece with the felt under the bottom seat's
+     * hand: from the board's top down under the hand, as wide as the board,
+     * with the board's light at its centre and its rim; the board itself goes
+     * see-through over it. When the unit reaches the bottom of the view, the
+     * felt goes on past it (the near edge out of sight, as the 3D table's).
+     * `side` is the board's on the screen, `scale` its scale.
+     */
+    private placeFelt(board: HTMLElement, width: number, height: number, side: number, scale: number) {
         if (!this.felt) {
             this.felt = document.createElement('div');
             this.felt.className = 're-felt';
             this.container.insertBefore(this.felt, board);
         }
         board.classList.add('board-on-felt');
-        const size = this.layout.boardSize * scale;
-        const boardTop = top - size / 2;
+        const unit = this.unit ?? { top: 0, bottom: height };
         const radius = 22 * scale;
+        const near = unit.bottom >= height - 0.5 ? height + radius : unit.bottom;
         Object.assign(this.felt.style, {
-            left: `${width / 2 - size / 2}px`,
-            top: `${boardTop}px`,
-            width: `${size}px`,
-            height: `${height - boardTop + radius}px`,
+            left: `${width / 2 - side / 2}px`,
+            top: `${unit.top}px`,
+            width: `${side}px`,
+            height: `${near - unit.top}px`,
             borderRadius: `${radius}px`,
-            background: `radial-gradient(circle ${(size / 2) * Math.SQRT2}px at 50% ${size / 2}px, ${COLORS.boardCenter} 0%, ${COLORS.boardEdge} 78%)`,
+            background: `radial-gradient(circle ${(side / 2) * Math.SQRT2}px at 50% ${side / 2}px, ${COLORS.boardCenter} 0%, ${COLORS.boardEdge} 78%)`,
             boxShadow: `inset 0 0 0 ${10 * scale}px ${COLORS.boardRim}, inset 0 0 ${60 * scale}px rgba(0,0,0,0.45)`,
         });
     }
@@ -225,11 +287,11 @@ export class Renderer2D implements IRenderer {
     }
 
     /**
-     * The scale of the hand row on the screen: as wide as `width` (the view's,
-     * less the controls in its corners) allows with the 13 dealt tiles centred
-     * as on the board, but no taller than HAND_MAX_SHARE of the view, a tile
-     * standing `top` of its face's height taller on the screen (the top drawn
-     * above the face in 3D).
+     * The scale of the hand row on the screen: as wide as `width` (the unit's
+     * room, see unitRoom) allows with the 13 dealt tiles centred as on the
+     * board, but no taller than HAND_MAX_SHARE of the view, a tile standing
+     * `top` of its face's height taller on the screen (the top drawn above the
+     * face in 3D).
      */
     protected fitHand(row: HandRow, width: number, height: number, top = 0): HandFit {
         const standing = row.height * (1 + top);
@@ -244,7 +306,8 @@ export class Renderer2D implements IRenderer {
      * Move the bottom seat's hand from the board to the layer over the view,
      * at its scale there (`fit`): its tiles as far from the board's centre
      * line as on the board, times that scale, and its row's bottom fit.margin
-     * above the bottom of the view, as Renderer3D draws it.
+     * above the bottom of the unit (just under the board), held there from
+     * below, as Renderer3D draws it.
      */
     private placeHand(board: HTMLElement, hand: HTMLElement, fit: HandFit) {
         if (!this.handLayer) {
@@ -258,11 +321,13 @@ export class Renderer2D implements IRenderer {
         const row = hand.getBoundingClientRect();
         const scale = box.width / this.layout.boardSize;
         const centre = box.left + box.width / 2;
+        const height = this.container.clientHeight;
+        const below = height - (this.unit?.bottom ?? height);
         Object.assign(hand.style, {
             left: `${centre - view.left + ((row.left - centre) / scale) * fit.s}px`,
-            top: `${view.height - fit.margin - (row.height / scale) * fit.s}px`,
-            bottom: 'auto',
-            transformOrigin: '0 0',
+            top: 'auto',
+            bottom: `${below + fit.margin}px`,
+            transformOrigin: '0 100%',
             transform: `scale(${fit.s})`,
         });
         this.handLayer.replaceChildren(hand);
@@ -287,11 +352,13 @@ export class Renderer2D implements IRenderer {
         return scale;
     }
 
-    /** The controls over the view, in its -1..1 units and in px from its left and right sides. */
+    /** The controls over the view, in its -1..1 units and in px from its sides, its top and its bottom. */
     private clearRects(width: number, height: number): ClearRects {
         const box = this.container.getBoundingClientRect();
         const scale = box.width / width || 1;
         let inset = 0;
+        let top = 0;
+        let bottom = 0;
         const rects = (this.clearOf ?? []).map((el) => {
             const r = el.getBoundingClientRect();
             const x0 = (r.left - box.left) / scale;
@@ -299,6 +366,8 @@ export class Renderer2D implements IRenderer {
             const y0 = (r.top - box.top) / scale;
             const y1 = (r.bottom - box.top) / scale;
             inset = Math.max(inset, x0 + x1 < width ? x1 : width - x0);
+            if (y0 + y1 < height) top = Math.max(top, y1);
+            else bottom = Math.max(bottom, height - y0);
             return {
                 left: (2 * x0) / width - 1,
                 right: (2 * x1) / width - 1,
@@ -306,7 +375,7 @@ export class Renderer2D implements IRenderer {
                 bottom: 1 - (2 * y1) / height,
             };
         });
-        return { rects, inset };
+        return { rects, inset, top, bottom };
     }
 
     /** Ensure persistent board structure exists. Creates slots on first call. Rebuilds if player count changes. */

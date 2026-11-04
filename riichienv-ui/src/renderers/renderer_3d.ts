@@ -31,7 +31,7 @@ import type { LayoutConfig } from '../config';
 import { COLORS, FONT } from '../constants';
 import { TILES } from '../tiles';
 import type { BoardState } from '../types';
-import { type HandFit, type HandRow, Renderer2D, type ViewRect } from './renderer_2d';
+import { type HandFit, type HandRow, Renderer2D, type UnitRoom, type ViewRect } from './renderer_2d';
 
 /** Parts with text, shown flat above the table (not drawn in 3D). */
 const TEXT_PARTS = '.center-info, .call-overlay, .wait-indicator';
@@ -324,6 +324,8 @@ export class Renderer3D extends Renderer2D {
         if (!board || !width || !height) return;
         const hand = this.bottomHand(board);
         const handRow = this.handFit;
+        // The bottom of the unit (under the hand), and its height above the bottom of the view.
+        const unitBottom = this.unit?.bottom ?? height;
         this.tableTiles.clear();
         this.handTiles.clear();
         this.handHits = [];
@@ -332,8 +334,8 @@ export class Renderer3D extends Renderer2D {
             const p = this.tilePlace(board, el);
             if (hand && handRow && hand.contains(el)) {
                 const standing = hand.firstElementChild?.contains(el) ?? false;
-                this.handTiles.add(this.handTileMesh(p, standing, handRow, height));
-                if (standing) this.handHits.push(this.handHit(p, handRow, width, height, el));
+                this.handTiles.add(this.handTileMesh(p, standing, handRow, height, height - unitBottom));
+                if (standing) this.handHits.push(this.handHit(p, handRow, width, unitBottom, el));
             } else {
                 this.tableTiles.add(this.tableTileMesh(p));
             }
@@ -356,11 +358,11 @@ export class Renderer3D extends Renderer2D {
         this.sideMaterial.map?.dispose();
     }
 
-    /** Where a standing tile of the bottom seat's hand is on the screen (as handTileMesh puts it). */
-    private handHit(p: TilePlace, row: HandFit, width: number, height: number, el: HTMLElement): HandHit {
+    /** Where a standing tile of the bottom seat's hand is on the screen (as handTileMesh puts it), `unitBottom` the bottom of the unit. */
+    private handHit(p: TilePlace, row: HandFit, width: number, unitBottom: number, el: HTMLElement): HandHit {
         const half = (p.h / 2) * (1 + HAND_TOP_SHARE) * row.s;
         const lift = (row.bottom - (p.z + p.h / 2)) * row.s;
-        const y = height - row.margin - lift - half;
+        const y = unitBottom - row.margin - lift - half;
         const x = width / 2 + p.x * row.s;
         return { left: x - (p.w / 2) * row.s, right: x + (p.w / 2) * row.s, top: y - half, bottom: y + half, el };
     }
@@ -395,21 +397,30 @@ export class Renderer3D extends Renderer2D {
 
     /**
      * Fit the view to its size and the hand row: the renderer, the cameras,
-     * the table, the hand's scale (handFit), and the scale of the parts over
+     * the table, the hand's scale (handFit), the unit of the table and the
+     * hand below it (see Renderer2D.fitView), and the scale of the parts over
      * the view (the table's scale on the screen), which the controls take
-     * while the tiles keep clear of them (settleScale).
+     * while the tiles keep clear of them (settleScale). On a wide view the
+     * table takes the whole view and the hand its bottom; on a tall one the
+     * unit goes where fitTall puts it.
      */
     private fitTable(width: number, height: number, row: HandRow | null) {
         const key = JSON.stringify([width, height, row]);
         if (this.fittedKey === key) return;
         this.gl.setSize(width, height);
-        this.camera.aspect = width / height;
-        this.camera.updateProjectionMatrix();
         let hand: HandFit | null = null;
         let margin = 0;
         this.settleScale(width, height, (clear) => {
-            hand = row ? this.fitHand(row, width - 2 * clear.inset, height, HAND_TOP_SHARE) : null;
-            margin = this.fitTableAndCamera(hand ? hand.height / height : 0, clear.rects);
+            const room = this.unitRoom(width, height, clear);
+            const fit = row ? this.fitHand(row, room.width, height, HAND_TOP_SHARE) : null;
+            hand = fit;
+            if (height > width) {
+                margin = this.fitTall(width, height, fit ? fit.height : 0, room);
+            } else {
+                this.cameraOver(width, height);
+                margin = this.fitTableAndCamera(fit ? fit.height / height : 0, clear.rects);
+                this.unit = { top: 0, bottom: height };
+            }
             return this.tableScale(width);
         });
         this.setTable(margin);
@@ -417,6 +428,53 @@ export class Renderer3D extends Renderer2D {
         this.handCamera.updateProjectionMatrix();
         this.fittedKey = key;
         this.handFit = hand;
+        this.markHandTop();
+    }
+
+    /** The table camera drawing over a whole view `width` by `height` (no view offset). */
+    private cameraOver(width: number, height: number) {
+        this.camera.clearViewOffset();
+        this.camera.aspect = width / height;
+        this.camera.updateProjectionMatrix();
+    }
+
+    /**
+     * Fit the table on a tall view: the unit of the table and the hand below
+     * it as wide as the view, in the middle of its height (placeUnit), and the
+     * felt reaching just under the hand, where its near edge shows. The camera
+     * is fitted to the most room the table can have above the hand, `stage`
+     * tall; the table's height in the unit is what its tiles and edges then
+     * take, with the view's margin above and below, and the camera's picture
+     * is moved to the table's place in the unit (a view offset). Returns the
+     * margin of felt around the board: the least that puts the near edge
+     * under the hand.
+     */
+    private fitTall(width: number, height: number, handHeight: number, room: UnitRoom): number {
+        const camera = this.camera;
+        const stage = room.bottom - room.top - handHeight;
+        const pad = (VIEW_MARGIN / 2) * stage;
+        // A point of the scene on the camera's picture, in px from its top.
+        const rowOf = ([x, y, z]: Point) => ((1 - new Vector3(x, y, z).project(camera).y) / 2) * stage;
+        for (let margin = 0; ; margin += TABLE_MARGIN_STEP) {
+            this.cameraOver(width, stage);
+            const r = BOARD / 2 + margin;
+            const edges: Point[] = [
+                [-r, 0, -r],
+                [r, 0, -r],
+                [-r, 0, 0],
+                [r, 0, 0],
+            ];
+            this.fitCamera(0, VIEW_POINTS, edges, []);
+            const rows = [...VIEW_POINTS, ...edges].map(rowOf);
+            const top = Math.min(...rows) - pad;
+            const unit = this.placeUnit(height, Math.max(...rows) + pad - top + handHeight, room);
+            const near = rowOf([0, 0, r]) - top + unit.top;
+            if (near >= unit.bottom || margin >= TABLE_MARGIN_MAX) {
+                this.unit = unit;
+                camera.setViewOffset(width, stage, 0, top - unit.top, width, height);
+                return margin;
+            }
+        }
     }
 
     /** The table's scale on the screen: its width at its centre against the 2D board's. */
@@ -467,12 +525,12 @@ export class Renderer3D extends Renderer2D {
 
     /**
      * A tile of the bottom seat's hand, in screen pixels: its place in the
-     * 2D row, scaled as handRow says, on the bottom of the view. Closed tiles
-     * stand square to the screen, their tops drawn above their faces (the
-     * back raised over the face, HAND_TOP_SHARE of the face's height); melds
-     * lie face up.
+     * 2D row, scaled as handRow says, on the bottom of the unit, `floor` above
+     * the bottom of the view. Closed tiles stand square to the screen, their
+     * tops drawn above their faces (the back raised over the face,
+     * HAND_TOP_SHARE of the face's height); melds lie face up.
      */
-    private handTileMesh(p: TilePlace, standing: boolean, row: HandFit, height: number): Mesh {
+    private handTileMesh(p: TilePlace, standing: boolean, row: HandFit, height: number, floor: number): Mesh {
         const s = row.s;
         const depth = p.h * TILE_THICKNESS;
         const mesh = new Mesh(this.tileGeometry(p.w, depth, p.h), this.materialsFor(p));
@@ -484,7 +542,7 @@ export class Renderer3D extends Renderer2D {
             ? (p.h / 2) * (1 + HAND_TOP_SHARE) * s
             : ((depth / 2) * Math.abs(Math.cos(tilt)) + (p.h / 2) * Math.abs(Math.sin(tilt))) * s;
         const lift = (row.bottom - (p.z + p.h / 2)) * s;
-        mesh.position.set(p.x * s, -height / 2 + row.margin + lift + half, 0);
+        mesh.position.set(p.x * s, -height / 2 + floor + row.margin + lift + half, 0);
         if (standing) {
             // Raise the back over the face, the face left as it is: y' = y - k z (z towards the screen).
             const k = HAND_TOP_SHARE / TILE_THICKNESS;

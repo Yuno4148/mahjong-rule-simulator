@@ -429,15 +429,18 @@
             background: #000;
         }
 
+        /* The viewer of a game takes the whole of the screen above (the area really shown). */
         #practice-board {
             position: relative;
+            height: 100%;
         }
 
+        /* The game's buttons just above the user's hand (--hand-top, set by the viewer on its view). */
         .practice-controls {
             position: absolute;
             left: 0;
             right: 0;
-            bottom: 15%;
+            bottom: calc(100% - var(--hand-top, 85%) + 8px);
             z-index: 1000;
             display: flex;
             flex-wrap: wrap;
@@ -669,6 +672,11 @@
 
         .log-board {
             background: #000;
+        }
+
+        /* An opened game's viewer takes the whole height of the screen above (the area really shown). */
+        .log-board:not(:empty) {
+            height: 100%;
         }
 
         @media (max-width: 640px) {

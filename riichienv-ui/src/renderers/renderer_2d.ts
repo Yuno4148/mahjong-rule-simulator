@@ -53,9 +53,10 @@ const SCALE_SETTLED = 0.01;
 /**
  * Hand of the bottom seat (the viewpoint), in 2D and in 3D alike: drawn apart
  * from the table, just under its near edge (the two make one unit), as wide
- * as the view allows but at most HAND_MAX_SHARE of its height (as tall as the
- * hand of the reference, Mahjong Soul). HAND_MARGIN, around it, is in the
- * units of the 2D board and takes the hand's scale.
+ * as the view allows but its tiles at most HAND_MAX_SHARE of its height (as
+ * tall as the tiles of the reference's hand, Mahjong Soul; the margin below
+ * them not counted). HAND_MARGIN, around it, is in the units of the 2D board
+ * and takes the hand's scale.
  */
 export const HAND_MARGIN = 8;
 export const HAND_MAX_SHARE = 0.13;
@@ -289,15 +290,15 @@ export class Renderer2D implements IRenderer {
     /**
      * The scale of the hand row on the screen: as wide as `width` (the unit's
      * room, see unitRoom) allows with the 13 dealt tiles centred as on the
-     * board, but no taller than HAND_MAX_SHARE of the view, a tile standing
-     * `top` of its face's height taller on the screen (the top drawn above the
-     * face in 3D).
+     * board, but with the tiles no taller than HAND_MAX_SHARE of the view (the
+     * margin below them not counted), a tile standing `top` of its face's
+     * height taller on the screen (the top drawn above the face in 3D).
      */
     protected fitHand(row: HandRow, width: number, height: number, top = 0): HandFit {
         const standing = row.height * (1 + top);
         const s = Math.min(
             width / 2 / (Math.max(-row.left, row.right) + HAND_MARGIN),
-            (HAND_MAX_SHARE * height) / (standing + HAND_MARGIN),
+            (HAND_MAX_SHARE * height) / standing,
         );
         return { s, bottom: row.bottom, height: (standing + HAND_MARGIN) * s, margin: HAND_MARGIN * s };
     }

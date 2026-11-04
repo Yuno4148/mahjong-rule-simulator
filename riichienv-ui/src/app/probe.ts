@@ -1,7 +1,8 @@
 /**
- * TEMPORARY, to be removed once the cause is found: shows over every screen
- * what the browser gives the page, to find why the iPhone's Home Screen app
- * shows the table shifted right after launch (fine after the screen turns).
+ * The check display (docs/design.md 8.5, 確認用の表示), only when the page's
+ * address has ?probe (main.ts): shows over every screen what the browser gives
+ * the page. It found why the iPhone's Home Screen app, opened sideways, showed
+ * the screens shifted down (see screen_frame.ts), and is kept for such causes.
  *
  * - The numbers (top centre): the screen, the window, the page's area, the
  *   viewport units, the visible area and the scroll, the safe area, the game's

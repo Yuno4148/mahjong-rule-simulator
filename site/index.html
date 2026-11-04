@@ -232,9 +232,39 @@
             outline-offset: 2px;
         }
 
-        /* Frame */
-        /* The screens take the window's width; each places its content in it. */
-        main {
+        /*
+         * Frame (screen_frame.ts): every screen in the same frame, the area
+         * really shown. In a browser a screen is fixed to the edges of the
+         * window. In the Home Screen app (iOS; .standalone), opened sideways,
+         * iOS can keep the height of the upright status bar empty at the top of
+         * the screen and give the page only the rest (all its heights but lvh
+         * then fall short): there the screens are part of the page, the whole
+         * screen tall, and the page is moved to its end, so that they start at
+         * the top of the screen. A screen scrolls in itself, and its scrolling
+         * does not pass on to the page.
+         */
+        [data-screen]:not([hidden]) {
+            position: fixed;
+            inset: 0;
+            overflow-y: auto;
+            overscroll-behavior: none;
+            background: var(--bg);
+        }
+
+        .standalone [data-screen]:not([hidden]) {
+            position: absolute;
+            top: 0;
+            right: auto;
+            bottom: auto;
+            left: 0;
+            width: 100%;
+            height: 100lvh;
+        }
+
+        /* The screens of words and controls keep a margin inside the frame; those of the table set their own. */
+        [data-screen="menu"],
+        [data-screen="setup"],
+        [data-screen="rule"] {
             padding: 16px 24px 24px;
         }
 
@@ -244,7 +274,6 @@
          * opened for, the largest.
          */
         .menu:not([hidden]) {
-            min-height: calc(100dvh - 40px);
             display: grid;
             align-content: center;
             justify-content: center;
@@ -269,7 +298,6 @@
          * menu.
          */
         [data-screen="setup"]:not([hidden]) {
-            min-height: calc(100dvh - 40px);
             display: grid;
             grid-template-rows: auto 1fr;
         }
@@ -423,9 +451,6 @@
 
         /* The game: the log viewer's screen alone, black outside the table as on the viewer's page. */
         [data-screen="practice"]:not([hidden]) {
-            position: fixed;
-            inset: 0;
-            overflow-y: auto;
             background: #000;
         }
 
@@ -584,38 +609,10 @@
         }
 
         /*
-         * The saved games: the list in the middle of the window's width, below
-         * メニュー; a game opens below it in the log viewer, black outside the
-         * table as on the viewer's page.
+         * The saved games (in the frame, as every screen): the list in the
+         * middle of the window's width, below メニュー; a game opens below it
+         * in the log viewer, black outside the table as on the viewer's page.
          */
-        [data-screen="logs"]:not([hidden]) {
-            position: fixed;
-            inset: 0;
-            overflow-y: auto;
-            background: var(--bg);
-        }
-
-        /*
-         * The Home Screen app (iOS; .standalone set by main.ts). Opened sideways,
-         * iOS can keep the height of the upright status bar empty at the top of
-         * the screen and give the page only the rest (all its heights but lvh
-         * then fall short). The screens of the table are then part of the page,
-         * the whole screen tall, and main.ts moves the page to its end, so that
-         * they start at the top of the screen. Their own scrolling does not pass
-         * on to the page.
-         */
-        .standalone [data-screen="practice"]:not([hidden]),
-        .standalone [data-screen="logs"]:not([hidden]) {
-            position: absolute;
-            top: 0;
-            right: auto;
-            bottom: auto;
-            left: 0;
-            width: 100%;
-            height: 100lvh;
-            overscroll-behavior: none;
-        }
-
         .log-top {
             padding: 16px 24px 24px;
         }
@@ -701,7 +698,9 @@
         }
 
         @media (max-width: 640px) {
-            main {
+            [data-screen="menu"],
+            [data-screen="setup"],
+            [data-screen="rule"] {
                 padding: 16px;
             }
 

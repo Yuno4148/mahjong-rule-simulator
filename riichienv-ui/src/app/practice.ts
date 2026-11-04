@@ -284,7 +284,9 @@ export class PracticeScreen {
             for (const a of buttonActions(legal)) {
                 const btn = el('button', ACTION_LABELS[a.action.action_type] ?? a.action.action_type);
                 // The buttons that do something stand out from 見送り.
-                if (a.action.action_type !== 'Pass') btn.className = 'act';
+                // A win ends the hand: red, apart from the calls; 見送り stays plain.
+                if (['Tsumo', 'Ron'].includes(a.action.action_type)) btn.className = 'act win';
+                else if (a.action.action_type !== 'Pass') btn.className = 'act';
                 for (const tile of a.mjai.consumed ?? []) {
                     const img = el('span');
                     img.className = 'button-tile';

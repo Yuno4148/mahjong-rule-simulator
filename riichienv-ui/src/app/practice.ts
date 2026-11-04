@@ -52,7 +52,7 @@ export function openViewer(
     { seat, ruleJson, freeze = false }: { seat?: number; ruleJson?: string; freeze?: boolean },
 ): BaseViewer {
     const table = ruleJson ? tableSettings(ruleJson) : undefined;
-    return RiichiViewer.mount(container, {
+    const viewer = RiichiViewer.mount(container, {
         log,
         renderer: '2d',
         perspective: seat,
@@ -60,6 +60,11 @@ export function openViewer(
         config: table?.config,
         players: table?.players,
     }).viewer;
+    // A game's table stays put: no zoom on quick taps (a tile is pressed twice to
+    // discard it) or two fingers, and no dragging. A log's only zooms no more on
+    // quick taps (its playback buttons): the page still scrolls.
+    viewer.view.style.touchAction = freeze ? 'none' : 'manipulation';
+    return viewer;
 }
 
 /** A game's whole log (one MJAI event a line) in the log viewer with its playback, seen from `seat`. */
@@ -110,6 +115,8 @@ function resultPanel(s: Settlement, buttons: HTMLElement[]): HTMLElement {
 export class PracticeScreen {
     onMenu: (() => void) | null = null;
 
+    /** The screen: it scrolls between the game's result and the viewer below it (the page itself does not move). */
+    private root: HTMLElement;
     private viewer: BaseViewer;
     private board: HTMLElement;
     private controls: HTMLElement;
@@ -135,6 +142,7 @@ export class PracticeScreen {
 
     constructor(root: HTMLElement) {
         root.replaceChildren();
+        this.root = root;
 
         this.prompt = el('div');
         this.prompt.className = 'prompt';
@@ -391,14 +399,14 @@ export class PracticeScreen {
         this.result.replaceChildren(panel);
         this.result.hidden = false;
         this.actions.replaceChildren();
-        this.result.scrollIntoView({ behavior: 'smooth' });
+        this.root.scrollTo({ top: this.result.offsetTop, behavior: 'smooth' });
     }
 
     /** The finished game's whole log in the log viewer, below the result. */
     private review(game: Game) {
         this.viewer.destroy();
         this.viewer = logViewer(this.board, game.mjai_log(), this.human, this.settings!.ruleJson);
-        this.board.scrollIntoView({ behavior: 'smooth' });
+        this.root.scrollTo({ top: this.board.offsetTop, behavior: 'smooth' });
     }
 
     /** Save the game being played as far as it has gone. */

@@ -591,6 +591,27 @@
             background: var(--bg);
         }
 
+        /*
+         * The Home Screen app (iOS; .standalone set by main.ts). Opened sideways,
+         * iOS can keep the height of the upright status bar empty at the top of
+         * the screen and give the page only the rest (all its heights but lvh
+         * then fall short). The screens of the table are then part of the page,
+         * the whole screen tall, and main.ts moves the page to its end, so that
+         * they start at the top of the screen. Their own scrolling does not pass
+         * on to the page.
+         */
+        .standalone [data-screen="practice"]:not([hidden]),
+        .standalone [data-screen="logs"]:not([hidden]) {
+            position: absolute;
+            top: 0;
+            right: auto;
+            bottom: auto;
+            left: 0;
+            width: 100%;
+            height: 100lvh;
+            overscroll-behavior: none;
+        }
+
         .log-top {
             padding: 16px 24px 24px;
         }

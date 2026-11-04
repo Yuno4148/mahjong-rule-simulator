@@ -14,6 +14,8 @@ import { logViewer } from './practice';
 export class LogScreen {
     onMenu: (() => void) | null = null;
 
+    /** The screen: it scrolls between the list and the viewer below it (the page itself does not move). */
+    private root: HTMLElement;
     private list: HTMLElement;
     private board: HTMLElement;
     private viewer: BaseViewer | null = null;
@@ -24,6 +26,7 @@ export class LogScreen {
 
     constructor(root: HTMLElement) {
         root.replaceChildren();
+        this.root = root;
         const bar = el('div');
         bar.className = 'toolbar';
         const menu = el('button', 'メニュー');
@@ -105,6 +108,6 @@ export class LogScreen {
         this.viewer?.destroy();
         this.board.hidden = false;
         this.viewer = logViewer(this.board, game.log, game.seat, game.rule);
-        this.board.scrollIntoView({ behavior: 'smooth' });
+        this.root.scrollTo({ top: this.board.offsetTop, behavior: 'smooth' });
     }
 }

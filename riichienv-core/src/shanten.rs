@@ -183,7 +183,7 @@ fn hash_zipai(tiles: &[u8]) -> usize {
     h
 }
 
-fn calc_normal(tiles: &[u8; TILE_MAX], len_div3: u8) -> i8 {
+pub(crate) fn calc_normal(tiles: &[u8; TILE_MAX], len_div3: u8) -> i8 {
     let m = len_div3 as usize;
     let k0_m = SHUPAI_KEYS[hash_shupai(&tiles[0..9])] as usize;
     let k0_p = SHUPAI_KEYS[hash_shupai(&tiles[9..18])] as usize;
@@ -195,7 +195,7 @@ fn calc_normal(tiles: &[u8; TILE_MAX], len_div3: u8) -> i8 {
     (replacement as i8) - 1
 }
 
-fn calc_chitoi(tiles: &[u8; TILE_MAX]) -> i8 {
+pub(crate) fn calc_chitoi(tiles: &[u8; TILE_MAX]) -> i8 {
     let mut pairs = 0u8;
     let mut kinds = 0u8;
     for &c in tiles.iter() {
@@ -210,7 +210,7 @@ fn calc_chitoi(tiles: &[u8; TILE_MAX]) -> i8 {
     7 - pairs as i8 + redunct - 1
 }
 
-fn calc_kokushi(tiles: &[u8; TILE_MAX]) -> i8 {
+pub(crate) fn calc_kokushi(tiles: &[u8; TILE_MAX]) -> i8 {
     const TERMINALS: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
     let mut kinds = 0i8;
     let mut has_pair = false;

@@ -101,8 +101,8 @@ pub struct HandStateContext<'a> {
     pub round_wind: Wind,
     /// ドラ表示牌（136種の牌の番号）。
     pub dora_indicators: &'a [u8],
-    /// 牌の種類ごとに、自分から見えている枚数。自分の手牌・全員の副露・全員の捨て牌・
-    /// ドラ表示牌を、同じ牌を二重に数えずに数えたもの（[`seen_counts`] で作る）。
+    /// 牌の種類ごとに、自分から見えている枚数。自分の手牌・全員の捨て牌・全員の副露・
+    /// ドラ表示牌を、鳴かれた牌を二重に数えずに数えたもの（[`seen_counts`] で作る）。
     pub seen_counts: &'a [u8; TILE_MAX],
     /// 自分がリーチしているか。役のつくアガリ牌の計算で、リーチの役を付けるために使う。
     pub riichi: bool,
@@ -113,18 +113,48 @@ pub struct HandStateContext<'a> {
     pub riichi_conditions_met: bool,
 }
 
-/// 見えている牌（136種の牌の番号）から、牌の種類ごとの見えている枚数を数える。
-/// 同じ牌（同じ番号）が何度出てきても1枚として数える。鳴かれた捨て牌が、
-/// 捨て牌と副露の両方に出てきても二重に数えないため。
-pub fn seen_counts<I: IntoIterator<Item = u8>>(tiles: I) -> [u8; TILE_MAX] {
-    let mut seen = [false; 136];
+/// 自分から見えている牌を、牌の種類ごとに数える。
+///
+/// `hand` は自分の手牌、`discards` は全員の捨て牌、`melds` は全員の副露、
+/// `dora_indicators` はドラ表示牌（いずれも136種の牌の番号）。
+///
+/// 鳴かれた牌は、捨てた人の捨て牌（鳴かれても捨て牌の列から消えない）と、鳴いた人の副露の
+/// 両方に出てくる。二重に数えないよう、副露の側では鳴かれた牌を1枚引く。
+/// 牌の番号で重なりを見分けることはしない（mjai の牌譜では、同じ種類の牌が同じ番号になるため）。
+pub fn seen_counts<'a, H, D, M, I>(
+    hand: H,
+    discards: D,
+    melds: M,
+    dora_indicators: I,
+) -> [u8; TILE_MAX]
+where
+    H: IntoIterator<Item = u8>,
+    D: IntoIterator<Item = u8>,
+    M: IntoIterator<Item = &'a Meld>,
+    I: IntoIterator<Item = u8>,
+{
     let mut counts = [0u8; TILE_MAX];
-    for t in tiles {
-        let idx = t as usize;
-        if idx < 136 && !seen[idx] {
-            seen[idx] = true;
-            counts[idx / 4] += 1;
+    let mut add = |t: u8| {
+        let kind = (t / 4) as usize;
+        if kind < TILE_MAX {
+            counts[kind] += 1;
         }
+    };
+    hand.into_iter().for_each(&mut add);
+    discards.into_iter().for_each(&mut add);
+    dora_indicators.into_iter().for_each(&mut add);
+    let mut called = [0u8; TILE_MAX];
+    for meld in melds {
+        meld.tiles.iter().copied().for_each(&mut add);
+        if let Some(t) = meld.called_tile {
+            let kind = (t / 4) as usize;
+            if kind < TILE_MAX {
+                called[kind] += 1;
+            }
+        }
+    }
+    for t in 0..TILE_MAX {
+        counts[t] = counts[t].saturating_sub(called[t]).min(4);
     }
     counts
 }
@@ -284,11 +314,7 @@ mod tests {
 
     /// 手牌と副露だけが見えている（ほかに見えている牌がない）ときの見えている枚数。
     fn own_seen(hand: &[u8], melds: &[Meld]) -> [u8; TILE_MAX] {
-        seen_counts(
-            hand.iter()
-                .copied()
-                .chain(melds.iter().flat_map(|m| m.tiles.iter().copied())),
-        )
+        seen_counts(hand.iter().copied(), [], melds, [])
     }
 
     fn context<'a>(
@@ -371,14 +397,7 @@ mod tests {
         let (hand, melds) = parse("23m456p789p123s55z");
         let one_m = [0u8, 1];
         let four_m = 12u8;
-        let seen = seen_counts(
-            hand.iter()
-                .copied()
-                .chain(one_m)
-                .chain([four_m])
-                // 同じ牌が二重に出てきても1枚として数える。
-                .chain([0u8]),
-        );
+        let seen = seen_counts(hand.iter().copied(), one_m, &melds, [four_m]);
         let state = compute_hand_state(&hand, &melds, &context(&rule, &seen, &[four_m]));
         assert_only(&state.general.ukeire, &[("1m", 2), ("4m", 3)]);
         assert_eq!(state.general.ukeire_kinds(), 2);
@@ -391,7 +410,7 @@ mod tests {
         // 1mが4枚とも見えていれば、1mは引けないので種類数にも数えない。
         let rule = GameRule::default_tenhou();
         let (hand, melds) = parse("23m456p789p123s55z");
-        let seen = seen_counts(hand.iter().copied().chain([0u8, 1, 2, 3]));
+        let seen = seen_counts(hand.iter().copied(), [0u8, 1, 2, 3], &melds, []);
         let state = compute_hand_state(&hand, &melds, &context(&rule, &seen, &[]));
         assert_only(&state.general.ukeire, &[("4m", 4)]);
         assert_eq!(state.general.ukeire_kinds(), 1);
@@ -451,7 +470,7 @@ mod tests {
         // 23m 4[赤5]6p 789p 123s 55z、ドラ表示牌は4p（ドラは5p）。
         let (hand, melds) = parse("23m406p789p123s55z");
         let indicator = 49u8; // 手にない4p
-        let seen = seen_counts(hand.iter().copied().chain([indicator]));
+        let seen = seen_counts(hand.iter().copied(), [], &melds, [indicator]);
 
         // 赤ドラのあるルール：表示牌によるドラ1（赤5p）＋赤ドラ1 = 2
         let tenhou = GameRule::default_tenhou();
@@ -470,12 +489,7 @@ mod tests {
         let rule = GameRule::default_renmei();
         let (hand, melds) = parse("78m456p678p55s(p5z)");
         let indicator = 132u8; // 中
-        let seen = seen_counts(
-            hand.iter()
-                .copied()
-                .chain(melds.iter().flat_map(|m| m.tiles.iter().copied()))
-                .chain([indicator]),
-        );
+        let seen = seen_counts(hand.iter().copied(), [], &melds, [indicator]);
         let state = compute_hand_state(&hand, &melds, &context(&rule, &seen, &[indicator]));
         assert_eq!(state.dora_count, 3);
     }

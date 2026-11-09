@@ -25,7 +25,7 @@
 
 use crate::observation::Observation;
 use crate::rule::GameRule;
-use crate::types::{Meld, TILE_MAX};
+use crate::types::TILE_MAX;
 
 /// 1つの牌の種類 × 相手1人あたりの、待ちの種類ごとのコンボ数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,17 +141,10 @@ pub fn danger_combos(obs: &Observation, rule: &GameRule) -> [[ComboCounts; 3]; T
 
     // 自分から見えている牌：自分の手牌・全員の捨て牌・全員の副露・ドラ表示牌。
     let seen = crate::ai::hand_state::seen_counts(
-        obs.hands[me]
-            .iter()
-            .chain(obs.discards.iter().flatten())
-            .chain(obs.dora_indicators.iter())
-            .map(|&t| t as u8)
-            .chain(
-                obs.melds
-                    .iter()
-                    .flatten()
-                    .flat_map(|m: &Meld| m.tiles.iter().copied()),
-            ),
+        obs.hands[me].iter().map(|&t| t as u8),
+        obs.discards.iter().flatten().map(|&t| t as u8),
+        obs.melds.iter().flatten(),
+        obs.dora_indicators.iter().map(|&t| t as u8),
     );
     let unseen = unseen_counts(&seen);
 
@@ -188,6 +181,7 @@ pub fn danger_combos(obs: &Observation, rule: &GameRule) -> [[ComboCounts; 3]; T
 mod tests {
     use super::*;
     use crate::parser::parse_tile;
+    use crate::types::Meld;
 
     /// 牌の種類の番号（"1m" → 0）。
     fn kind(text: &str) -> usize {
@@ -462,6 +456,92 @@ mod tests {
         // 自分（席2）から見て、下家は席3。
         assert_eq!(d[kind("1z")][SHIMOCHA], ComboCounts::default());
         assert_eq!(d[kind("9s")][SHIMOCHA], ComboCounts::default());
+    }
+
+    #[test]
+    fn doujun_window_with_a_call() {
+        use crate::replay::MjaiEvent;
+
+        fn tiles(names: &[&str]) -> Vec<String> {
+            names.iter().map(|s| s.to_string()).collect()
+        }
+
+        let mut state =
+            crate::state::GameState::new(2, true, None, 0, crate::rule::GameRule::default());
+        state.apply_mjai_event(MjaiEvent::StartKyoku {
+            bakaze: "E".to_string(),
+            kyoku: 1,
+            honba: 0,
+            kyoutaku: 0,
+            oya: 0,
+            scores: vec![25000; 4],
+            dora_marker: "P".to_string(),
+            tehais: vec![
+                tiles(&[
+                    "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "1p", "2p", "3p", "E",
+                ]),
+                tiles(&[
+                    "1s", "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s", "4p", "5p", "6p", "F",
+                ]),
+                tiles(&[
+                    "2m", "3m", "4m", "5m", "6m", "7m", "8m", "2s", "3s", "4s", "5s", "6s", "7s",
+                ]),
+                tiles(&[
+                    "F", "F", "1m", "1m", "2p", "3p", "4p", "7p", "8p", "9p", "N", "N", "C",
+                ]),
+            ],
+        });
+        let tsumo = |actor: usize, pai: &str| MjaiEvent::Tsumo {
+            actor,
+            pai: pai.to_string(),
+        };
+        let dahai = |actor: usize, pai: &str| MjaiEvent::Dahai {
+            actor,
+            pai: pai.to_string(),
+            tsumogiri: false,
+        };
+        // 席0が1mを切る → 席1が發を切る → 席3が發をポンして（席2は飛ばされる）9pを切る
+        // → 席0がツモって、今から切る。
+        state.apply_mjai_event(tsumo(0, "S"));
+        state.apply_mjai_event(dahai(0, "1m"));
+        state.apply_mjai_event(tsumo(1, "W"));
+        state.apply_mjai_event(dahai(1, "F"));
+        state.apply_mjai_event(MjaiEvent::Pon {
+            actor: 3,
+            target: 1,
+            pai: "F".to_string(),
+            consumed: tiles(&["F", "F"]),
+        });
+        state.apply_mjai_event(dahai(3, "9p"));
+        state.apply_mjai_event(tsumo(0, "S"));
+
+        // 鳴かれた發は、席1の捨て牌の列に残る。捨て牌の列は、その人が捨てた牌だけが
+        // 順に増えていき、鳴かれても減らない。
+        assert_eq!(state.players[1].discards.len(), 1);
+        assert_eq!(state.players[1].discards[0] / 4, kind("6z") as u8);
+        // 各プレイヤーが最後に捨てた時点の、全員の捨て牌の枚数。
+        assert_eq!(state.players[0].last_discard_counts, [1, 0, 0, 0]);
+        assert_eq!(state.players[1].last_discard_counts, [1, 1, 0, 0]);
+        assert_eq!(state.players[2].last_discard_counts, [0, 0, 0, 0]);
+        assert_eq!(state.players[3].last_discard_counts, [1, 1, 0, 1]);
+
+        let rule = state.rule;
+        let obs = state.get_observation(0);
+        let d = danger_combos(&obs, &rule);
+
+        // 対面（席2）は、ポンで飛ばされて一度も切っていない。1m・發・9pのすべてを見逃している。
+        for t in ["1m", "6z", "9p"] {
+            assert_eq!(d[kind(t)][TOIMEN], ComboCounts::default(), "{t}");
+        }
+        // 下家（席1）は、發を切った後に9pを見逃している。1mは發を切る前なので残る。
+        assert_eq!(d[kind("9p")][SHIMOCHA], ComboCounts::default());
+        assert_ne!(d[kind("1m")][SHIMOCHA], ComboCounts::default());
+        // 上家（席3）は、ポンの後に9pを切ったので、1mと發の見逃しは解けている。
+        assert_ne!(d[kind("1m")][KAMICHA], ComboCounts::default());
+        // 發は捨て牌と副露に同じ1枚が出ているので、見えているのは3枚で、残りは1枚。
+        assert_eq!(d[kind("6z")][KAMICHA].tanki, 1);
+        // 9pは上家の現物。
+        assert_eq!(d[kind("9p")][KAMICHA], ComboCounts::default());
     }
 
     #[test]

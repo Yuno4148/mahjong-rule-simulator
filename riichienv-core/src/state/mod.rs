@@ -269,6 +269,11 @@ impl GameState {
         obs.riichi_discard_counts = std::array::from_fn(|i| self.players[i].riichi_discard_counts);
         obs.last_discard_counts =
             std::array::from_fn(|i| Some(self.players[i].last_discard_counts));
+        obs.wall_remaining = self.wall.drawable_count;
+        obs.current_player = self.current_player;
+        obs.ippatsu = std::array::from_fn(|i| {
+            self.rule.ippatsu && self.players[i].riichi_declared && self.players[i].ippatsu_cycle
+        });
 
         // Attach pre-computed progression snapshot.
         #[cfg(feature = "python")]
@@ -1217,34 +1222,9 @@ impl GameState {
                 self.current_player = claimer;
                 self.phase = Phase::WaitAct;
                 self.active_players = vec![claimer];
-                self.players[claimer as usize].forbidden_discards.clear();
-
-                if !self.rule.kuikae_forbidden {
-                    // Kuikae allowed: any tile may be discarded after the call.
-                } else if action.action_type == ActionType::Pon {
-                    self.players[claimer as usize].forbidden_discards.push(tile);
-                } else if action.action_type == ActionType::Chi {
-                    self.players[claimer as usize].forbidden_discards.push(tile);
-                    let t34 = tile / 4;
-                    let mut consumed_34: Vec<u8> =
-                        action.consume_tiles.iter().map(|&x| x / 4).collect();
-                    consumed_34.sort();
-                    if consumed_34[0] == t34 + 1 && consumed_34[1] == t34 + 2 {
-                        if t34 % 9 <= 5 {
-                            self.players[claimer as usize]
-                                .forbidden_discards
-                                .push((t34 + 3) * 4);
-                        }
-                    } else if t34 >= 2
-                        && consumed_34[1] == t34 - 1
-                        && consumed_34[0] == t34 - 2
-                        && t34 % 9 >= 3
-                    {
-                        self.players[claimer as usize]
-                            .forbidden_discards
-                            .push((t34 - 3) * 4);
-                    }
-                }
+                self.players[claimer as usize].forbidden_discards = self
+                    .rule
+                    .kuikae_forbidden_discards(action.action_type, tile, &action.consume_tiles);
 
                 if action.action_type == ActionType::Daiminkan {
                     self._resolve_kan(claimer, action.clone());
@@ -1647,11 +1627,7 @@ impl GameState {
                 || (dealer_score == player.score && self.oya as usize <= seat)
         });
         // Round wind of the last scheduled round (East for tonpuusen, South for hanchan).
-        let last_wind = match self.game_mode {
-            1 | 4 => Some(0),
-            2 | 5 => Some(1),
-            _ => None,
-        };
+        let last_wind = game_mode::last_round_wind(self.game_mode);
         let is_all_last_or_later = last_wind
             .is_some_and(|w| self.round_wind > w || (self.round_wind == w && self.oya == np - 1));
         // Abortive draws repeat without applying agari-yame or tenpai-yame.

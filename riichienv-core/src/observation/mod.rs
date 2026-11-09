@@ -74,6 +74,17 @@ pub struct Observation {
     /// passed that player within the current go-around. None when unknown.
     #[serde(default)]
     pub last_discard_counts: [Option<[usize; 4]>; 4],
+    /// Tiles left to draw in the live wall (the dead wall is not counted).
+    #[serde(default)]
+    pub wall_remaining: u8,
+    /// The seat whose turn it is: the player to act on their own turn, or the
+    /// discarder while the others respond to the discard.
+    #[serde(default)]
+    pub current_player: u8,
+    /// For each player (absolute seat order): in riichi with the ippatsu
+    /// chance still open (always false when the rule has no ippatsu).
+    #[serde(default)]
+    pub ippatsu: [bool; 4],
 }
 
 fn red_fives_default() -> bool {
@@ -136,6 +147,9 @@ impl Observation {
             red_fives: true,
             riichi_discard_counts: [None; 4],
             last_discard_counts: [None; 4],
+            wall_remaining: 0,
+            current_player: 0,
+            ippatsu: [false; 4],
         }
     }
 

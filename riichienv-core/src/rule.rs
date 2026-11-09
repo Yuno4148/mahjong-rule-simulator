@@ -432,6 +432,46 @@ impl GameRule {
     }
 
     /// Whether the wall still allows a riichi declaration.
+    /// Tiles the caller may not discard right after a chi or pon (kuikae):
+    /// the called tile, and for a chi from a sequence end the tile on the other
+    /// side. Compared by tile type. Empty when kuikae is allowed.
+    pub fn kuikae_forbidden_discards(
+        &self,
+        call: crate::action::ActionType,
+        called_tile: u8,
+        consume_tiles: &[u8],
+    ) -> Vec<u8> {
+        use crate::action::ActionType;
+        let mut forbidden = Vec::new();
+        if !self.kuikae_forbidden {
+            return forbidden;
+        }
+        match call {
+            ActionType::Pon => forbidden.push(called_tile),
+            ActionType::Chi => {
+                forbidden.push(called_tile);
+                let t34 = called_tile / 4;
+                let mut consumed_34: Vec<u8> = consume_tiles.iter().map(|&x| x / 4).collect();
+                consumed_34.sort();
+                if consumed_34.len() == 2 {
+                    if consumed_34[0] == t34 + 1 && consumed_34[1] == t34 + 2 {
+                        if t34 % 9 <= 5 {
+                            forbidden.push((t34 + 3) * 4);
+                        }
+                    } else if t34 >= 2
+                        && consumed_34[1] == t34 - 1
+                        && consumed_34[0] == t34 - 2
+                        && t34 % 9 >= 3
+                    {
+                        forbidden.push((t34 - 3) * 4);
+                    }
+                }
+            }
+            _ => {}
+        }
+        forbidden
+    }
+
     pub fn riichi_allowed_with_drawable(&self, drawable_count: u8) -> bool {
         match self.riichi_without_draw {
             RiichiWithoutDraw::Forbidden => drawable_count >= 4,

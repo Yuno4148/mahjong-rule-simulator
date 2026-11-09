@@ -63,6 +63,16 @@ impl GameModeConfig {
 // Re-export shared utilities from types module
 pub use crate::types::{is_sanma_excluded_tile, standard_next_dora_tile};
 
+/// Round wind of the last scheduled round of a 4P game mode: East for
+/// tonpuusen (1, 4), South for hanchan (2, 5), None for a single round (0, 3).
+pub fn last_round_wind(game_mode: u8) -> Option<u8> {
+    match game_mode {
+        1 | 4 => Some(0),
+        2 | 5 => Some(1),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

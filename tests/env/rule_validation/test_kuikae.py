@@ -1,6 +1,6 @@
 from riichienv import Action, ActionType, Meld, MeldType, Phase
 
-from ..helper import helper_setup_env
+from ..helper import decline_rons, helper_setup_env
 
 
 class TestKuikae:
@@ -25,6 +25,8 @@ class TestKuikae:
         action_discard = Action(ActionType.DISCARD, discard_tile, [])
 
         obs_dict = env.step({1: action_discard})
+        # P2's filler hand can also ron the 1s; the chi is offered after declining it.
+        obs_dict = decline_rons(env) or obs_dict
 
         # Check if P2 is offered Chi
         assert 2 in obs_dict, "Player 2 should be active after P1 discard"

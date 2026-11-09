@@ -163,21 +163,37 @@ macro_rules! regression_tests {
                     action(&state, ron_player as u8, ActionType::Ron).tile,
                     Some(39)
                 );
-                let mut responses = HashMap::from([
-                    (
-                        caller as u8,
-                        action(&state, caller as u8, ActionType::Daiminkan),
-                    ),
-                    (
+                let remaining = state.wall.drawable_count;
+                if $np == 4 {
+                    // 4P asks the ron first; the calls are offered only after
+                    // nobody has ronned.
+                    assert_eq!(state.active_players, vec![ron_player as u8]);
+                    state.step(&HashMap::from([(
                         ron_player as u8,
                         action(&state, ron_player as u8, ActionType::Pass),
-                    ),
-                ]);
-                if $np == 4 {
-                    responses.insert(1, action(&state, 1, ActionType::Chi));
+                    )]));
+                    assert!(state.last_error.is_none());
+                    assert_eq!(state.phase, Phase::WaitResponse);
+                    assert_eq!(state.active_players, vec![1, caller as u8]);
+                    state.step(&HashMap::from([
+                        (
+                            caller as u8,
+                            action(&state, caller as u8, ActionType::Daiminkan),
+                        ),
+                        (1, action(&state, 1, ActionType::Chi)),
+                    ]));
+                } else {
+                    state.step(&HashMap::from([
+                        (
+                            caller as u8,
+                            action(&state, caller as u8, ActionType::Daiminkan),
+                        ),
+                        (
+                            ron_player as u8,
+                            action(&state, ron_player as u8, ActionType::Pass),
+                        ),
+                    ]));
                 }
-                let remaining = state.wall.drawable_count;
-                state.step(&responses);
 
                 assert!(state.last_error.is_none());
                 assert_eq!(state.phase, Phase::WaitAct);

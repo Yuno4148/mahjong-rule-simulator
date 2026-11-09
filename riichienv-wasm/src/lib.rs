@@ -649,6 +649,53 @@ mod tests {
         shown
     }
 
+    /// As the practice screen does, every seat with legal actions picks one and
+    /// the game moves on, with rons declined half of the time. A ron and the
+    /// calls on a discard are never offered together, and every game ends.
+    #[test]
+    fn ron_and_calls_are_offered_in_turn_through_the_game() {
+        for name in PRESET_NAMES {
+            for seed in 1..=5 {
+                let rule = GameRule::preset(name).unwrap();
+                let mut game = Game::create("4p-half", Some(seed), &rule.to_json()).unwrap();
+                let mut rng = Rng(seed * 2654435761 + 7);
+                for _ in 0..100_000 {
+                    if game.state.is_done {
+                        break;
+                    }
+                    let mut actions = HashMap::new();
+                    for pid in 0..4 {
+                        let legal = game.observation(pid).unwrap().legal_actions;
+                        if legal.is_empty() {
+                            continue;
+                        }
+                        let kinds: Vec<_> = legal.iter().map(|a| a.action.action_type).collect();
+                        // The ron and the calls on a discard are never offered together.
+                        let calls = [ActionType::Chi, ActionType::Pon, ActionType::Daiminkan];
+                        assert!(
+                            !(kinds.contains(&ActionType::Ron)
+                                && kinds.iter().any(|k| calls.contains(k)))
+                        );
+                        let ron = kinds.iter().position(|&k| k == ActionType::Ron);
+                        let tsumo = kinds.iter().position(|&k| k == ActionType::Tsumo);
+                        let choice = match (ron, tsumo) {
+                            (_, Some(i)) => i,
+                            (Some(i), _) if rng.below(2) == 0 => i,
+                            (Some(_), _) => {
+                                kinds.iter().position(|&k| k == ActionType::Pass).unwrap()
+                            }
+                            _ => rng.below(legal.len()),
+                        };
+                        actions.insert(pid, serde_json::to_value(&legal[choice].action).unwrap());
+                    }
+                    game.apply(&serde_json::to_string(&actions).unwrap())
+                        .unwrap();
+                }
+                assert!(game.state.is_done, "{name} seed {seed}");
+            }
+        }
+    }
+
     #[test]
     fn every_preset_plays_a_game_to_the_end() {
         for name in PRESET_NAMES {

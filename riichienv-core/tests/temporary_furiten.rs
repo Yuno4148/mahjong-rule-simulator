@@ -97,7 +97,8 @@ macro_rules! furiten_tests {
             }
 
             fn pass_all(s: &mut State) {
-                if s.phase == Phase::WaitResponse {
+                // 4P asks the ron and the calls in turn, so pass until no one is asked.
+                while s.phase == Phase::WaitResponse {
                     let pid = s.active_players[0];
                     act(s, pid, ActionType::Pass, None);
                 }
@@ -175,6 +176,12 @@ macro_rules! furiten_tests {
                 let mut s = setup(&hand, 1, 66, &[69]);
                 act(&mut s, 1, ActionType::Discard, Some(66));
                 assert!(offered(&s, 0, ActionType::Ron));
+                if $np == 4 {
+                    // 4P asks the ron first; the pon is offered after declining it.
+                    assert!(!offered(&s, 0, ActionType::Pon));
+                    act(&mut s, 0, ActionType::Pass, None);
+                    assert!(offered(&s, 0, ActionType::Pon));
+                }
                 act(&mut s, 0, ActionType::Pon, Some(66));
                 assert!(s.players[0].missed_agari_doujun);
                 act(&mut s, 0, ActionType::Discard, Some(60));

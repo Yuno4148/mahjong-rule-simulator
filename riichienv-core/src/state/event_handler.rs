@@ -68,6 +68,7 @@ impl GameStateEventHandler for GameState {
                 self.active_players.clear();
                 self.last_discard = None;
                 self.current_claims.clear();
+                self.pending_call_claims.clear();
                 self.pending_kan = None;
                 self.is_rinshan_flag = false;
                 self.is_first_turn = true;
@@ -153,6 +154,7 @@ impl GameStateEventHandler for GameState {
                 // Populate current_claims for reaction phase (chi/pon/ron)
                 let np = self.players.len() as u8;
                 self.current_claims.clear();
+                self.pending_call_claims.clear();
                 self.active_players.clear();
                 let mut claim_active = Vec::new();
                 for i in 0..np {

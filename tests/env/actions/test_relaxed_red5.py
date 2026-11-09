@@ -1,6 +1,6 @@
 from riichienv import Action, ActionType, MeldType
 
-from ..helper import helper_setup_env
+from ..helper import decline_rons, helper_setup_env
 
 
 class TestRelaxedRed5Check:
@@ -23,6 +23,8 @@ class TestRelaxedRed5Check:
 
         # Player 3 discards 3m
         obs = env.step({3: Action(ActionType.DISCARD, tile=8)})
+        # P0's filler hand can also ron the 3m; decline it to be offered the chi.
+        decline_rons(env)
 
         if 0 in obs:
             # P0 should have legal actions.
@@ -44,6 +46,8 @@ class TestRelaxedRed5Check:
         hand = [16, 12] + [108, 109, 110, 112, 113, 114, 116, 117, 118, 120, 121]
         env = helper_setup_env(hands=[hand, [], [], []], current_player=3, drawn_tile=8, active_players=[3], phase=0)
         env.step({3: Action(ActionType.DISCARD, tile=8)})
+        # P0's filler hand can also ron the 3m; decline it to be offered the chi.
+        decline_rons(env)
 
         # Action specifies Normal 5m (20) but we have Red 5m (16).
         action = Action(ActionType.CHI, tile=8, consume_tiles=[20, 12])
@@ -64,6 +68,8 @@ class TestRelaxedRed5Check:
         hand = [17, 12] + [108, 109, 110, 112, 113, 114, 116, 117, 118, 120, 121]
         env = helper_setup_env(hands=[hand, [], [], []], current_player=3, drawn_tile=8, active_players=[3], phase=0)
         env.step({3: Action(ActionType.DISCARD, tile=8)})
+        # P0's filler hand can also ron the 3m; decline it to be offered the chi.
+        decline_rons(env)
 
         action = Action(ActionType.CHI, tile=8, consume_tiles=[18, 12])
         env.step({0: action})
@@ -74,6 +80,8 @@ class TestRelaxedRed5Check:
         hand = [17, 12] + [108, 109, 110, 112, 113, 114, 116, 117, 118, 120, 121]
         env = helper_setup_env(hands=[hand, [], [], []], current_player=3, drawn_tile=8, active_players=[3], phase=0)
         env.step({3: Action(ActionType.DISCARD, tile=8)})
+        # P0's filler hand can also ron the 3m; decline it to be offered the chi.
+        decline_rons(env)
 
         action = Action(ActionType.CHI, tile=8, consume_tiles=[17, 12])
         env.step({0: action})

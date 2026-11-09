@@ -4,6 +4,8 @@ import pytest
 
 from riichienv import Action, ActionType, GameRule, Phase, RiichiEnv
 
+from ..helper import decline_rons
+
 
 def assert_inventory(env):
     meld_tiles = [tile for melds in env.melds for meld in melds for tile in meld.tiles]
@@ -39,13 +41,17 @@ def reach_chankan(rule):
         assert_inventory(env)
 
     def discard(pid, tile):
-        if env.phase == Phase.WaitResponse:
+        # The ron and the calls are asked in turn; pass until no one is asked.
+        while env.phase == Phase.WaitResponse:
             step({p: Action(ActionType.PASS) for p in env.active_players})
         assert env.current_player == pid
         action = next(a for a in env._get_legal_actions(pid) if a.action_type == ActionType.DISCARD and a.tile == tile)
         step({pid: action})
 
     def call(pid, kind):
+        # A ron on the discard is asked first; decline it to be offered the call.
+        if not any(a.action_type == kind for a in env._get_legal_actions(pid)):
+            assert decline_rons(env) is not None
         action = next(a for a in env._get_legal_actions(pid) if a.action_type == kind)
         step({p: action if p == pid else Action(ActionType.PASS) for p in env.active_players})
 

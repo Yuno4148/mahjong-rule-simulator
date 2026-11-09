@@ -1,6 +1,6 @@
 from riichienv import Action, ActionType, Phase
 
-from ..helper import helper_setup_env
+from ..helper import decline_rons, helper_setup_env
 
 
 class TestClaimPriority:
@@ -32,6 +32,8 @@ class TestClaimPriority:
 
         # P0 Discards 57
         env.step({0: Action(ActionType.DISCARD, tile=57)})
+        # The filler hands can ron on 57; the calls are offered once nobody rons.
+        decline_rons(env)
         assert env.phase == Phase.WaitResponse
 
         # We expect P1 and P2 to be in active_players if they have legal actions.

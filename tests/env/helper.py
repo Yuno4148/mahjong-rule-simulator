@@ -1,4 +1,4 @@
-from riichienv import Meld, Phase, RiichiEnv
+from riichienv import Action, ActionType, Meld, Phase, RiichiEnv
 
 
 def helper_setup_env(
@@ -68,3 +68,18 @@ def helper_setup_env(
         env.mjai_log = mjai_log
 
     return env
+
+
+def decline_rons(env: RiichiEnv):
+    """Decline every ron offered on the last discard.
+
+    A ron takes precedence over any call, so the four-player engine asks the
+    players who can ron first and offers the calls only after nobody has
+    ronned. Returns the observations of the last step, or None without a ron.
+    """
+    observations = None
+    while env.phase == Phase.WaitResponse and any(
+        a.action_type == ActionType.RON for pid in env.active_players for a in env._get_legal_actions(pid)
+    ):
+        observations = env.step({pid: Action(ActionType.PASS) for pid in env.active_players})
+    return observations

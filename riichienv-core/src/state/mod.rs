@@ -45,6 +45,10 @@ pub struct GameState {
     pub active_players: Vec<u8>,
     pub last_discard: Option<(u8, u8)>,
     pub current_claims: HashMap<u8, Vec<Action>>,
+    /// Calls (chi, pon, daiminkan) on the last discard, held back while the
+    /// players who can ron on it decide. A call is only made when nobody rons,
+    /// so these are offered after the ron response, and only if nobody ronned.
+    pub pending_call_claims: HashMap<u8, Vec<Action>>,
     pub pending_kan: Option<(u8, Action)>,
 
     pub oya: u8,
@@ -90,6 +94,13 @@ pub struct GameState {
     pub last_tedashis: [Option<u8>; NP],   // Last hand discard (not tsumogiri)
 }
 
+/// Seats with offers, in seat order.
+fn sorted_seats(claims: &HashMap<u8, Vec<Action>>) -> Vec<u8> {
+    let mut seats: Vec<u8> = claims.keys().copied().collect();
+    seats.sort();
+    seats
+}
+
 impl GameState {
     pub fn np(&self) -> usize {
         NP
@@ -122,6 +133,7 @@ impl GameState {
             active_players: Vec::new(),
             last_discard: None,
             current_claims: HashMap::new(),
+            pending_call_claims: HashMap::new(),
             pending_kan: None,
             oya: 0,
             honba: 0,
@@ -927,6 +939,14 @@ impl GameState {
             // Retire this response's offers after recording missed wins and
             // selecting claims, before a call can open a new response window.
             self.current_claims.clear();
+            let held_calls = std::mem::take(&mut self.pending_call_claims);
+
+            if ron_claims.is_empty() && !held_calls.is_empty() {
+                // Nobody ronned: now offer the calls held back for the ron response.
+                self.active_players = sorted_seats(&held_calls);
+                self.current_claims = held_calls;
+                return;
+            }
 
             if !ron_claims.is_empty() {
                 // Sanchaho: all non-discarders ron → abortive draw
@@ -1345,9 +1365,10 @@ impl GameState {
         self.players[pid as usize].nagashi_eligible &= crate::types::is_terminal_tile(tile);
 
         self.current_claims.clear();
+        self.pending_call_claims.clear();
         self.active_players.clear();
-        let mut has_claims = false;
-        let mut claim_active = Vec::new();
+        let mut ron_claims: HashMap<u8, Vec<Action>> = HashMap::new();
+        let mut call_claims: HashMap<u8, Vec<Action>> = HashMap::new();
 
         // Loop players for claim actions
         let np = NP;
@@ -1359,16 +1380,29 @@ impl GameState {
             if missed_agari && self.rule.doujun_furiten {
                 self.players[i as usize].missed_agari_doujun = true;
             }
-            if !legals.is_empty() {
-                has_claims = true;
-                claim_active.push(i);
-                self.current_claims.insert(i, legals);
+            let (rons, calls): (Vec<Action>, Vec<Action>) = legals
+                .into_iter()
+                .partition(|a| a.action_type == ActionType::Ron);
+            if !rons.is_empty() {
+                ron_claims.insert(i, rons);
+            }
+            if !calls.is_empty() {
+                call_claims.insert(i, calls);
             }
         }
 
-        if has_claims {
+        // A ron takes precedence over any call, and a call is only made when
+        // nobody rons. Ask the players who can ron first; the calls are offered
+        // only once nobody has ronned.
+        if !ron_claims.is_empty() {
             self.phase = Phase::WaitResponse;
-            self.active_players = claim_active;
+            self.active_players = sorted_seats(&ron_claims);
+            self.current_claims = ron_claims;
+            self.pending_call_claims = call_claims;
+        } else if !call_claims.is_empty() {
+            self.phase = Phase::WaitResponse;
+            self.active_players = sorted_seats(&call_claims);
+            self.current_claims = call_claims;
         } else {
             if let Some(_rp) = self.riichi_pending_acceptance {
                 self._accept_riichi();
@@ -1721,6 +1755,7 @@ impl GameState {
         }
         self.is_done = false;
         self.current_claims = HashMap::new();
+        self.pending_call_claims = HashMap::new();
         self.pending_kan = None;
         self.is_rinshan_flag = false;
         self.wall.rinshan_draw_count = 0;

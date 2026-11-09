@@ -1,6 +1,6 @@
 from riichienv import Action, ActionType, Meld, MeldType, Phase
 
-from ..helper import helper_setup_env
+from ..helper import decline_rons, helper_setup_env
 
 
 class TestPao:
@@ -34,6 +34,8 @@ class TestPao:
 
         # P1 discards 3rd Red Dragon (134)
         env.step({1: Action(ActionType.DISCARD, tile=134)})
+        # P0 could ron it; the pon is offered after declining the ron.
+        decline_rons(env)
 
         # P0 calls Pon
         env.step({0: Action(ActionType.PON, tile=134, consume_tiles=[132, 133])})

@@ -63,6 +63,11 @@ pub struct Observation {
     /// 16, 52 and 88 are ordinary fives.
     #[serde(default = "red_fives_default")]
     pub red_fives: bool,
+    /// For each player (absolute seat order) in riichi: the number of discards
+    /// of every player right after their riichi declaration discard. Tiles
+    /// discarded after these counts passed that player's riichi.
+    #[serde(default)]
+    pub riichi_discard_counts: [Option<[usize; 4]>; 4],
 }
 
 fn red_fives_default() -> bool {
@@ -123,6 +128,7 @@ impl Observation {
             drawn_tile,
             forced_tedashi: false,
             red_fives: true,
+            riichi_discard_counts: [None; 4],
         }
     }
 

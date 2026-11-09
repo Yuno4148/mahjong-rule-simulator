@@ -10,6 +10,10 @@ pub struct PlayerState {
     pub discard_from_hand: Vec<bool>,
     pub discard_is_riichi: Vec<bool>,
     pub riichi_declaration_index: Option<usize>,
+    /// Number of discards of every player (in absolute seat order) right after
+    /// this player's riichi declaration discard, including that discard. Tiles
+    /// discarded after these counts passed this player's riichi.
+    pub riichi_discard_counts: Option<[usize; 4]>,
     pub score: i32,
     pub score_delta: i32,
 
@@ -47,6 +51,7 @@ impl PlayerState {
             discard_from_hand: Vec::new(),
             discard_is_riichi: Vec::new(),
             riichi_declaration_index: None,
+            riichi_discard_counts: None,
             score: starting_score,
             score_delta: 0,
             riichi_declared: false,
@@ -70,6 +75,7 @@ impl PlayerState {
         self.discard_from_hand.clear();
         self.discard_is_riichi.clear();
         self.riichi_declaration_index = None;
+        self.riichi_discard_counts = None;
         self.riichi_declared = false;
         self.riichi_stage = false;
         self.double_riichi_declared = false;

@@ -254,6 +254,7 @@ impl GameState {
 
         obs.forced_tedashi = self.is_forced_tedashi(player_id);
         obs.red_fives = self.rule.aka_dora;
+        obs.riichi_discard_counts = std::array::from_fn(|i| self.players[i].riichi_discard_counts);
 
         // Attach pre-computed progression snapshot.
         #[cfg(feature = "python")]
@@ -1312,6 +1313,7 @@ impl GameState {
             }
             self.players[pid as usize].riichi_declaration_index =
                 Some(self.players[pid as usize].discards.len() - 1);
+            self.players[pid as usize].riichi_discard_counts = Some(self.discard_counts());
             self.players[pid as usize].riichi_stage = false;
             self.riichi_pending_acceptance = Some(pid);
         }
@@ -2003,6 +2005,11 @@ impl GameState {
         } else {
             false
         }
+    }
+
+    /// Number of discards of every player, in absolute seat order.
+    pub(crate) fn discard_counts(&self) -> [usize; NP] {
+        self.players.each_ref().map(|p| p.discards.len())
     }
 
     fn kan_counts(&self) -> [usize; NP] {

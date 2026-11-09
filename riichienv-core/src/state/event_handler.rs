@@ -146,6 +146,7 @@ impl GameStateEventHandler for GameState {
                     self.riichi_sutehais[actor] = Some(tile);
                     self.players[actor].riichi_declared = true;
                     self.players[actor].riichi_stage = false;
+                    self.players[actor].riichi_discard_counts = Some(self.discard_counts());
                 }
 
                 // Populate current_claims for reaction phase (chi/pon/ron)
@@ -432,6 +433,7 @@ impl GameStateEventHandler for GameState {
                     }
                     self.players[s].riichi_declaration_index =
                         Some(self.players[s].discards.len() - 1);
+                    self.players[s].riichi_discard_counts = Some(self.discard_counts());
                 }
                 self.current_player = (s as u8 + 1) % 4;
                 self.phase = Phase::WaitAct;

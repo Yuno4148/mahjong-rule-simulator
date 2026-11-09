@@ -66,16 +66,19 @@ pub struct KanCandidate {
     pub token: Vec<f32>,
 }
 
-/// ドラの枚数の理論上の上限。表示牌は、カンドラがあれば最大5枚（最初の1枚と4回のカン）、
-/// なければ1枚。表示牌1枚につき、そのドラは最大4枚ある。赤ドラがあれば3枚を足す。
+/// ドラの枚数（ドラである牌の枚数）の理論上の上限。
+///
+/// - カンドラがあるとき：手の状態（切った後の形）で牌がいちばん多いのは、槓子4つと手牌1枚の
+///   17枚。表示牌は5枚まで増え、5種類の牌がドラになりうるので、17枚すべてがドラになりうる。
+/// - カンドラがないとき：ドラは1種類で4枚。赤ドラがあれば、ほかの種類の赤5の3枚を足せる。
 pub fn theoretical_max_dora(rule: &GameRule) -> u8 {
-    let indicators = if rule.kan_dora == KanDora::Disabled {
-        1
+    if rule.kan_dora != KanDora::Disabled {
+        17
+    } else if rule.aka_dora {
+        4 + 3
     } else {
-        5
-    };
-    let aka = if rule.aka_dora { 3 } else { 0 };
-    4 * indicators + aka
+        4
+    }
 }
 
 /// 親が流れ続けた場合に、この局より後に来る局の親（席の番号）を順に並べる。
@@ -517,15 +520,18 @@ mod tests {
     #[test]
     fn theoretical_max_dora_of_presets() {
         let max = |name: &str| theoretical_max_dora(&GameRule::preset(name).unwrap());
-        // 赤ドラ3枚・カンドラあり：表示牌5枚 × 4 + 3
-        assert_eq!(max("tenhou"), 23);
-        assert_eq!(max("mjsoul"), 23);
-        // 赤ドラもカンドラもない：表示牌1枚 × 4
+        // カンドラあり：槓子4つと手牌1枚の17枚すべて。
+        for name in ["tenhou", "mjsoul", "saikouisen", "kyoukai", "wrc"] {
+            assert_eq!(max(name), 17, "{name}");
+        }
+        // カンドラも赤ドラもない：ドラ1種類の4枚。
         assert_eq!(max("renmei"), 4);
-        // 赤ドラなし・カンドラあり：表示牌5枚 × 4
-        assert_eq!(max("saikouisen"), 20);
-        assert_eq!(max("kyoukai"), 20);
-        assert_eq!(max("wrc"), 20);
+        // カンドラなし・赤ドラあり：ドラ1種類の4枚と、ほかの種類の赤5の3枚。
+        let rule = GameRule {
+            kan_dora: KanDora::Disabled,
+            ..GameRule::default_tenhou()
+        };
+        assert_eq!(theoretical_max_dora(&rule), 7);
     }
 
     #[test]

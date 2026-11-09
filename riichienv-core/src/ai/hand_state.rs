@@ -6,7 +6,7 @@
 //!
 //! - 手の形（一般手・七対子・国士無双）：向聴数、テンパイ、受け入れ（牌の種類ごとの残り枚数）、
 //!   受け入れの種類数、受け入れの合計枚数
-//! - ドラの枚数（表示牌によるドラと赤ドラを合わせた数）
+//! - ドラの枚数（表示牌によるドラの牌と赤5を合わせた、牌の枚数）
 //! - リーチ可能
 //! - 役のつくアガリ牌（ロンとツモ）：牌の種類ごとの残り枚数、その種類数、合計枚数
 //!
@@ -59,7 +59,9 @@ pub struct HandState {
     pub chiitoitsu: ShapeState,
     /// 国士無双の形。
     pub kokushi: ShapeState,
-    /// 手牌と副露に含まれるドラの枚数（表示牌によるドラと赤ドラを合わせた数）。
+    /// 手牌と副露のうち、ドラである牌の枚数。表示牌によるドラの牌と赤5を合わせて、牌の枚数で
+    /// 数える。1枚の牌は、何重にドラであっても1枚と数える（表示牌2枚が同じ牌を指していても、
+    /// 赤5が表示牌によるドラでもあっても1枚）。
     pub dora_count: u8,
     /// この手でリーチできるか。
     pub riichi_possible: bool,
@@ -195,20 +197,16 @@ pub fn compute_hand_state(hand: &[u8], melds: &[Meld], ctx: &HandStateContext) -
         (ShapeState::impossible(), ShapeState::impossible())
     };
 
-    // ドラの枚数
-    let mut dora_count = 0u8;
+    // ドラの枚数：ドラである牌を、1枚ずつ数える。
+    let mut is_dora_kind = [false; TILE_MAX];
     for &indicator in ctx.dora_indicators {
-        let dora = standard_next_dora_tile(indicator / 4) as usize;
-        dora_count += hand_counts[dora] + meld_counts[dora];
+        is_dora_kind[standard_next_dora_tile(indicator / 4) as usize] = true;
     }
-    if ctx.rule.aka_dora {
-        let aka = hand
-            .iter()
-            .chain(melds.iter().flat_map(|m| m.tiles.iter()))
-            .filter(|&&t| is_red_five(t, true))
-            .count() as u8;
-        dora_count += aka;
-    }
+    let dora_count = hand
+        .iter()
+        .chain(melds.iter().flat_map(|m| m.tiles.iter()))
+        .filter(|&&t| is_dora_kind[(t / 4) as usize] || is_red_five(t, ctx.rule.aka_dora))
+        .count() as u8;
 
     let evaluator = HandEvaluator::new(hand.to_vec(), melds.to_vec());
 
@@ -466,21 +464,46 @@ mod tests {
     }
 
     #[test]
-    fn dora_count_includes_indicator_and_red_fives() {
+    fn dora_count_counts_tiles() {
         // 23m 4[赤5]6p 789p 123s 55z、ドラ表示牌は4p（ドラは5p）。
         let (hand, melds) = parse("23m406p789p123s55z");
         let indicator = 49u8; // 手にない4p
         let seen = seen_counts(hand.iter().copied(), [], &melds, [indicator]);
-
-        // 赤ドラのあるルール：表示牌によるドラ1（赤5p）＋赤ドラ1 = 2
+        // 赤5pは、表示牌によるドラでも赤5でもあるが、牌としては1枚。
         let tenhou = GameRule::default_tenhou();
         let state = compute_hand_state(&hand, &melds, &context(&tenhou, &seen, &[indicator]));
-        assert_eq!(state.dora_count, 2);
-
-        // 赤ドラのないルール：表示牌によるドラ1だけ
+        assert_eq!(state.dora_count, 1);
         let renmei = GameRule::default_renmei();
         let state = compute_hand_state(&hand, &melds, &context(&renmei, &seen, &[indicator]));
         assert_eq!(state.dora_count, 1);
+    }
+
+    #[test]
+    fn dora_count_adds_red_fives_of_other_kinds() {
+        // 23m 赤5m 5m 6m 789p 123s 55z、ドラ表示牌は東（ドラは南）。
+        // 南は手になく、赤5mだけがドラの牌になる。
+        let (hand, melds) = parse("23m056m789p123s55z");
+        assert_eq!(hand.len(), 13);
+        let indicator = 108u8; // 東
+        let seen = seen_counts(hand.iter().copied(), [], &melds, [indicator]);
+        let tenhou = GameRule::default_tenhou();
+        let state = compute_hand_state(&hand, &melds, &context(&tenhou, &seen, &[indicator]));
+        assert_eq!(state.dora_count, 1);
+        // 赤ドラのないルールでは、赤5mはドラではない。
+        let renmei = GameRule::default_renmei();
+        let state = compute_hand_state(&hand, &melds, &context(&renmei, &seen, &[indicator]));
+        assert_eq!(state.dora_count, 0);
+    }
+
+    #[test]
+    fn dora_pointed_by_two_indicators_is_still_one_tile_each() {
+        // 白をポン：表示牌が中2枚（どちらもドラは白）でも、白の牌は3枚。
+        let rule = GameRule::default_tenhou();
+        let (hand, melds) = parse("78m456p678p55s(p5z)");
+        let indicators = [132u8, 133];
+        let seen = seen_counts(hand.iter().copied(), [], &melds, indicators);
+        let state = compute_hand_state(&hand, &melds, &context(&rule, &seen, &indicators));
+        assert_eq!(state.dora_count, 3);
     }
 
     #[test]

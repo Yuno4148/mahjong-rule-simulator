@@ -14,6 +14,12 @@ pub struct PlayerState {
     /// this player's riichi declaration discard, including that discard. Tiles
     /// discarded after these counts passed this player's riichi.
     pub riichi_discard_counts: Option<[usize; 4]>,
+    /// Number of discards of every player (in absolute seat order) right after
+    /// this player's most recent discard, including that discard; all zeros
+    /// before their first discard of the round. Tiles discarded after these
+    /// counts passed this player within the current go-around (the window of
+    /// same-turn furiten).
+    pub last_discard_counts: [usize; 4],
     pub score: i32,
     pub score_delta: i32,
 
@@ -52,6 +58,7 @@ impl PlayerState {
             discard_is_riichi: Vec::new(),
             riichi_declaration_index: None,
             riichi_discard_counts: None,
+            last_discard_counts: [0; 4],
             score: starting_score,
             score_delta: 0,
             riichi_declared: false,
@@ -76,6 +83,7 @@ impl PlayerState {
         self.discard_is_riichi.clear();
         self.riichi_declaration_index = None;
         self.riichi_discard_counts = None;
+        self.last_discard_counts = [0; 4];
         self.riichi_declared = false;
         self.riichi_stage = false;
         self.double_riichi_declared = false;

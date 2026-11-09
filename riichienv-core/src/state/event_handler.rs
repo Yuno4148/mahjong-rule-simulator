@@ -132,6 +132,7 @@ impl GameStateEventHandler for GameState {
                     self.players[actor].hand.remove(idx);
                 }
                 self.players[actor].discards.push(tile);
+                self.players[actor].last_discard_counts = self.discard_counts();
                 self.last_discard = Some((actor as u8, tile));
                 if !tsumogiri {
                     self.last_tedashis[actor] = Some(tile);
@@ -403,6 +404,7 @@ impl GameStateEventHandler for GameState {
                 }
                 self.players[s].hand.sort();
                 self.players[s].discards.push(t);
+                self.players[s].last_discard_counts = self.discard_counts();
                 self.players[s].discard_from_hand.push(!is_tsumogiri);
                 self.players[s]
                     .discard_is_riichi

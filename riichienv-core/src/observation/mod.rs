@@ -68,6 +68,12 @@ pub struct Observation {
     /// discarded after these counts passed that player's riichi.
     #[serde(default)]
     pub riichi_discard_counts: [Option<[usize; 4]>; 4],
+    /// For each player (absolute seat order): the number of discards of every
+    /// player right after that player's most recent discard (all zeros before
+    /// their first discard of the round). Tiles discarded after these counts
+    /// passed that player within the current go-around. None when unknown.
+    #[serde(default)]
+    pub last_discard_counts: [Option<[usize; 4]>; 4],
 }
 
 fn red_fives_default() -> bool {
@@ -129,6 +135,7 @@ impl Observation {
             forced_tedashi: false,
             red_fives: true,
             riichi_discard_counts: [None; 4],
+            last_discard_counts: [None; 4],
         }
     }
 

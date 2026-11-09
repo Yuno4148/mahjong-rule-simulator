@@ -255,6 +255,8 @@ impl GameState {
         obs.forced_tedashi = self.is_forced_tedashi(player_id);
         obs.red_fives = self.rule.aka_dora;
         obs.riichi_discard_counts = std::array::from_fn(|i| self.players[i].riichi_discard_counts);
+        obs.last_discard_counts =
+            std::array::from_fn(|i| Some(self.players[i].last_discard_counts));
 
         // Attach pre-computed progression snapshot.
         #[cfg(feature = "python")]
@@ -1288,6 +1290,7 @@ impl GameState {
         // AFTER this and sets ippatsu_cycle = true.
         self.players[pid as usize].ippatsu_cycle = false;
         self.players[pid as usize].discards.push(tile);
+        self.players[pid as usize].last_discard_counts = self.discard_counts();
         self.last_discard = Some((pid, tile));
         self.drawn_tile = None;
         self.players[pid as usize]

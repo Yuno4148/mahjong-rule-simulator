@@ -120,7 +120,10 @@ pub fn player_tokens(obs: &Observation, ctx: &AiContext) -> Vec<Vec<f32>> {
             t.push((obs.scores[seat] - ctx.rule.starting_score) as f32);
             push_one_hot(&mut t, rel, 4);
             push_one_hot(&mut t, (seat + 4 - obs.oya as usize) % 4, 4);
-            t.push(future.iter().filter(|&&d| d as usize == seat).count() as f32);
+            // 残りの親番の数：今の局も数える（今の親がアガれば親が続くため）。
+            let current = usize::from(seat == obs.oya as usize);
+            let later = future.iter().filter(|&&d| d as usize == seat).count();
+            t.push((current + later) as f32);
             t.push(flag(obs.riichi_declared[seat]));
             t.push(flag(seat == haitei));
             t.push(flag(obs.ippatsu[seat]));
@@ -601,10 +604,10 @@ mod tests {
         // 自風：親（席1）が東、自分（席2）は南。
         assert_eq!(kamicha[5..9], [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(me[5..9], [0.0, 1.0, 0.0, 0.0]);
-        // 残りの親番：東3〜南4の親は 2,3,0,1,2,3。
+        // 残りの親番：今の東2局の親（席1）に、東3〜南4の親 2,3,0,1,2,3 を足す。
         assert_eq!(
             [me[9], shimocha[9], toimen[9], kamicha[9]],
-            [2.0, 2.0, 1.0, 1.0]
+            [2.0, 2.0, 1.0, 2.0]
         );
         // リーチと一発。
         assert_eq!([shimocha[10], shimocha[12]], [1.0, 1.0]);
@@ -629,6 +632,42 @@ mod tests {
             },
         );
         assert_eq!(players[1][12], 0.0);
+    }
+
+    #[test]
+    fn remaining_dealer_turns_count_the_current_round() {
+        let rule = GameRule::default_tenhou();
+        // (対局の長さ, 場風, 親, 席0〜3の残りの親番の数)
+        let cases = [
+            // 半荘戦の南3局：今の親（席2）と、南4局の親（席3）。
+            (2, 1, 2, [0.0, 0.0, 1.0, 1.0]),
+            // 半荘戦のオーラス：今の親（席3）だけ。
+            (2, 1, 3, [0.0, 0.0, 0.0, 1.0]),
+            // 西入した西1局：今の親（席0）だけ。
+            (2, 2, 0, [1.0, 0.0, 0.0, 0.0]),
+            // 1局だけの対局：今の親（席0）だけ。
+            (0, 0, 0, [1.0, 0.0, 0.0, 0.0]),
+        ];
+        for (game_mode, round_wind, oya, expected) in cases {
+            let mut state = fresh(game_mode, rule);
+            state.round_wind = round_wind;
+            state.oya = oya;
+            state.kyoku_idx = oya;
+            let obs = state.get_observation(0);
+            let players = player_tokens(
+                &obs,
+                &AiContext {
+                    rule: &rule,
+                    game_mode,
+                },
+            );
+            // 自分が席0なので、並び（自分・下家・対面・上家）は席0〜3の順。
+            let counts: Vec<f32> = players.iter().map(|t| t[9]).collect();
+            assert_eq!(
+                counts, expected,
+                "mode {game_mode} wind {round_wind} oya {oya}"
+            );
+        }
     }
 
     #[test]

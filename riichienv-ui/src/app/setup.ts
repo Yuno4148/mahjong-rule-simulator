@@ -50,14 +50,14 @@ export class SetupScreen {
         this.refresh();
     }
 
-    /** The rules to choose from again (rules may have been saved or deleted meanwhile). */
+    /** The presets to choose from again. Rules saved in this browser are not offered here. */
     refresh() {
-        fillRuleSelect(this.ruleSelect, this.ruleSelect.value || 'preset:renmei');
+        fillRuleSelect(this.ruleSelect, this.ruleSelect.value || 'preset:renmei', true);
         if (!this.ruleSelect.value) this.ruleSelect.value = 'preset:renmei';
     }
 
     private start() {
-        const rule = ruleChoice(this.ruleSelect.value);
+        const rule = ruleChoice(this.ruleSelect.value, true);
         if (!rule) return;
         this.onStart?.({
             ruleJson: rule.json(),

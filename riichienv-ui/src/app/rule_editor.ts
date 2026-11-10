@@ -22,15 +22,18 @@ export interface RuleChoice {
     json: () => string;
 }
 
-/** The rules to choose from: the presets, then the rules saved in this browser. */
-export function ruleChoices(): { label: string; rules: RuleChoice[] }[] {
+/**
+ * The rules to choose from: the presets, then the rules saved in this browser.
+ * With `presetsOnly`, the presets alone (the game preparation does not offer saved rules).
+ */
+export function ruleChoices(presetsOnly = false): { label: string; rules: RuleChoice[] }[] {
     const wasm = getWasm()!;
     const presets = wasm.rule_preset_names().map((name) => ({
         key: `preset:${name}`,
         label: PRESET_LABELS[name] ?? name,
         json: () => wasm.rule_preset(name),
     }));
-    const saved = Object.entries(loadSaved()).map(([name, rule]) => ({
+    const saved = Object.entries(presetsOnly ? {} : loadSaved()).map(([name, rule]) => ({
         key: `saved:${name}`,
         label: name,
         json: () => JSON.stringify(rule),
@@ -42,9 +45,9 @@ export function ruleChoices(): { label: string; rules: RuleChoice[] }[] {
 }
 
 /** Fill `select` with the rules to choose from (see ruleChoices), with `selected` chosen. */
-export function fillRuleSelect(select: HTMLSelectElement, selected: string) {
+export function fillRuleSelect(select: HTMLSelectElement, selected: string, presetsOnly = false) {
     select.replaceChildren();
-    for (const group of ruleChoices()) {
+    for (const group of ruleChoices(presetsOnly)) {
         const optgroup = el('optgroup');
         optgroup.label = group.label;
         for (const rule of group.rules) {
@@ -58,8 +61,8 @@ export function fillRuleSelect(select: HTMLSelectElement, selected: string) {
 }
 
 /** The rule to choose by its key (see RuleChoice), if there is one. */
-export function ruleChoice(key: string): RuleChoice | undefined {
-    return ruleChoices()
+export function ruleChoice(key: string, presetsOnly = false): RuleChoice | undefined {
+    return ruleChoices(presetsOnly)
         .flatMap((group) => group.rules)
         .find((rule) => rule.key === key);
 }

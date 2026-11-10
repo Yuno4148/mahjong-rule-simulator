@@ -237,6 +237,7 @@ ai = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "psutil" },
     { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and sys_platform != 'linux'" },
     { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "python_full_version < '3.11' and sys_platform == 'linux'" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and sys_platform != 'linux'" },
@@ -257,6 +258,7 @@ dev = [
 requires-dist = [
     { name = "ipython" },
     { name = "numpy", marker = "extra == 'ai'", specifier = ">=1.26" },
+    { name = "psutil", marker = "extra == 'ai'", specifier = ">=5.9" },
     { name = "pygments", specifier = ">=2.20.0" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'ai'", specifier = ">=2.3", index = "https://download.pytorch.org/whl/cpu" },

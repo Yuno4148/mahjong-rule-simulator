@@ -13,12 +13,11 @@ from riichienv.ai.features import (  # noqa: E402
     KyokuStart,
     Normalizer,
     outcome_features,
-    remaining_kyokus,
 )
 from riichienv.ai.goal import goal_stats, run_goal_evaluation  # noqa: E402
 from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.outcome import OutcomeModel, collect_games, fit, load_outcome, make_samples, save_outcome  # noqa: E402
-from riichienv.ai.ppo import ppo_update  # noqa: E402
+from riichienv.ai.ppo import make_optimizer, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
 CFG = AiConfig(
@@ -56,11 +55,7 @@ def play_multi(weights, n, seed=0, need_outcome=True, use_past=False, past=None,
     return runner, runner.pump()
 
 
-def test_outcome_features_and_remaining():
-    assert remaining_kyokus("4p-half", 0, 0) == 7
-    assert remaining_kyokus("4p-half", 1, 3) == 0
-    assert remaining_kyokus("4p-east", 0, 2) == 1
-    assert remaining_kyokus("4p-single", 0, 0) == 0
+def test_outcome_features():
     start = KyokuStart(7, 0, 2, 1, [1000, -2000, 3000, -2000], 1)
     f = outcome_features(start, 3, NORM)
     assert f.shape == (OUTCOME_DIM,) and f[7] == 1.0 and f[8] == 1.0 and f[13] == 2.0
@@ -91,20 +86,20 @@ def test_segment_rewards_sum_to_final_minus_initial_prediction():
     runner, segments = play_multi((0.0, 0.5, 0.5), 6, seed=2)
     assert len(runner.ended) == 6 and segments
     for g in runner.ended:
-        assert g.final_abs and len(g.segments) == len(g.starts) == len(g.predictions)
-        assert sum(s.reward for s in g.segments) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
+        assert g.final_abs and len(g.rewards) == len(g.starts) == len(g.predictions)
+        assert sum(g.rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
         # 最後の局は、予測ではなく実際の最終的なポイントを使う。
-        assert g.segments[-1].reward == pytest.approx(g.result.final_points - g.predictions[-1], abs=1e-4)
+        assert g.rewards[-1] == pytest.approx(g.result.final_points - g.predictions[-1], abs=1e-4)
         assert g.result.final_points == pytest.approx(g.final_abs[g.learner])
         # 局の数だけの記録（和了・放銃・テンパイ・リーチ・鳴き）が残る。
         assert len(g.result.kyokus) == len(g.starts)
     # pump が返した局は、終わった局すべてと一致する。
-    assert len(segments) == sum(len(g.segments) for g in runner.ended)
+    assert len(segments) == sum(len(g.rewards) for g in runner.ended)
 
 
 def test_mixed_training_updates_run():
     models = small_models()
-    opt = torch.optim.Adam(models.parameters(), lr=1e-3)
+    opt = make_optimizer(models, CFG)
     actor = Actor(models, "cpu", torch.Generator().manual_seed(0), False, outcome=small_outcome())
     factory = make_game_factory(CFG, NORM, 0, None, (1.0, 1.0, 1.0), need_outcome=True)
     runner = Runner(actor, 8, factory)

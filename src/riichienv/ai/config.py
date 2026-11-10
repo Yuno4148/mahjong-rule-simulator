@@ -24,22 +24,34 @@ class AiConfig:
 
     # --- PPO ---
     seed: int = 0
-    lr: float = 3e-4
+    lr: float = 1e-4
     batch_decisions: int = 8192  # 終わった局から、これだけの判断が集まったら更新する
-    epochs: int = 4  # 集めたデータでの更新の回数
+    epochs: int = 2  # 集めたデータでの更新の回数
     minibatch_turns: int = 512  # 更新1回あたりの手番（押し度を出す単位）の数
     clip: float = 0.2
     vf_coef: float = 0.5  # 価値の損失の重み
     ent_coef: float = 0.01  # 方策のエントロピーの項の重み
     max_grad_norm: float = 0.5
+    # 方策の動いた量（approx_kl）が、これを超えたミニバッチでは重みを動かさず、その回の更新をやめる（0なら使わない）。
+    target_kl: float = 0.02
+    push_lr_scale: float = 0.1  # 押し度の枝（push_net・push_head）の学習率は lr × この値
     gamma: float = 1.0
     lam: float = 0.95
 
     # --- 評価・保存 ---
     eval_every: int = 10  # 何回の更新ごとに評価するか（0なら評価しない）
-    eval_games: int = 128  # 評価の対局の数（決まった山、席を回す）
-    eval_seed: int = 1_000_000  # 評価の山の seed の始まり
+    eval_games: int = 512  # 1局だけの対局の評価の数（決まった山、席を回す）
+    eval_multi_games: int = 128  # 東風戦・半荘戦の評価の数（それぞれ。0なら打たない）
     save_every: int = 10  # 何回の更新ごとに保存するか
+    snapshot_every: int = 50  # 何回の更新ごとに番号つきの写し（RUN/snapshots/）を残すか（0なら残さない）
+    keep_snapshots: int = 20  # 番号つきの写しを新しい方からいくつ残すか
+    max_memory_gb: float = 5.0  # 「プロセスのメモリ + MPS の確保量」がこれを超えたら、保存して止める（0なら使わない）
+
+    # --- 山（seed）の範囲。互いに重ならない、離れた範囲に置く（`seed_ranges` と、そのテストを参照） ---
+    # 学習の山は `seed × 10^7 + 対局の番号`（10^12 未満）。ほかは下の始まりから。本体の seed は u64。
+    eval_seed: int = 1_000_000_000_000  # 評価（1局だけの対局）。東風戦・半荘戦の評価は + 10^9 から
+    goal_seed: int = 2_000_000_000_000  # 目標の判定（学習中の評価には使わない）
+    outcome_data_seed: int = 3_000_000_000_000  # 最終的なポイントの予測のモデルのデータ集め
 
     # --- 段階2：対局の長さの混ぜ方（3つの割合の合計が1でなくてもよい。比で使う） ---
     # 東風戦・半荘戦の割合が両方0なら、`game_mode` の1つの長さだけで打つ（段階1）。
@@ -61,8 +73,7 @@ class AiConfig:
     outcome_val_ratio: float = 0.05  # 検証に取り分けるデータの割合
 
     # --- 段階2：目標の判定の評価（東風戦・半荘戦のそれぞれ） ---
-    goal_games: int = 10000  # 1つの長さあたりの対局の数
-    goal_seed: int = 2_000_000  # 山の seed の始まり（東風戦と半荘戦で同じ山を使う）
+    goal_games: int = 10000  # 1つの長さあたりの対局の数（山の始まりは上の `goal_seed`。東風戦と半荘戦で同じ山を使う）
 
     # --- 段階2：相手に過去の自分を混ぜる ---
     past_self: bool = False  # 入れると、相手の席のうち確率 `past_self_prob` で、過去の重みの打ち手が座る
@@ -72,7 +83,8 @@ class AiConfig:
     )
 
     # --- 計算 ---
-    device: str = "auto"  # auto / mps / cpu / cuda
+    device: str = "auto"  # 更新（学習）の場所。auto / mps / cpu / cuda
+    rollout_device: str = "same"  # 対局中の推論の場所。"same" なら `device` と同じ
     torch_threads: int = 0  # 0なら PyTorch の既定
 
     def to_json(self) -> str:
@@ -87,6 +99,38 @@ class AiConfig:
     def load(cls, path: str) -> AiConfig:
         with open(path, encoding="utf-8") as f:
             return cls.from_dict(json.load(f))
+
+
+# 山（seed）の範囲。学習は `seed × TRAIN_SEED_STRIDE + 対局の番号`。
+TRAIN_SEED_STRIDE = 10_000_000
+EVAL_MULTI_OFFSET = 1_000_000_000  # 東風戦・半荘戦の評価の山は、評価の始まりからこれだけ離す
+OUTCOME_SEED_STRIDE = 10_000_000
+SEED_RANGE_SIZE = 1_000_000_000  # 評価・目標の判定・予測のデータが使える範囲の大きさ（対局の数の上限）
+
+
+def train_seed_base(cfg: AiConfig) -> int:
+    return cfg.seed * TRAIN_SEED_STRIDE
+
+
+def seed_ranges(cfg: AiConfig, train_games: int = 0) -> dict[str, tuple[int, int]]:
+    """山（seed）の範囲 [始まり, 終わり) を、使い道ごとに返す。互いに重ならないこと（テストで確かめる）。
+
+    学習は、`train_games`（これまでに始めた対局の数）までの範囲。
+    """
+    base = train_seed_base(cfg)
+    return {
+        "train": (base, base + max(train_games, 1)),
+        "eval_single": (cfg.eval_seed, cfg.eval_seed + max(cfg.eval_games, 1)),
+        "eval_multi": (
+            cfg.eval_seed + EVAL_MULTI_OFFSET,
+            cfg.eval_seed + EVAL_MULTI_OFFSET + max(cfg.eval_multi_games, 1),
+        ),
+        "goal": (cfg.goal_seed, cfg.goal_seed + max(cfg.goal_games, 1)),
+        "outcome": (
+            cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE,
+            cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE + max(cfg.outcome_games, 1),
+        ),
+    }
 
 
 def _to_bool(text: str) -> bool:

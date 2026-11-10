@@ -25,21 +25,22 @@ PyTorch には依存しない。学ぶ側の判断が要るところで、対局
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Generator
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from riichienv import ActionType, RiichiEnv
+from riichienv import ActionType, HandEvaluator, RiichiEnv
 
 from .features import (
     DANGER,
     DISCARD_RIICHI_POSSIBLE,
+    ROUND_REMAINING,
     KyokuStart,
     Normalizer,
     ObsRec,
     outcome_features,
-    remaining_kyokus,
 )
 
 CALLS = {ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN}
@@ -106,6 +107,36 @@ class Turn:
     ret: float = 0.0  # 価値の目標
 
 
+class Samples:
+    """押し度を使った打牌・鳴きの判断ごとの記録（押し度・切った牌の危険度・他家のリーチがあるか）。
+
+    判断の数だけ Python のタプルを貯めないよう、小さな配列（array）に詰める。
+    """
+
+    __slots__ = ("push", "danger", "riichi")
+
+    def __init__(self) -> None:
+        self.push = array("f")
+        self.danger = array("f")
+        self.riichi = array("b")
+
+    def add(self, push: float, danger: float, riichi: bool) -> None:
+        self.push.append(push)
+        self.danger.append(danger)
+        self.riichi.append(1 if riichi else 0)
+
+    def __len__(self) -> int:
+        return len(self.push)
+
+    def arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(押し度, 危険度, リーチがあるか) の numpy の配列（写し）。"""
+        return (
+            np.array(self.push, dtype=np.float32),
+            np.array(self.danger, dtype=np.float32),
+            np.array(self.riichi, dtype=bool),
+        )
+
+
 @dataclass
 class GameResult:
     seed: int
@@ -116,8 +147,8 @@ class GameResult:
     tenpai: bool  # 局の終わりにテンパイしていた（アガった場合も含む）
     riichi: bool  # 学ぶ側がリーチした
     calls: int  # 学ぶ側が鳴いた回数（チー・ポン・大明槓）
-    # 押し度を使った打牌・鳴きの判断ごとの記録：(判断の種類, 押し度, 切った牌の危険度, 他家のリーチがあるか)
-    samples: list[tuple[str, float, float, bool]] = field(default_factory=list)
+    # 押し度を使った打牌・鳴きの判断ごとの記録（押し度・切った牌の危険度・他家のリーチがあるか）
+    samples: Samples = field(default_factory=Samples)
     # 段階2：実際の最終的なポイント（1局だけの対局では 0）と、局ごとの (和了, 放銃, テンパイ, リーチ, 鳴いた回数)。
     final_points: float = 0.0
     kyokus: list[tuple[bool, bool, bool, bool, int]] = field(default_factory=list)
@@ -131,6 +162,7 @@ class Segment:
     learner: int
     turns: list[Turn]
     reward: float
+    score_delta: float = 0.0  # その局の、学ぶ側の素点の増減÷1000（記録のため。学習には使わない）
 
     def n_decisions(self) -> int:
         return sum(len(t.decisions) for t in self.turns)
@@ -159,8 +191,10 @@ class Game:
 
     - 1局だけの対局（"4p-single"）：Game 1つが学習のデータ1つ（`turns`・`reward()`）になる。
     - 東風戦・半荘戦（`multi`）：終わった局ごとの `Segment` を `outbox` に入れる（`need_outcome` のとき）。
-      Game 自身は学習のデータにならず、終わった後に `Runner.ended` に集まる。
-    - `keep_turns` を False にすると、手番の記録（トークンを含み、重い）を残さない（評価・データ集めで使う）。
+      Game 自身は学習のデータにならない。局を `outbox` に出したら、その局の手番の記録（トークンを含み、重い）は
+      Game の側から外す（`turns` に残さない）。終わった後は `release()` で、要る結果（`result`・`starts` など）
+      だけを残し、手番の記録への参照を切る。
+    - `keep_turns` を False にすると、手番の記録を最初から残さない（評価・データ集めで使う）。
     """
 
     def __init__(
@@ -188,10 +222,13 @@ class Game:
         self.result: GameResult | None = None
         self._turn: Turn | None = None  # 押し度が出ていて、まだ終わっていない手番
         self._riichi_step = False  # リーチを宣言した直後（次の打牌は同じ手番）
-        self._pending_discard: int | None = None  # 鳴いた後に自動で切る牌
+        # 鳴きを選んだ直後の (鳴いた後に切る牌, そのときの自分の副露の数)。次に呼ばれたときに、副露が増えて
+        # いれば鳴きが成立している（他家のポン・大明槓が優先されて、成立しないことがある）。
+        self._pending_call: tuple[int | None, int] | None = None
+        self._pending_discard: int | None = None  # 鳴きが成立した後に自動で切る牌
         self._riichi = False
         self._calls = 0
-        self._samples: list[tuple[str, float, float, bool]] = []
+        self._samples = Samples()
         # 相手の席の過去の自分（影）。判断の流れは同じで、記録は残さない。
         self.shadows = {
             seat: Game(seed, seat, normalizer, game_mode, rule, keep_turns=False, keep_samples=False)
@@ -200,7 +237,7 @@ class Game:
         }
         # 東風戦・半荘戦
         self.outbox: list[Segment] = []  # 終わった局のうち、まだ `Runner` が受け取っていないもの
-        self.segments: list[Segment] = []  # 終わった局すべて（`need_outcome` のとき）
+        self.rewards: list[float] = []  # 各局の結果（`need_outcome` のとき。手番の記録は持たない）
         self.starts: list[KyokuStart] = []  # 各局の始まりの場の状況
         self.final_abs: list[float] = []  # 4人の実際の最終的なポイント（絶対の席の順）。終わった後に入る
         self.predictions: list[float] = []  # 各局の始まりの、学ぶ側の最終的なポイントの予測
@@ -210,9 +247,24 @@ class Game:
         self._log_pos = 0
         self._kyokus: list[tuple[bool, bool, bool, bool, int]] = []
         self._kyoku_calls = 0
+        self._kyoku_start_score = 0
+        self._end_tenpai: bool | None = None  # 牌山が尽きたときの、学ぶ側のテンパイ（流局の判定に使う）
 
     def n_decisions(self) -> int:
         return sum(len(t.decisions) for t in self.turns)
+
+    def release(self) -> None:
+        """終わった対局から、手番の記録・影・未受け取りの局への参照を切る（要る結果だけ残す）。"""
+        self.turns = []
+        self.outbox = []
+        self.shadows = {}
+        self._turn = None
+        self._pending_call = None
+
+    @property
+    def score_delta(self) -> float:
+        """1局だけの対局での、学ぶ側の素点の増減÷1000（`reward` と同じ）。"""
+        return self.reward
 
     @property
     def reward(self) -> float:
@@ -243,6 +295,9 @@ class Game:
                     actions[pid] = yield from _through_past(self.shadows[pid]._act(env, o, legal))
                 else:
                     actions[pid] = env.zentsuppa_action(o)
+            if self.multi and any(o.wall_remaining == 0 for o in obs.values()):
+                # 牌山が尽きた後の手番：この後の流局で、全員テンパイ・全員ノーテンも見分けられるよう、テンパイを控える。
+                self._end_tenpai = self._tenpai_after(env, obs, actions)
             obs = env.step(actions)
             if self.multi and (env.done() or self._kyoku_key(env) != self._key):
                 yield from self._end_kyoku(env)
@@ -250,6 +305,20 @@ class Game:
             raise RuntimeError("対局が終わらなかった")
         self.result = self._finish_multi(env, start) if self.multi else self._finish(env, start)
         return self.result
+
+    def _tenpai_after(self, env: RiichiEnv, obs: dict, actions: dict) -> bool:
+        """この手番の行動の後に、学ぶ側がテンパイしているか（待ちがあるか。1局だけの対局の判定と同じ）。"""
+        me = self.learner
+        o = obs.get(me)
+        if o is None:
+            return len(env.get_observations([me])[me].waits) > 0
+        hand = list(o.hand)
+        act = actions.get(me)
+        if len(hand) % 3 == 2 and act is not None and act.action_type == ActionType.DISCARD and act.tile in hand:
+            hand.remove(act.tile)  # 最後の牌を自分が切る手番：切った後の形で見る
+        elif len(hand) % 3 == 2:
+            return False
+        return len(HandEvaluator(hand, list(o.melds[me])).get_waits()) > 0
 
     # ---- 東風戦・半荘戦：局の区切り ----
 
@@ -261,8 +330,10 @@ class Game:
         """局の始まりを記録し、必要なら最終的なポイントの予測をもらう。"""
         self._key = self._kyoku_key(env)
         base = env.rule.starting_score
+        # 残りの局数は、本体の局のトークンの値から読む（Python の側で数え直さない）。
+        round_token = np.frombuffer(env.ai_tokens(env.get_observations([self.learner])[self.learner])["round"], "<f4")
         start = KyokuStart(
-            remaining_kyokus(self.game_mode, env.round_wind, env.oya),
+            int(round_token[ROUND_REMAINING].argmax()),
             env.round_wind,
             env.honba,
             env.riichi_sticks,
@@ -272,6 +343,8 @@ class Game:
         self.starts.append(start)
         self._riichi = False
         self._kyoku_calls = 0
+        self._end_tenpai = None
+        self._kyoku_start_score = env.scores()[self.learner]
         if self.need_outcome:
             predicted = yield OutcomeReq(outcome_features(start, self.learner, self.normalizer))
             self._pred = float(predicted[0])
@@ -288,9 +361,12 @@ class Game:
         horas = [e for e in events if e["type"] == "hora"]
         win = any(e["actor"] == me for e in horas)
         deal_in = any(e["actor"] != me and e["target"] == me for e in horas)
-        # 流局のテンパイは、ノーテン罰符の受け取りで分かる（全員テンパイ・全員ノーテンは見分けられず、なしにする）。
-        drawn = any(e["type"] == "ryukyoku" and e["deltas"][me] > 0 for e in events)
-        self._kyokus.append((win, deal_in, win or drawn, self._riichi, self._kyoku_calls))
+        # 流局のテンパイ：牌山が尽きたときに控えた、学ぶ側のテンパイ（全員テンパイ・全員ノーテンも数える）。
+        # 途中流局（九種九牌など）は、ノーテン罰符の受け取りがないのでテンパイにしない。
+        drawn = any(e["type"] == "ryukyoku" and e["reason"] in ("exhaustive_draw", "nagashimangan") for e in events)
+        tenpai = win or (drawn and self._drawn_tenpai(events, me))
+        self._kyokus.append((win, deal_in, tenpai, self._riichi, self._kyoku_calls))
+        score_delta = (env.scores()[me] - self._kyoku_start_score) / 1000.0
         old = self._pred
         if done:
             target = float(env.points()[me])
@@ -299,14 +375,26 @@ class Game:
             yield from self._begin_kyoku(env)
             target = self._pred
         if self.need_outcome:
-            segment = Segment(self.seed, me, self.turns[self._seg_start :], target - old)
-            self.segments.append(segment)
-            self.outbox.append(segment)
-        self._seg_start = len(self.turns)
+            self.outbox.append(Segment(self.seed, me, self.turns[self._seg_start :], target - old, score_delta))
+            self.rewards.append(target - old)
+        # 局を出したら、その局の手番の記録は Game の側から外す（全手番を残さない）。
+        self.turns = []
+        self._seg_start = 0
         # 手番の途中の状態は、局をまたがない。
-        self._turn, self._riichi_step, self._pending_discard = None, False, None
+        self._turn, self._riichi_step, self._pending_discard, self._pending_call = None, False, None, None
         for shadow in self.shadows.values():
             shadow._turn, shadow._riichi_step, shadow._pending_discard = None, False, None
+            shadow._pending_call = None
+
+    def _drawn_tenpai(self, events: list, me: int) -> bool:
+        """牌山が尽きた流局で、学ぶ側がテンパイだったか。ノーテン罰符の受け渡しがあれば、それで決まる。
+
+        全員テンパイ・全員ノーテンのときは受け渡しがなく、牌山が尽きたときに控えた待ちで見る。
+        """
+        for e in events:
+            if e["type"] == "ryukyoku" and e["reason"] == "exhaustive_draw" and any(e["deltas"]):
+                return e["deltas"][me] > 0
+        return bool(self._end_tenpai)
 
     def _finish_multi(self, env: RiichiEnv, start: int) -> GameResult:
         me = self.learner
@@ -352,6 +440,8 @@ class Game:
 
     def _act(self, env: RiichiEnv, obs, legal) -> Generator[PushReq | ChoiceReq, tuple, object]:
         types = {a.action_type for a in legal}
+        if self._pending_call is not None:
+            self._settle_call(obs)
         # アガれるなら必ずアガる。
         for kind in (ActionType.TSUMO, ActionType.RON):
             if kind in types:
@@ -368,6 +458,22 @@ class Game:
         if types & ({ActionType.DISCARD, ActionType.RIICHI, ActionType.KYUSHU_KYUHAI} | KANS):
             return (yield from self._own_turn(env, obs, legal))
         return legal[0]
+
+    def _settle_call(self, obs) -> None:
+        """鳴きを選んだ後、次に呼ばれたときに、鳴きが成立したかを自分の副露の数で確かめる。
+
+        他家のポン・大明槓が優先されると、選んだチーなどは成立しない。そのときは覚えた牌を捨てて、
+        普通に判断する（古い牌を切らない）。鳴いた回数も、成立したときだけ数える。
+        """
+        assert self._pending_call is not None
+        discard, melds_before = self._pending_call
+        self._pending_call = None
+        if len(obs.melds[self.learner]) > melds_before:
+            self._pending_discard = discard
+            self._calls += 1
+            self._kyoku_calls += 1
+        else:
+            self._pending_discard = None
 
     def _forced_discard(self, legal):
         """鳴いた後に、選んだ組み合わせの牌を切る。判断ではない。"""
@@ -441,7 +547,7 @@ class Game:
         index = discard_sub[choice]
         danger = float(rec.discard[index, DANGER].sum())
         if self.keep_samples:
-            self._samples.append(("discard", turn.push, danger, rec.opponent_riichi()))
+            self._samples.add(turn.push, danger, rec.opponent_riichi())
         self._turn = None
         return legal_keys[_key(tokens["discard_actions"][index])]
 
@@ -461,10 +567,9 @@ class Game:
         discard = tokens["call_discards"][index]
         danger = float(rec.call[index, DANGER].sum())
         if self.keep_samples:
-            self._samples.append(("call", turn.push, danger, rec.opponent_riichi()))
+            self._samples.add(turn.push, danger, rec.opponent_riichi())
         self._turn = None
+        self._pending_discard = None
         if action.action_type != ActionType.PASS:
-            self._calls += 1
-            self._kyoku_calls += 1
-            self._pending_discard = discard
+            self._pending_call = (discard, len(obs.melds[self.learner]))
         return legal_keys[_key(action)]

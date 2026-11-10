@@ -24,7 +24,7 @@ from riichienv.ai.features import (  # noqa: E402
 )
 from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.normalize import measure  # noqa: E402
-from riichienv.ai.ppo import assign_advantages, minibatch_loss, ppo_update  # noqa: E402
+from riichienv.ai.ppo import assign_advantages, make_optimizer, minibatch_loss, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
 CFG = AiConfig(width=32, layers=1, heads=2, ff=64, n_envs=8, minibatch_turns=64, epochs=1)
@@ -164,7 +164,7 @@ def test_ppo_update_runs_and_gradients_flow():
         assign_advantages(g, CFG)
     turns = [t for g in games for t in g.turns]
     assert turns
-    opt = torch.optim.Adam(models.parameters(), lr=1e-3)
+    opt = make_optimizer(models, CFG)
     info = ppo_update(models, opt, games, CFG, "cpu", np.random.default_rng(0))
     assert np.isfinite(info["loss"]) and info["turns"] == len(turns)
 
@@ -201,7 +201,7 @@ def test_ppo_update_runs_and_gradients_flow():
 
 def test_save_and_resume(tmp_path):
     models = small_models()
-    opt = torch.optim.Adam(models.parameters(), lr=1e-3)
+    opt = make_optimizer(models, CFG)
     games = play(models, n=6)
     gen, rng = torch.Generator().manual_seed(5), np.random.default_rng(5)
     ppo_update(models, opt, games, CFG, "cpu", rng)
@@ -211,7 +211,7 @@ def test_save_and_resume(tmp_path):
     payload = load_checkpoint(path)
     assert payload["normalizer"]["score"] == 123.0 and "commit" in payload
     models2 = AiModels(CFG)
-    opt2 = torch.optim.Adam(models2.parameters(), lr=1e-3)
+    opt2 = make_optimizer(models2, CFG)
     gen2, rng2 = torch.Generator(), np.random.default_rng(0)
     state2 = restore(payload, models2, opt2, gen2, rng2)
     assert state2 == state

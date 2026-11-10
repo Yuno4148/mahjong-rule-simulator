@@ -22,13 +22,19 @@ DISCARD_DIM = 239
 CALL_DIM = 282
 KAN_DIM = 224
 
-# 局のトークンの中の、供託と本場の位置（残りの局の数8・場風4の次）。
+# ---- トークンの中の位置（Python の側で手で書く位置は、すべてここにまとめる） ----
+# 並びは本体の `riichienv-core/src/ai/tokens.rs` のとおり。本体の並びが変わるとずれるので、
+# 実際の観測と合っていることを tests/test_ai_tokens.py で確かめている。
+
+# 局のトークン：残りの局数（one-hot 8）・場風（one-hot 4）・供託・本場の順。
+ROUND_REMAINING = slice(0, 8)  # 残りの局数（one-hot。本体が数える。7以上は7）
+ROUND_WIND = slice(8, 12)
 ROUND_STICKS = 12
 ROUND_HONBA = 13
-# 各者のトークンの中の、位置。
+# 各者のトークン：持ち点（開始点との差）・相対の席4・親からの席4・残りの親番・リーチ・...
 PLAYER_SCORE = 0
 PLAYER_RIICHI = 10
-# 切る候補のトークンの中の、リーチ可能のフラグの位置（切る牌の印36 + 手の形114 + ドラの枚数1）。
+# 切る候補のトークン：切る牌の印36・手の形114・ドラの枚数1・リーチ可能1・...・危険度15（末尾）。
 DISCARD_RIICHI_POSSIBLE = 36 + 114 + 1
 # 切る候補・鳴きの候補のトークンの中の、危険度の事実（下家・対面・上家 × 5種類の待ち）の範囲。
 DANGER = slice(224, 239)
@@ -111,18 +117,14 @@ OUTCOME_DIM = 22  # 残りの局数8 + 場風4 + 供託と本場2 + 4人 × (持
 class KyokuStart:
     """局の始まりの時点の、場の状況（正規化の前の生の値）。席は絶対の席の番号で持つ。"""
 
-    remaining: int  # 残りの局数（この局より後に続く局の数。1局だけの対局とオーラス・延長は0）
+    remaining: (
+        int  # 残りの局数（この局より後に続く局の数。本体の局のトークンから読む。1局だけの対局とオーラス・延長は0）
+    )
     wind: int  # 場風（0東 1南 2西）
     honba: int
     sticks: int  # 供託の本数
     scores: list[int]  # 4人の持ち点（開始点との差）
     oya: int
-
-
-def remaining_kyokus(game_mode: str, wind: int, oya: int) -> int:
-    """この局より後に続く局の数。本体の `future_dealers` と同じ数え方。"""
-    total = 8 if "half" in game_mode else 4 if "east" in game_mode else 0
-    return max(0, total - 1 - (wind * 4 + oya)) if total else 0
 
 
 def outcome_features(start: KyokuStart, me: int, normalizer: Normalizer) -> np.ndarray:

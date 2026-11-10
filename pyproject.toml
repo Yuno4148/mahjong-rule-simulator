@@ -23,6 +23,7 @@ dependencies = [
 ai = [
     "numpy>=1.26",
     "torch>=2.3",
+    "psutil>=5.9",  # メモリの使用量を測る
 ]
 
 [build-system]

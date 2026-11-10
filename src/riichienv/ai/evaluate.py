@@ -1,9 +1,15 @@
 """評価：決まった山（seed）で、学ぶ側1人と全ツッパの機械3人が打つ。席を回し、最も高いものを選ぶ。
 
-段階1（1局だけの対局）では、1局の素点の増減の平均、和了率、テンパイ率（局の終わりにテンパイして
-いた割合）、放銃率、押し度の分布と、押し度と「切った牌の危険度」「リーチ者がいるか」との関係を出す。
+対局の長さごとに打つ：1局だけの対局（`eval_games` 局）と、東風戦・半荘戦（それぞれ `eval_multi_games` 局。
+0なら打たない）。記録するのは、
+- 1局だけの対局：素点の増減（÷1000）の平均と標準誤差
+- 東風戦・半荘戦：最終的なポイントの平均と標準誤差
+- どちらも：和了率・テンパイ率・放銃率（局ごと）、押し度の分布（端に張り付いた割合を含む）、押し度と
+  「切った牌の危険度」「リーチ者がいるか」との関係。
 
-    python -m riichienv.ai.evaluate --run 学習のフォルダ [--games 256] [--checkpoint ファイル]
+結果は、終わった対局から1対局ずつ集計する（`Accumulator`）。対局の記録（手番・判断ごとの記録）は貯めない。
+
+    python -m riichienv.ai.evaluate --run 学習のフォルダ [--games 512] [--multi-games 128] [--checkpoint ファイル]
 """
 
 from __future__ import annotations
@@ -16,48 +22,154 @@ import time
 import numpy as np
 import torch
 
-from .checkpoint import load_checkpoint, resolve_device
-from .config import AiConfig
+from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
+from .config import EVAL_MULTI_OFFSET, AiConfig
 from .features import Normalizer
 from .game import GameResult
 from .models import AiModels
 from .runner import Actor, Runner, make_game_factory
 
+# 対局の長さごとの、1局だけ・東風戦・半荘戦の割合（1つの長さだけ打つ）。
+MODE_WEIGHTS = {"single": (1.0, 0.0, 0.0), "east": (0.0, 1.0, 0.0), "half": (0.0, 0.0, 1.0)}
+HIST_BINS = 1000  # 押し度の分布を持つ細かさ（分位数は、この細かさの近似）
+PUSH_LOW = 0.05  # 押し度がこれ未満・PUSH_HIGH 超の割合を記録する（端に張り付いていないかを見る）
+PUSH_HIGH = 0.95
 
-def summarize(results: list[GameResult]) -> dict:
-    """対局の結果から、評価の数字を作る。"""
-    n = len(results)
-    deltas = np.array([r.delta for r in results])
-    kyokus = [k for r in results for k in (r.kyokus or [(r.win, r.deal_in, r.tenpai, r.riichi, r.calls)])]
-    out: dict = {
-        "games": n,
-        "delta_mean": float(deltas.mean()),
-        "delta_stderr": float(deltas.std() / np.sqrt(n)) if n > 1 else 0.0,
-        # 率は局ごとに数える（1局だけの対局では、対局ごと）。
-        "win_rate": float(np.mean([k[0] for k in kyokus])),
-        "tenpai_rate": float(np.mean([k[2] for k in kyokus])),
-        "deal_in_rate": float(np.mean([k[1] for k in kyokus])),
-        "riichi_rate": float(np.mean([k[3] for k in kyokus])),
-        "calls_per_game": float(np.mean([r.calls for r in results])),
-    }
-    samples = [s for r in results for s in r.samples]
-    if samples:
-        push = np.array([s[1] for s in samples])
-        danger = np.array([s[2] for s in samples])
-        riichi = np.array([s[3] for s in samples])
-        out["push"] = {
-            "n": len(push),
-            "mean": float(push.mean()),
-            "quantiles": {str(q): float(np.quantile(push, q)) for q in (0.1, 0.25, 0.5, 0.75, 0.9)},
-            "histogram": np.histogram(push, bins=10, range=(0.0, 1.0))[0].tolist(),
+
+class Accumulator:
+    """対局の結果を1対局ずつ足して、評価の数字にする。判断の数だけの記録は貯めず、集計の値だけ持つ。"""
+
+    def __init__(self, multi: bool = False):
+        self.multi = multi  # 東風戦・半荘戦（最終的なポイントも集計する）
+        self.n = 0
+        self.by_seed: dict[int, float] = {}  # 対局ごとの素点の増減（装置どうしの比較に使う。1対局1つの数）
+        self.points: list[float] = []  # 最終的なポイント（東風戦・半荘戦）
+        self.kyokus = np.zeros(5)  # 局の数, 和了, 放銃, テンパイ, リーチ
+        self.calls = 0
+        # 押し度
+        self.push_n = 0
+        self.hist = np.zeros(HIST_BINS, dtype=np.int64)
+        self.low = 0
+        self.high = 0
+        self.sum_p = self.sum_d = self.sum_pp = self.sum_dd = self.sum_pd = 0.0
+        self.cond = np.zeros((2, 3))  # [リーチ者あり・なし] × (数, 押し度の和, 危険度の和)
+
+    def add(self, r: GameResult) -> None:
+        self.n += 1
+        self.by_seed[r.seed] = r.delta
+        if self.multi:
+            self.points.append(r.final_points)
+        for k in r.kyokus or [(r.win, r.deal_in, r.tenpai, r.riichi, r.calls)]:
+            self.kyokus += (1, k[0], k[1], k[2], k[3])
+        self.calls += r.calls
+        if len(r.samples) == 0:
+            return
+        push, danger, riichi = r.samples.arrays()
+        push64, danger64 = push.astype(np.float64), danger.astype(np.float64)
+        self.push_n += len(push)
+        idx = np.minimum((push64 * HIST_BINS).astype(np.int64), HIST_BINS - 1)
+        self.hist += np.bincount(idx, minlength=HIST_BINS)
+        self.low += int((push < PUSH_LOW).sum())
+        self.high += int((push > PUSH_HIGH).sum())
+        self.sum_p += push64.sum()
+        self.sum_d += danger64.sum()
+        self.sum_pp += (push64**2).sum()
+        self.sum_dd += (danger64**2).sum()
+        self.sum_pd += (push64 * danger64).sum()
+        for row, mask in enumerate((riichi, ~riichi)):
+            self.cond[row] += (mask.sum(), push64[mask].sum(), danger64[mask].sum())
+
+    def _quantile(self, q: float) -> float:
+        cum = np.cumsum(self.hist)
+        bin_ = int(np.searchsorted(cum, q * self.push_n, side="left"))
+        return (min(bin_, HIST_BINS - 1) + 0.5) / HIST_BINS
+
+    def _push_summary(self) -> dict:
+        n = self.push_n
+        mean_p, mean_d = self.sum_p / n, self.sum_d / n
+        var_p, var_d = self.sum_pp / n - mean_p**2, self.sum_dd / n - mean_d**2
+        cov = self.sum_pd / n - mean_p * mean_d
+        corr = float(cov / np.sqrt(var_p * var_d)) if var_p > 1e-12 and var_d > 1e-12 else 0.0
+        yes, no = self.cond
+        return {
+            "n": n,
+            "mean": float(mean_p),
+            "quantiles": {str(q): self._quantile(q) for q in (0.1, 0.25, 0.5, 0.75, 0.9)},
+            "histogram": self.hist.reshape(10, HIST_BINS // 10).sum(1).tolist(),
+            "push_low_frac": self.low / n,  # 押し度が 0.05 未満の割合
+            "push_high_frac": self.high / n,  # 押し度が 0.95 超の割合
             # 押し度と、切った牌（鳴きの判断では、鳴いた後に切る牌）の危険度（コンボ数を正規化した値の合計）。
-            "corr_with_danger": float(np.corrcoef(push, danger)[0, 1]) if push.std() > 0 and danger.std() > 0 else 0.0,
-            "mean_when_opponent_riichi": float(push[riichi].mean()) if riichi.any() else None,
-            "mean_when_no_opponent_riichi": float(push[~riichi].mean()) if (~riichi).any() else None,
-            "danger_mean_when_opponent_riichi": float(danger[riichi].mean()) if riichi.any() else None,
-            "danger_mean_when_no_opponent_riichi": float(danger[~riichi].mean()) if (~riichi).any() else None,
+            "corr_with_danger": corr,
+            "mean_when_opponent_riichi": float(yes[1] / yes[0]) if yes[0] else None,
+            "mean_when_no_opponent_riichi": float(no[1] / no[0]) if no[0] else None,
+            "danger_mean_when_opponent_riichi": float(yes[2] / yes[0]) if yes[0] else None,
+            "danger_mean_when_no_opponent_riichi": float(no[2] / no[0]) if no[0] else None,
         }
-    return out
+
+    def summary(self) -> dict:
+        n = self.n
+        deltas = np.array(list(self.by_seed.values()))
+        k = self.kyokus
+        out: dict = {
+            "games": n,
+            "delta_mean": float(deltas.mean()),
+            "delta_stderr": float(deltas.std() / np.sqrt(n)) if n > 1 else 0.0,
+            # 率は局ごとに数える（1局だけの対局では、対局ごと）。
+            "win_rate": float(k[1] / k[0]),
+            "tenpai_rate": float(k[3] / k[0]),
+            "deal_in_rate": float(k[2] / k[0]),
+            "riichi_rate": float(k[4] / k[0]),
+            "calls_per_game": self.calls / n,
+        }
+        if self.multi:
+            p = np.array(self.points)
+            out["points_mean"] = float(p.mean())
+            out["points_stderr"] = float(p.std(ddof=1) / np.sqrt(n)) if n > 1 else 0.0
+        if self.push_n:
+            out["push"] = self._push_summary()
+        return out
+
+
+def summarize(results: list[GameResult], multi: bool = False) -> dict:
+    """対局の結果の並びから、評価の数字を作る。"""
+    acc = Accumulator(multi)
+    for r in results:
+        acc.add(r)
+    return acc.summary()
+
+
+def default_seed(cfg: AiConfig, mode: str) -> int:
+    """対局の長さごとの、評価の山の始まり。東風戦・半荘戦は同じ山（1局だけの山とは離す）。"""
+    return cfg.eval_seed if mode == "single" else cfg.eval_seed + EVAL_MULTI_OFFSET
+
+
+def play_evaluation(
+    models: AiModels,
+    cfg: AiConfig,
+    normalizer: Normalizer,
+    device,
+    games: int | None = None,
+    seed_base: int | None = None,
+    mode: str = "single",
+) -> tuple[Accumulator, float]:
+    """決まった山で、長さ `mode`（single / east / half）の対局を `games` 局打つ。(集計, かかった秒数) を返す。
+
+    学ぶ側の席は対局ごとに回る。`models` は `device` に置いてあるもの（推論の場所）。
+    """
+    if games is None:
+        games = cfg.eval_games if mode == "single" else cfg.eval_multi_games
+    seed_base = seed_base if seed_base is not None else default_seed(cfg, mode)
+    models.eval()
+    acc = Accumulator(multi=mode != "single")
+    runner = Runner(
+        Actor(models, device, None, greedy=True),
+        min(cfg.n_envs, games),
+        make_game_factory(cfg, normalizer, seed_base, total=games, weights=MODE_WEIGHTS[mode], keep_turns=False),
+        on_game=lambda g: acc.add(g.result) if g.result is not None else None,
+    )
+    start = time.time()
+    runner.pump()
+    return acc, time.time() - start
 
 
 def run_evaluation(
@@ -67,20 +179,30 @@ def run_evaluation(
     device,
     games: int | None = None,
     seed_base: int | None = None,
+    mode: str = "single",
 ) -> dict:
-    """決まった山で `games` 局を打ち、数字を返す。学ぶ側の席は対局ごとに回る。"""
-    games = games if games is not None else cfg.eval_games
-    seed_base = seed_base if seed_base is not None else cfg.eval_seed
-    models.eval()
-    runner = Runner(
-        Actor(models, device, None, greedy=True),
-        min(cfg.n_envs, games),
-        make_game_factory(cfg, normalizer, seed_base, total=games),
-    )
+    """`play_evaluation` を打って、数字（と、かかった秒数）を返す。"""
+    acc, seconds = play_evaluation(models, cfg, normalizer, device, games, seed_base, mode)
+    out = acc.summary()
+    out["seconds"] = seconds
+    return out
+
+
+def run_evaluations(models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, log=None) -> dict:
+    """学習中の評価：1局だけの対局と、東風戦・半荘戦を打つ。長さごとに分けた記録と、かかった秒数を返す。
+
+    `log` があれば、長さごとに1つ終わるたびに、その長さの結果（名前, 結果）を渡す。
+    """
     start = time.time()
-    done = runner.pump()
-    results = [g.result for g in sorted(done, key=lambda g: g.seed) if g.result is not None]
-    out = summarize(results)
+    out: dict = {}
+    plan = [("single", cfg.eval_games)] + [(m, cfg.eval_multi_games) for m in ("east", "half")]
+    for mode, games in plan:
+        if games <= 0:
+            continue
+        result = run_evaluation(models, cfg, normalizer, device, games, mode=mode)
+        out[mode] = result
+        if log is not None:
+            log(mode, result)
     out["seconds"] = time.time() - start
     return out
 
@@ -89,18 +211,27 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", required=True, help="学習のフォルダ（checkpoint.pt がある）")
     parser.add_argument("--checkpoint", help="保存のファイル（省略すると、フォルダの checkpoint.pt）")
-    parser.add_argument("--games", type=int, default=None, help="評価の対局の数（省略すると設定の値）")
-    parser.add_argument("--seed", type=int, default=None, help="評価の山の seed の始まり")
-    parser.add_argument("--device", default=None, help="auto / mps / cpu / cuda")
+    parser.add_argument("--games", type=int, default=None, help="1局だけの対局の評価の数（省略すると設定の値）")
+    parser.add_argument(
+        "--multi-games", type=int, default=None, help="東風戦・半荘戦の評価の数（省略すると設定の値。0なら打たない）"
+    )
+    parser.add_argument("--seed", type=int, default=None, help="1局だけの対局の評価の山の seed の始まり")
+    parser.add_argument("--device", default=None, help="推論の場所（auto / mps / cpu / cuda。省略すると設定のとおり）")
     args = parser.parse_args(argv)
     payload = load_checkpoint(args.checkpoint or os.path.join(args.run, "checkpoint.pt"))
     cfg = AiConfig.from_dict(payload["config"])
-    device = resolve_device(args.device or cfg.device)
+    if args.games is not None:
+        cfg.eval_games = args.games
+    if args.multi_games is not None:
+        cfg.eval_multi_games = args.multi_games
+    if args.seed is not None:
+        cfg.eval_seed = args.seed
+    device = resolve_device(args.device) if args.device else resolve_rollout_device(cfg)
     models = AiModels(cfg).to(device)
     models.load_state_dict(payload["models"])
     if cfg.torch_threads > 0:
         torch.set_num_threads(cfg.torch_threads)
-    result = run_evaluation(models, cfg, Normalizer.from_dict(payload["normalizer"]), device, args.games, args.seed)
+    result = run_evaluations(models, cfg, Normalizer.from_dict(payload["normalizer"]), device)
     result["updates"] = payload["state"]["updates"]
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

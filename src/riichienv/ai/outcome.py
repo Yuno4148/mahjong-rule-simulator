@@ -23,15 +23,15 @@ import argparse
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 
-from .checkpoint import load_checkpoint, resolve_device
-from .config import AiConfig, add_config_arguments, config_from_args
-from .features import OUTCOME_DIM, Normalizer, outcome_features
+from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
+from .config import OUTCOME_SEED_STRIDE, AiConfig, add_config_arguments, config_from_args
+from .features import OUTCOME_DIM, KyokuStart, Normalizer, outcome_features
 from .models import AiModels
 from .runner import Actor, Runner, make_game_factory
 
@@ -66,39 +66,59 @@ class OutcomeModel(nn.Module):
 # ---- データ ----
 
 
+@dataclass
+class Collected:
+    """データ集めで残す、終わった対局1つぶん：各局の始まりの状態と、最終的なポイント（絶対の席の順）だけ。"""
+
+    seed: int
+    starts: list[KyokuStart]
+    final_abs: list[float]
+
+
 def make_samples(games, normalizer: Normalizer, scale: float) -> tuple[np.ndarray, np.ndarray]:
     """終わった対局から、(入力, 目標) を作る。各局の始まりを、4つの席から見た形にする。
 
     目標は、その席から見た4人の実際の最終的なポイントを `scale` で割った値。
+    `games` は `starts` と `final_abs` を持つもの（`Collected`、または終わった Game）。
     """
-    xs: list[np.ndarray] = []
-    ys: list[np.ndarray] = []
+    total = sum(len(g.starts) * 4 for g in games)
+    x = np.zeros((total, OUTCOME_DIM), np.float32)
+    y = np.zeros((total, 4), np.float32)
+    row = 0
     for g in games:
         final = np.array(g.final_abs, dtype=np.float32)
         for start in g.starts:
             for me in range(4):
-                xs.append(outcome_features(start, me, normalizer))
-                ys.append(np.roll(final, -me) / scale)
-    if not xs:
-        return np.zeros((0, OUTCOME_DIM), np.float32), np.zeros((0, 4), np.float32)
-    return np.stack(xs), np.stack(ys)
+                x[row] = outcome_features(start, me, normalizer)
+                y[row] = np.roll(final, -me) / scale
+                row += 1
+    return x, y
 
 
 def collect_games(
     models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, games: int, seed_base: int, log=print
-):
-    """現在の打ち手で、東風戦と半荘戦を `games` 局打たせ、終わった対局を返す。"""
+) -> list[Collected]:
+    """現在の打ち手で、東風戦と半荘戦を `games` 局打たせ、`Collected`（局の始まりの状態と最終的なポイント）を返す。
+
+    終わった対局の Game は貯めない（1つ終わるごとに、要るものだけを取り出す）。"""
     generator = torch.Generator().manual_seed(cfg.outcome_seed)
     models.eval()
     weights = (0.0, cfg.outcome_east_ratio, 1.0 - cfg.outcome_east_ratio)
     factory = make_game_factory(
         cfg, normalizer, seed_base, total=games, weights=weights, keep_turns=False, keep_samples=False
     )
-    runner = Runner(Actor(models, device, generator, greedy=False), min(cfg.n_envs, games), factory)
+    collected: list[Collected] = []
+    runner = Runner(
+        Actor(models, device, generator, greedy=False),
+        min(cfg.n_envs, games),
+        factory,
+        on_game=lambda g: collected.append(Collected(g.seed, list(g.starts), list(g.final_abs))),
+    )
     start = time.time()
     runner.pump()
-    log(f"データ集め：{len(runner.ended)} 対局、{time.time() - start:.0f} 秒")
-    return runner.ended
+    collected.sort(key=lambda c: c.seed)
+    log(f"データ集め：{len(collected)} 対局、{time.time() - start:.0f} 秒")
+    return collected
 
 
 # ---- 学習 ----
@@ -178,12 +198,26 @@ def load_outcome(path: str, device="cpu") -> tuple[OutcomeModel, Normalizer, dic
     return model, Normalizer.from_dict(payload["normalizer"]), payload.get("info", {})
 
 
+def outcome_seed_base(cfg: AiConfig) -> int:
+    """データ集めの山の seed の始まり（学習・評価・目標の判定とは離れた範囲）。"""
+    return cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE
+
+
 def build_outcome(
-    models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, games: int | None = None, log=print
+    models: AiModels,
+    cfg: AiConfig,
+    normalizer: Normalizer,
+    device,
+    games: int | None = None,
+    log=print,
+    infer_device=None,
 ) -> tuple[OutcomeModel, dict]:
-    """データを集めて、予測のモデルを作る。返り値は、(モデル, 記録)。"""
+    """データを集めて、予測のモデルを作る。返り値は、(モデル, 記録)。
+
+    `models` は推論の場所（`infer_device`。なければ `device`）に置いてあるもの。予測のモデルの学習は `device`。
+    """
     games = games if games is not None else cfg.outcome_games
-    ended = collect_games(models, cfg, normalizer, device, games, cfg.outcome_seed * 10_000_000 + 5_000_000, log)
+    ended = collect_games(models, cfg, normalizer, infer_device or device, games, outcome_seed_base(cfg), log)
     x, y = make_samples(ended, normalizer, cfg.outcome_scale)
     # 検証は、対局の単位で取り分ける（同じ対局の4つの席の形が学習と検証にまたがらないように）。
     n_val_games = int(len(ended) * cfg.outcome_val_ratio)
@@ -228,14 +262,15 @@ def main(argv: list[str] | None = None) -> None:
     if cfg.torch_threads > 0:
         torch.set_num_threads(cfg.torch_threads)
     device = resolve_device(cfg.device)
+    infer_device = resolve_rollout_device(cfg, device)
     torch.manual_seed(cfg.seed)
-    models = AiModels(cfg).to(device)
+    models = AiModels(cfg).to(infer_device)
     if payload:
         models.load_state_dict(payload["models"])
         print(f"打ち手の重み：{ckpt}（更新 {payload['state']['updates']} 回）")
     else:
         print("打ち手の重み：学んでいない重み")
-    model, info = build_outcome(models, cfg, normalizer, device, args.games)
+    model, info = build_outcome(models, cfg, normalizer, device, args.games, infer_device=infer_device)
     os.makedirs(args.run, exist_ok=True)
     save_outcome(os.path.join(args.run, "outcome.pt"), model, cfg, normalizer, info)
     with open(os.path.join(args.run, "outcome.json"), "w", encoding="utf-8") as f:

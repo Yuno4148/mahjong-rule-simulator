@@ -85,14 +85,31 @@ class Runner:
     もう対局を始めない（評価で、決まった数だけ打つとき）。
 
     `pump` が返す「終わったもの」は、1局だけの対局では終わった Game、東風戦・半荘戦では終わった局
-    （`Segment`）である。東風戦・半荘戦の Game は、終わると `ended` に集まる。
+    （`Segment`）である。
+
+    メモリ（長く回しても増えないように）：
+    - 終わった東風戦・半荘戦の Game は、`release()` で手番の記録などへの参照を切り、要る結果だけを残す。
+    - `keep_ended` が True なら、終わった東風戦・半荘戦の Game を `ended` に集める。学習では貯め続けないよう
+      False にする。評価などで1対局ずつ集計するときは、`on_game` に関数を渡す（終わった対局ごとに呼ばれ、
+      この関数が受け取るので、`ended` にも `pump` の返り値にも入らない）。`on_game` があるとき `keep_ended`
+      の既定は False。
     """
 
-    def __init__(self, actor: Actor, n_envs: int, next_game: Callable[[int], Game | None], start_index: int = 0):
+    def __init__(
+        self,
+        actor: Actor,
+        n_envs: int,
+        next_game: Callable[[int], Game | None],
+        start_index: int = 0,
+        keep_ended: bool | None = None,
+        on_game: Callable[[Game], None] | None = None,
+    ):
         self.actor = actor
         self.n_envs = n_envs
         self.next_game = next_game
         self.index = start_index  # 次に始める対局の番号
+        self.on_game = on_game
+        self.keep_ended = (on_game is None) if keep_ended is None else keep_ended
         self.slots: list[tuple[Game, object, object]] = []  # (対局, ジェネレーター, 待っているお願い)
         self.ended: list[Game] = []  # 終わった東風戦・半荘戦の Game（1局だけの対局は pump の返り値に入る）
         self.stats = {"decisions": 0, "turns": 0, "games": 0, "seconds": 0.0}
@@ -128,10 +145,15 @@ class Runner:
         game.outbox.clear()
 
     def _finished(self, game: Game, done: list) -> None:
+        if self.on_game is not None:
+            self.on_game(game)
         if game.multi:
-            self.ended.append(game)
+            game.release()
+            if self.keep_ended:
+                self.ended.append(game)
         else:
-            done.append(game)
+            if self.on_game is None:
+                done.append(game)
             self.stats["decisions"] += game.n_decisions()
             self.stats["turns"] += len(game.turns)
         self.stats["games"] += 1

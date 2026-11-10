@@ -5,7 +5,9 @@
 学ぶ側の最終的なポイント（素点＋順位点。本体の `points()`）の平均と、その95%の信頼区間（正規近似：
 平均 ± 1.96 × 標準誤差）を出し、「信頼区間の下の端が 0 を上回るか」を判定する。東風戦・半荘戦の両方で
 上回れば、目標の達成。和了率・テンパイ率・放銃率（局ごと）と、押し度の分布、押し度と危険度・他家のリーチ
-との関係も記録する（段階1の評価と同じ）。相手に過去の自分は混ぜない。
+との関係も記録する（段階1の評価と同じ）。相手に過去の自分は混ぜない。山は、学習・学習中の評価・予測の
+データ集めとは離れた範囲（設定の `goal_seed` から）で、学習中の評価には使わない。対局は1つ終わるごとに集計し、
+対局の記録は貯めない（メモリは対局の数に比例して増えない）。
 
     python -m riichienv.ai.goal --run 学習のフォルダ [--games 10000] [--checkpoint ファイル]
 
@@ -17,19 +19,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import time
 
 import numpy as np
 import torch
 
-from .checkpoint import load_checkpoint, resolve_device
+from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
 from .config import AiConfig
-from .evaluate import summarize
+from .evaluate import MODE_WEIGHTS, play_evaluation
 from .features import Normalizer
 from .models import AiModels
-from .runner import Actor, Runner, make_game_factory
 
-MODES = {"east": (0.0, 1.0, 0.0), "half": (0.0, 0.0, 1.0)}
+MODES = {m: MODE_WEIGHTS[m] for m in ("east", "half")}
 Z95 = 1.96  # 95% の信頼区間の係数
 
 
@@ -65,14 +65,10 @@ def run_goal_evaluation(
     models.eval()
     out: dict = {"games": games, "seed_base": seed_base}
     for mode in modes:
-        factory = make_game_factory(cfg, normalizer, seed_base, total=games, weights=MODES[mode], keep_turns=False)
-        runner = Runner(Actor(models, device, None, greedy=True), min(cfg.n_envs, games), factory)
-        start = time.time()
-        runner.pump()
-        results = [g.result for g in sorted(runner.ended, key=lambda g: g.seed) if g.result is not None]
-        entry = goal_stats([r.final_points for r in results])
-        entry.update(summarize(results))
-        entry["seconds"] = time.time() - start
+        acc, seconds = play_evaluation(models, cfg, normalizer, device, games, seed_base, mode)
+        entry = goal_stats(acc.points)
+        entry.update(acc.summary())
+        entry["seconds"] = seconds
         out[mode] = entry
         low, high = entry["ci95"]
         log(
@@ -92,11 +88,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--seed", type=int, default=None, help="山の seed の始まり（省略すると設定の goal_seed）")
     parser.add_argument("--modes", default="east,half", help="評価する長さ（east, half をコンマで区切る）")
-    parser.add_argument("--device", default=None, help="auto / mps / cpu / cuda")
+    parser.add_argument("--device", default=None, help="推論の場所（auto / mps / cpu / cuda。省略すると設定のとおり）")
     args = parser.parse_args(argv)
     payload = load_checkpoint(args.checkpoint or os.path.join(args.run, "checkpoint.pt"))
     cfg = AiConfig.from_dict(payload["config"])
-    device = resolve_device(args.device or cfg.device)
+    device = resolve_device(args.device) if args.device else resolve_rollout_device(cfg)
     if cfg.torch_threads > 0:
         torch.set_num_threads(cfg.torch_threads)
     models = AiModels(cfg).to(device)

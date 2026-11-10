@@ -6,10 +6,19 @@
 - 価値の見積もりは押し引きモデルの別の枝が出し、その損失の勾配は押し度の枝には流れない。
 - 有利さの正規化は、判断の種類ごとではなく、集めた判断すべてで行う。
 - 1つの手番の判断（九種九牌・カン・リーチ・打牌）は、手番の有利さを共有する。
+
+学習の安定（設計メモ「学習の安定」）：
+- ミニバッチごとに、今の重みで方策の動いた量（approx_kl = mean((r - 1) - log r)、r は確率の比）を測る。
+  `target_kl` を超えたら、そのミニバッチでは重みを動かさず、その回の更新（残りのミニバッチと epoch すべて）を
+  やめる。
+- 最適化の部品は2つの組に分ける。押し度の枝（`push_net`・`push_head`）は `lr × push_lr_scale`、それ以外
+  （価値の枝を含む）は `lr`。
+- 損失か勾配のノルムが有限でなくなったら、重みを動かさずに `NonFiniteError` で止める。
 """
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 
 import numpy as np
@@ -19,6 +28,32 @@ from .batching import collate_choice, collate_push, decision_scores, is_flag, lo
 from .config import AiConfig
 from .game import Decision, Game, Segment, Turn
 from .models import AiModels
+
+
+class NonFiniteError(RuntimeError):
+    """損失か勾配のノルムが有限でなくなった（重みは動かしていない）。"""
+
+
+PUSH_BRANCH = ("push.push_net.", "push.push_head.")  # 押し度の枝のパラメータの名前の始まり
+
+
+def make_optimizer(models: AiModels, cfg: AiConfig) -> torch.optim.Optimizer:
+    """Adam。押し度の枝だけ学習率を下げた、2つの組に分ける（0番が押し度以外、1番が押し度の枝）。"""
+    push, other = [], []
+    for name, param in models.named_parameters():
+        (push if name.startswith(PUSH_BRANCH) else other).append(param)
+    return torch.optim.Adam(
+        [
+            {"params": other, "lr": cfg.lr, "name": "main"},
+            {"params": push, "lr": cfg.lr * cfg.push_lr_scale, "name": "push"},
+        ]
+    )
+
+
+def set_learning_rates(optimizer: torch.optim.Optimizer, cfg: AiConfig) -> None:
+    """設定の学習率を、2つの組に入れ直す（保存から再開したときに、設定の値を使うため）。"""
+    optimizer.param_groups[0]["lr"] = cfg.lr
+    optimizer.param_groups[1]["lr"] = cfg.lr * cfg.push_lr_scale
 
 
 def assign_advantages(game: Game | Segment, cfg: AiConfig) -> None:
@@ -38,6 +73,10 @@ def assign_advantages(game: Game | Segment, cfg: AiConfig) -> None:
         turn.adv = adv
         turn.ret = adv + turn.value
         next_value = turn.value
+
+
+PUSH_LOW = 0.05  # 押し度がこれ未満・PUSH_HIGH 超の割合を記録する（端に張り付いていないかを見る）
+PUSH_HIGH = 0.95
 
 
 def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -> tuple[torch.Tensor, dict]:
@@ -63,7 +102,7 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
     for pos, turn in enumerate(turns):
         for d in turn.decisions:
             by_kind[d.kind].append((pos, d, turn))
-    surrogates, entropies, ratios = [], [], []
+    surrogates, entropies, ratios, log_ratios = [], [], [], []
     for kind, entries in by_kind.items():
         positions = torch.tensor([e[0] for e in entries], device=device)
         decisions = [e[1] for e in entries]
@@ -74,13 +113,16 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         old = torch.tensor([d.logp for d in decisions], dtype=torch.float32, device=device)
         adv = torch.tensor([e[2].adv for e in entries], dtype=torch.float32, device=device)
         logp, entropy = log_prob_entropy(kind, scores, choice)
-        ratio = torch.exp(logp - old)
+        log_ratio = logp - old
+        ratio = torch.exp(log_ratio)
         surrogates.append(torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv))
         entropies.append(entropy)
         ratios.append(ratio)
+        log_ratios.append(log_ratio.detach())
     surrogate = torch.cat(surrogates)
     entropy = torch.cat(entropies).mean()
     ratio = torch.cat(ratios)
+    log_ratio = torch.cat(log_ratios)
     policy_loss = -surrogate.mean()
     loss = policy_loss + cfg.vf_coef * value_loss - cfg.ent_coef * entropy
     info = {
@@ -88,9 +130,12 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         "policy_loss": policy_loss.item(),
         "value_loss": value_loss.item(),
         "entropy": entropy.item(),
-        "approx_kl": (-(ratio.detach().log())).mean().item(),
+        # 負にならない形：mean((r - 1) - log r)
+        "approx_kl": ((log_ratio.exp() - 1) - log_ratio).mean().item(),
         "clip_frac": ((ratio.detach() - 1).abs() > cfg.clip).float().mean().item(),
         "push_mean": push.detach().mean().item(),
+        "push_low_frac": (push.detach() < PUSH_LOW).float().mean().item(),
+        "push_high_frac": (push.detach() > PUSH_HIGH).float().mean().item(),
         "decisions": len(ratio),
     }
     return loss, info
@@ -116,25 +161,49 @@ def ppo_update(
     for t in turns:
         t.adv = (t.adv - mean) / std
     sums: dict[str, float] = defaultdict(float)
-    count = 0
+    count = 0  # 測ったミニバッチの数
+    steps = 0  # 重みを動かした回数
+    grad_sum = 0.0
+    last: dict = {}
+    early_stop = False
     models.train()
-    for _ in range(cfg.epochs):
-        order = rng.permutation(len(turns))
-        for start in range(0, len(turns), cfg.minibatch_turns):
-            batch = [turns[i] for i in order[start : start + cfg.minibatch_turns]]
-            loss, info = minibatch_loss(models, batch, cfg, device)
-            optimizer.zero_grad()
-            loss.backward()
-            grad = torch.nn.utils.clip_grad_norm_(models.parameters(), cfg.max_grad_norm)
-            optimizer.step()
-            info["grad_norm"] = float(grad)
-            for k, v in info.items():
-                sums[k] += v
-            count += 1
-    for t, a in zip(turns, originals):
-        t.adv = a
-    models.eval()
+    try:
+        for _ in range(cfg.epochs):
+            order = rng.permutation(len(turns))
+            for start in range(0, len(turns), cfg.minibatch_turns):
+                batch = [turns[i] for i in order[start : start + cfg.minibatch_turns]]
+                loss, info = minibatch_loss(models, batch, cfg, device)
+                count += 1
+                last = info
+                for k, v in info.items():
+                    sums[k] += v
+                if not math.isfinite(info["loss"]):
+                    raise NonFiniteError(f"損失が有限でない（{info['loss']}）。重みは動かしていない")
+                if cfg.target_kl > 0 and info["approx_kl"] > cfg.target_kl:
+                    # 今の重みで測った方策の動いた量が大きい：このミニバッチでは重みを動かさず、更新をやめる。
+                    early_stop = True
+                    break
+                optimizer.zero_grad()
+                loss.backward()
+                grad = float(torch.nn.utils.clip_grad_norm_(models.parameters(), cfg.max_grad_norm))
+                if not math.isfinite(grad):
+                    optimizer.zero_grad()
+                    raise NonFiniteError(f"勾配のノルムが有限でない（{grad}）。重みは動かしていない")
+                optimizer.step()
+                steps += 1
+                grad_sum += grad
+            if early_stop:
+                break
+    finally:
+        for t, a in zip(turns, originals):
+            t.adv = a
+        models.eval()
     out = {k: v / count for k, v in sums.items() if k != "decisions"}
+    out["grad_norm"] = grad_sum / steps if steps else 0.0
+    out["final_approx_kl"] = last["approx_kl"]
+    out["final_clip_frac"] = last["clip_frac"]
+    out["early_stop"] = early_stop
+    out["steps"] = steps
     out["turns"] = len(turns)
     out["decisions"] = int(sum(len(t.decisions) for t in turns))
     return out

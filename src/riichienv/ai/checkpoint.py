@@ -35,6 +35,13 @@ def resolve_device(name: str) -> torch.device:
     return torch.device(name)
 
 
+def resolve_rollout_device(cfg: AiConfig, device: torch.device | None = None) -> torch.device:
+    """対局中の推論の場所。設定が "same" なら、更新の場所（`device`。なければ設定から決める）と同じ。"""
+    if cfg.rollout_device in ("same", ""):
+        return device if device is not None else resolve_device(cfg.device)
+    return resolve_device(cfg.rollout_device)
+
+
 def code_commit() -> str:
     """このコードのコミット番号（作業ツリーに未コミットの変更があれば末尾に -dirty）。"""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +78,15 @@ def save_checkpoint(
     os.replace(tmp, path)
 
 
+def prune_snapshots(folder: str, keep: int) -> list[str]:
+    """番号つきの写し（ckpt_*.pt）のうち、新しい `keep` 個より古いものを消す。消したファイル名を返す。"""
+    names = sorted(n for n in os.listdir(folder) if n.startswith("ckpt_") and n.endswith(".pt"))
+    old = names[: max(0, len(names) - keep)] if keep > 0 else []
+    for name in old:
+        os.remove(os.path.join(folder, name))
+    return old
+
+
 def load_checkpoint(path: str) -> dict:
     return torch.load(path, map_location="cpu", weights_only=False)
 
@@ -85,6 +101,14 @@ def restore(
     """保存した内容を、作り直したモデルなどに戻す。None のものは戻さない。"""
     models.load_state_dict(payload["models"])
     if optimizer is not None:
+        saved_groups = len(payload["optimizer"]["param_groups"])
+        if saved_groups != len(optimizer.param_groups):
+            raise SystemExit(
+                f"この保存は古い形（最適化の部品が {saved_groups} 組）で、今のコード"
+                f"（{len(optimizer.param_groups)} 組："
+                "押し度の枝だけ学習率を下げる）では再開できない。まだ本番の学習はしていないので、"
+                "古い保存からの再開には対応していない。新しく学習を始める（--resume なしで、別のフォルダに）"
+            )
         optimizer.load_state_dict(payload["optimizer"])
     if generator is not None:
         generator.set_state(payload["torch_generator"])

@@ -1,6 +1,7 @@
 """The phase-1 AI tokens can be taken from Python at every decision."""
 
 import array
+import functools
 import random
 
 import pytest
@@ -29,7 +30,12 @@ def check_tokens(env, obs):
     tokens = env.ai_tokens(obs)
     assert tokens["dims"] == DIMS
     assert len(floats(tokens["round"])) == DIMS["round"]
-    assert len(floats(tokens["players"])) == 4 * DIMS["player"]
+    players = floats(tokens["players"])
+    assert len(players) == 4 * DIMS["player"]
+    # Each row starts with the score; the next four are the seat relation: self, shimocha, toimen, kamicha.
+    for row in range(4):
+        relation = list(players[row * DIMS["player"] + 1 : row * DIMS["player"] + 5])
+        assert relation == [1.0 if i == row else 0.0 for i in range(4)], (row, relation)
     legal = obs.legal_actions()
     for kind in ("discard", "call", "kan"):
         actions = tokens[f"{kind}_actions"]
@@ -47,6 +53,14 @@ def check_tokens(env, obs):
     if tokens["call_actions"]:
         assert tokens["call_actions"][-1].action_type == ActionType.PASS
         assert tokens["call_discards"][-1] is None
+    # The tile to discard after a call is in the hand left once the called tiles are used.
+    for action, discard in zip(tokens["call_actions"], tokens["call_discards"]):
+        if discard is None:
+            continue
+        rest = list(obs.hands[obs.player_id])
+        for tile in action.consume_tiles:
+            rest.remove(tile)
+        assert discard in rest, (action, discard)
     return tokens
 
 
@@ -69,8 +83,9 @@ def choose(legals, rng):
     return rng.choice(discards or legals)
 
 
-@pytest.mark.parametrize("preset", GameRule.preset_names())
-def test_tokens_at_every_decision_of_a_game(preset):
+@functools.cache
+def play_games(preset):
+    """Play two games of the preset, check the tokens at every decision, and count the decisions with candidates."""
     seen = {"discard": 0, "call": 0, "kan": 0}
     for seed in (1, 2):
         env = RiichiEnv(game_mode="4p-half", seed=seed, rule=preset, skip_mjai_logging=True)
@@ -90,9 +105,20 @@ def test_tokens_at_every_decision_of_a_game(preset):
                 actions[pid] = choose(legal, rng)
             obs = env.step(actions)
         assert env.done()
+    return seen
+
+
+@pytest.mark.parametrize("preset", GameRule.preset_names())
+def test_tokens_at_every_decision_of_a_game(preset):
+    seen = play_games(preset)
     # The games went through discards and calls.
     assert seen["discard"] > 0
     assert seen["call"] > 0
+
+
+def test_kan_candidates_appear_in_the_games():
+    # Not every preset gets a kan chance in these two games (some never do), so count over all of them.
+    assert sum(play_games(preset)["kan"] for preset in GameRule.preset_names()) > 0
 
 
 def test_discard_candidates_of_a_set_hand():

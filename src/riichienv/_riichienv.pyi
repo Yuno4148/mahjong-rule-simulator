@@ -930,8 +930,8 @@ class RiichiEnv:
         """
         Phase-1 AI tokens for an observation this game gave to a player.
 
-        The rule and the game length are this game's own. Tokens are float32 bytes
-        (``numpy.frombuffer(b, dtype=numpy.float32)``), and candidates come with their actions:
+        The rule and the game length are this game's own. Tokens are little-endian float32
+        bytes (``numpy.frombuffer(b, dtype="<f4")``), and candidates come with their actions:
 
         - ``round``: round token (49)
         - ``players``: player tokens (4 x 17), in the order self, shimocha, toimen, kamicha

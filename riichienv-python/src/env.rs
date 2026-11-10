@@ -31,7 +31,8 @@ use riichienv_core::state::legal_actions::GameStateLegalActions;
 use riichienv_core::state_3p::legal_actions::GameState3PLegalActions;
 use riichienv_core::types::{Meld, WinResult};
 
-/// Little-endian float32 bytes, the encoding the observation encoders use.
+/// Little-endian float32 bytes (`f32::to_le_bytes`, whatever the host byte order),
+/// read in Python with `numpy.frombuffer(b, dtype="<f4")`.
 fn f32_bytes<'py>(py: Python<'py>, values: impl IntoIterator<Item = f32>) -> Bound<'py, PyBytes> {
     let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
     PyBytes::new(py, &bytes)
@@ -778,9 +779,9 @@ impl RiichiEnv {
 
     /// Phase-1 AI tokens for an observation this game gave to a player.
     ///
-    /// The rule and the game length are this game's own. Tokens are float32
-    /// bytes (`numpy.frombuffer(b, dtype=numpy.float32)`), candidates are
-    /// listed with their actions:
+    /// The rule and the game length are this game's own. Tokens are
+    /// little-endian float32 bytes (`numpy.frombuffer(b, dtype="<f4")`),
+    /// candidates are listed with their actions:
     /// `round` (49), `players` (4 x 17: self, shimocha, toimen, kamicha),
     /// `discard_actions` / `discard_tsumogiri` / `discard_tokens` (n x 239),
     /// `call_actions` / `call_discards` / `call_tokens` (n x 282, pass included),

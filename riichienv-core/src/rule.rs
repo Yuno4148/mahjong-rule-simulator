@@ -431,7 +431,6 @@ impl GameRule {
         self.multiple_ron == MultipleRon::DoubleRon
     }
 
-    /// Whether the wall still allows a riichi declaration.
     /// Tiles the caller may not discard right after a chi or pon (kuikae):
     /// the called tile, and for a chi from a sequence end the tile on the other
     /// side. Compared by tile type. Empty when kuikae is allowed.
@@ -472,6 +471,7 @@ impl GameRule {
         forbidden
     }
 
+    /// Whether the wall still allows a riichi declaration.
     pub fn riichi_allowed_with_drawable(&self, drawable_count: u8) -> bool {
         match self.riichi_without_draw {
             RiichiWithoutDraw::Forbidden => drawable_count >= 4,

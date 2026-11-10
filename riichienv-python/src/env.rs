@@ -1,5 +1,6 @@
 use pyo3::IntoPyObject;
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
 use std::collections::HashMap;
 
 use riichienv_core::action::{Action, Action3P, ActionEncoder, Phase};
@@ -29,6 +30,12 @@ use riichienv_core::state::GameState;
 use riichienv_core::state::legal_actions::GameStateLegalActions;
 use riichienv_core::state_3p::legal_actions::GameState3PLegalActions;
 use riichienv_core::types::{Meld, WinResult};
+
+/// Little-endian float32 bytes, the encoding the observation encoders use.
+fn f32_bytes<'py>(py: Python<'py>, values: impl IntoIterator<Item = f32>) -> Bound<'py, PyBytes> {
+    let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
+    PyBytes::new(py, &bytes)
+}
 
 /// Dispatch macro for immutable access to the inner variant.
 /// Both GameState and GameState3P share identical field names.
@@ -767,6 +774,91 @@ impl RiichiEnv {
                 .into_pyobject(py)
                 .map(|o| o.unbind().into()),
         }
+    }
+
+    /// Phase-1 AI tokens for an observation this game gave to a player.
+    ///
+    /// The rule and the game length are this game's own. Tokens are float32
+    /// bytes (`numpy.frombuffer(b, dtype=numpy.float32)`), candidates are
+    /// listed with their actions:
+    /// `round` (49), `players` (4 x 17: self, shimocha, toimen, kamicha),
+    /// `discard_actions` / `discard_tsumogiri` / `discard_tokens` (n x 239),
+    /// `call_actions` / `call_discards` / `call_tokens` (n x 282, pass included),
+    /// `kan_actions` / `kan_tokens` (n x 224), and `dims` with the widths.
+    /// The push degree and the declaration kind are added by the caller.
+    /// Four-player games only.
+    pub fn ai_tokens<'py>(
+        &self,
+        py: Python<'py>,
+        obs: PyRef<'py, riichienv_core::observation::Observation>,
+    ) -> PyResult<Py<PyAny>> {
+        use riichienv_core::ai::tokens;
+        let GameStateVariant::FourPlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ai_tokens supports four-player games only",
+            ));
+        };
+        let ctx = tokens::AiContext {
+            rule: &s.rule,
+            game_mode: s.game_mode,
+        };
+        let obs = &*obs;
+        let dict = PyDict::new(py);
+        dict.set_item("round", f32_bytes(py, tokens::round_token(obs, &ctx)))?;
+        dict.set_item(
+            "players",
+            f32_bytes(py, tokens::player_tokens(obs, &ctx).into_iter().flatten()),
+        )?;
+
+        let discards = tokens::discard_candidates(obs, &ctx);
+        dict.set_item(
+            "discard_actions",
+            discards
+                .iter()
+                .map(|c| c.action.clone())
+                .collect::<Vec<_>>(),
+        )?;
+        dict.set_item(
+            "discard_tsumogiri",
+            discards.iter().map(|c| c.tsumogiri).collect::<Vec<_>>(),
+        )?;
+        dict.set_item(
+            "discard_tokens",
+            f32_bytes(py, discards.into_iter().flat_map(|c| c.token)),
+        )?;
+
+        let calls = tokens::call_candidates(obs, &ctx);
+        dict.set_item(
+            "call_actions",
+            calls.iter().map(|c| c.call.clone()).collect::<Vec<_>>(),
+        )?;
+        dict.set_item(
+            "call_discards",
+            calls.iter().map(|c| c.discard).collect::<Vec<_>>(),
+        )?;
+        dict.set_item(
+            "call_tokens",
+            f32_bytes(py, calls.into_iter().flat_map(|c| c.token)),
+        )?;
+
+        let kans = tokens::kan_candidates(obs, &ctx);
+        dict.set_item(
+            "kan_actions",
+            kans.iter().map(|c| c.action.clone()).collect::<Vec<_>>(),
+        )?;
+        dict.set_item(
+            "kan_tokens",
+            f32_bytes(py, kans.into_iter().flat_map(|c| c.token)),
+        )?;
+
+        let dims = PyDict::new(py);
+        dims.set_item("round", tokens::ROUND_DIM)?;
+        dims.set_item("player", tokens::PLAYER_DIM)?;
+        dims.set_item("discard", tokens::DISCARD_DIM)?;
+        dims.set_item("call", tokens::CALL_DIM)?;
+        dims.set_item("kan", tokens::KAN_DIM)?;
+        dict.set_item("dims", dims)?;
+        Ok(dict.unbind().into())
     }
 
     fn get_obs_py<'py>(

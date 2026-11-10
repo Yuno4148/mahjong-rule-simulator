@@ -926,6 +926,24 @@ class RiichiEnv:
     def step(self, actions: dict[int, Action | Action3P]) -> dict[int, Observation]: ...
     def done(self) -> bool: ...
     def get_observations(self, players: list[int] | None = None) -> dict[int, Observation]: ...
+    def ai_tokens(self, obs: Observation) -> dict[str, Any]:
+        """
+        Phase-1 AI tokens for an observation this game gave to a player.
+
+        The rule and the game length are this game's own. Tokens are float32 bytes
+        (``numpy.frombuffer(b, dtype=numpy.float32)``), and candidates come with their actions:
+
+        - ``round``: round token (49)
+        - ``players``: player tokens (4 x 17), in the order self, shimocha, toimen, kamicha
+        - ``discard_actions``, ``discard_tsumogiri``, ``discard_tokens``: discard candidates (n x 239)
+        - ``call_actions``, ``call_discards``, ``call_tokens``: call candidates (n x 282, pass included;
+          ``call_discards`` is None for pass and daiminkan)
+        - ``kan_actions``, ``kan_tokens``: ankan / kakan candidates (n x 224)
+        - ``dims``: the token widths
+
+        The push degree and the declaration kind are added by the caller. Four-player games only.
+        """
+        ...
     def get_obs_py(self, player_id: int) -> Observation: ...
     def _check_midway_draws(self) -> Any: ...
     def _get_legal_actions(self, player_id: int) -> list[Action]: ...

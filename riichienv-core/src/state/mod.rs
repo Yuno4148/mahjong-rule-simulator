@@ -948,6 +948,9 @@ impl GameState {
 
             if ron_claims.is_empty() && !held_calls.is_empty() {
                 // Nobody ronned: now offer the calls held back for the ron response.
+                // The discard has passed, so a riichi declared with it is
+                // established before anyone decides on a call.
+                self._accept_riichi();
                 self.active_players = sorted_seats(&held_calls);
                 self.current_claims = held_calls;
                 return;
@@ -1380,6 +1383,9 @@ impl GameState {
             self.current_claims = ron_claims;
             self.pending_call_claims = call_claims;
         } else if !call_claims.is_empty() {
+            // Nobody can ron: the discard has passed, so a riichi declared with
+            // it is established before anyone decides on a call.
+            self._accept_riichi();
             self.phase = Phase::WaitResponse;
             self.active_players = sorted_seats(&call_claims);
             self.current_claims = call_claims;

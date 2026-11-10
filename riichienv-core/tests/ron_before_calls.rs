@@ -111,19 +111,19 @@ fn the_calls_are_asked_after_nobody_rons() {
     assert_eq!(state.players[2].melds[0].meld_type, MeldType::Pon);
 }
 
-#[test]
-fn a_riichi_tile_called_after_the_ron_is_declined_establishes_the_riichi_first() {
+/// P0 declares riichi with the red 5s. P2 holds two 5s to pon it; with
+/// `ron_hand` P3 waits on 5s (123456789p 46s 88s, ittsu).
+fn riichi_with_five_sou(ron_hand: bool) -> GameState {
     let mut state = fresh();
     // P0: 123m 456m 789m 12p 11s + red 5s. Discarding the red 5s waits on 3p.
     state.players[0].hand = vec![0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 72, 73, 88];
     state.players[0].score = 25000;
     state.drawn_tile = Some(88);
-    // P2 holds two 5s to pon it.
     state.players[2].hand.truncate(12);
     state.players[2].hand.push(91);
-    // P3: 123456789p 46s 88s waits on 5s with ittsu.
-    state.players[3].hand = vec![39, 43, 47, 51, 55, 59, 63, 67, 71, 87, 95, 100, 101];
-
+    if ron_hand {
+        state.players[3].hand = vec![39, 43, 47, 51, 55, 59, 63, 67, 71, 87, 95, 100, 101];
+    }
     step(
         &mut state,
         &[(0, Action::new(ActionType::Riichi, None, vec![], Some(0)))],
@@ -135,20 +135,56 @@ fn a_riichi_tile_called_after_the_ron_is_declined_establishes_the_riichi_first()
             Action::new(ActionType::Discard, Some(88), vec![], Some(0)),
         )],
     );
+    state
+}
+
+/// The riichi is established when the calls are asked: the caller sees it
+/// with the deposit paid and the ippatsu chance open, which a call takes away.
+fn assert_riichi_established_for_the_call(state: &mut GameState) {
+    assert_eq!(state.active_players, vec![2]);
+    assert!(event_index(state, "reach_accepted").is_some());
+    let obs = state.get_observation(2);
+    assert!(obs.riichi_declared[0]);
+    assert!(obs.ippatsu[0]);
+    assert_eq!(obs.scores[0], 24000);
+    assert_eq!(obs.riichi_sticks, 1);
+
+    let pon = offered(state, 2, ActionType::Pon).unwrap();
+    step(state, &[(2, pon)]);
+    assert!(event_index(state, "reach_accepted").unwrap() < event_index(state, "pon").unwrap());
+    assert_eq!(state.players[0].score, 24000);
+    assert_eq!(state.riichi_sticks, 1);
+    assert!(!state.get_observation(2).ippatsu[0]);
+}
+
+#[test]
+fn a_riichi_is_established_before_the_calls_after_the_ron_is_declined() {
+    let mut state = riichi_with_five_sou(true);
     assert_eq!(state.active_players, vec![3]);
     assert!(offered(&state, 2, ActionType::Pon).is_none());
+    // While the ron is being asked, the riichi is not established yet.
+    assert_eq!(event_index(&state, "reach_accepted"), None);
+    assert_eq!(state.riichi_sticks, 0);
 
     let pass = offered(&state, 3, ActionType::Pass).unwrap();
     step(&mut state, &[(3, pass)]);
-    // The riichi is not accepted while the calls are still being asked.
-    assert_eq!(event_index(&state, "reach_accepted"), None);
-    assert_eq!(state.active_players, vec![2]);
+    assert_riichi_established_for_the_call(&mut state);
+}
 
-    let pon = offered(&state, 2, ActionType::Pon).unwrap();
-    step(&mut state, &[(2, pon)]);
-    let accepted = event_index(&state, "reach_accepted").unwrap();
-    let called = event_index(&state, "pon").unwrap();
-    assert!(accepted < called);
-    assert_eq!(state.players[0].score, 24000);
-    assert_eq!(state.riichi_sticks, 1);
+#[test]
+fn a_riichi_is_established_before_the_calls_when_nobody_can_ron() {
+    let mut state = riichi_with_five_sou(false);
+    assert_riichi_established_for_the_call(&mut state);
+}
+
+#[test]
+fn a_riichi_tile_ronned_is_not_established() {
+    let mut state = riichi_with_five_sou(true);
+    let ron = offered(&state, 3, ActionType::Ron).unwrap();
+    step(&mut state, &[(3, ron)]);
+    assert_eq!(event_index(&state, "reach_accepted"), None);
+    assert_eq!(state.riichi_sticks, 0);
+    // P0 pays the ron only, without the riichi deposit.
+    let paid = 25000 - state.players[0].score;
+    assert_eq!(paid as u32, state.win_results[&3].ron_agari);
 }

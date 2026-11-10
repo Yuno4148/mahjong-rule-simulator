@@ -652,6 +652,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kuikae_forbidden_discards_by_call() {
+        use crate::action::ActionType;
+        let rule = GameRule::default_tenhou();
+        let kinds = |tiles: Vec<u8>| tiles.into_iter().map(|t| t / 4).collect::<Vec<_>>();
+        // ポン：鳴いた牌の種類だけ。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Pon, 8, &[9, 10])),
+            vec![2]
+        );
+        // 3mを45mでチー：3mと、反対側の6m。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Chi, 8, &[12, 16])),
+            vec![2, 5]
+        );
+        // 1mを23mでチー：1mと4m。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Chi, 0, &[4, 8])),
+            vec![0, 3]
+        );
+        // 9mを78mでチー：9mと6m。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Chi, 32, &[24, 28])),
+            vec![8, 5]
+        );
+        // 3mを12mでチー：反対側（0m）はないので3mだけ。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Chi, 8, &[0, 4])),
+            vec![2]
+        );
+        // 3mを24mでチー（嵌張）：3mだけ。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Chi, 8, &[4, 12])),
+            vec![2]
+        );
+        // 7mを89mでチー：反対側（10m）はないので7mだけ。
+        assert_eq!(
+            kinds(rule.kuikae_forbidden_discards(ActionType::Chi, 24, &[28, 32])),
+            vec![6]
+        );
+        // 大明槓には喰い替えがない。
+        assert!(
+            rule.kuikae_forbidden_discards(ActionType::Daiminkan, 8, &[9, 10, 11])
+                .is_empty()
+        );
+        // 喰い替えを認めるルールでは何も禁じない。
+        let allowed = GameRule {
+            kuikae_forbidden: false,
+            ..GameRule::default_tenhou()
+        };
+        assert!(
+            allowed
+                .kuikae_forbidden_discards(ActionType::Chi, 8, &[12, 16])
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn presets_round_trip_through_json() {
         for name in PRESET_NAMES {
             let rule = GameRule::preset(name).unwrap();

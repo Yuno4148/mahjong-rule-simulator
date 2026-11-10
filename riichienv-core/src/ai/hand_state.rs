@@ -217,6 +217,10 @@ pub fn compute_hand_state(hand: &[u8], melds: &[Meld], ctx: &HandStateContext) -
     // 役のつくアガリ牌：アガリ牌ごとに、ロンとツモのそれぞれで、ルールどおりに役がつくかを
     // 本体の和了の計算で確かめる。偶然の役（一発・海底・河底・嶺上・槍槓・天和など）は、
     // 今の状態に含まれないため付けない。
+    //
+    // 後付けなし（GameRule::atozuke が false）のルールには未対応。本体は、鳴いた手は待ちの
+    // すべてに役がなければアガれないとするが、ここでは待ちごとに役の有無だけを見る。
+    // 今のプリセットはすべて後付けありなので直していない。後付けなしのプリセットを足すときに直す。
     let mut yaku_win_ron = [0u8; TILE_MAX];
     let mut yaku_win_tsumo = [0u8; TILE_MAX];
     for wait in evaluator.get_waits_u8() {

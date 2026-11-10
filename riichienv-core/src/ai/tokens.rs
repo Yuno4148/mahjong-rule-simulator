@@ -47,6 +47,9 @@ pub struct AiContext<'a> {
 #[derive(Debug, Clone)]
 pub struct DiscardCandidate {
     pub action: Action,
+    /// ツモ切りの候補か。mjai の牌譜では同じ種類の牌が同じ番号になり、手出しとツモ切りが
+    /// 行動の番号では区別できないため、候補として持たせる。
+    pub tsumogiri: bool,
     pub token: Vec<f32>,
 }
 
@@ -140,25 +143,67 @@ pub fn player_tokens(obs: &Observation, ctx: &AiContext) -> Vec<Vec<f32>> {
 /// 自分の手番（14枚）の切る候補。切り方（牌の種類・赤5か・ツモ切りか）が同じものは1つにまとめる。
 pub fn discard_candidates(obs: &Observation, ctx: &AiContext) -> Vec<DiscardCandidate> {
     let view = View::new(obs, ctx);
-    let mut keys = HashSet::new();
-    let mut out = Vec::new();
+    let me = obs.player_id as usize;
+    let key = |t: u8| (t / 4, view.red(t));
+    // 合法な打牌を、切る牌の（種類・赤5か）ごとにまとめる（並びは合法手の順）。
+    let mut groups: Vec<((u8, bool), Vec<Action>)> = Vec::new();
     for action in obs.legal_actions_method() {
         if action.action_type != ActionType::Discard {
             continue;
         }
         let Some(tile) = action.tile else { continue };
-        let tsumogiri = obs.drawn_tile == Some(tile) && !obs.forced_tedashi;
-        if !keys.insert((tile / 4, view.red(tile), tsumogiri)) {
-            continue;
+        match groups.iter_mut().find(|(k, _)| *k == key(tile)) {
+            Some((_, actions)) => actions.push(action),
+            None => groups.push((key(tile), vec![action])),
         }
-        let hand = remove_tiles(&view.hand, &[tile]);
-        let state = view.hand_state(&hand, &view.melds);
-        let mut token = Vec::with_capacity(DISCARD_DIM);
-        view.push_discard_mark(&mut token, Some((tile, tsumogiri)));
-        view.push_hand_state(&mut token, &state);
-        view.push_danger(&mut token, Some(tile));
-        debug_assert_eq!(token.len(), DISCARD_DIM);
-        out.push(DiscardCandidate { action, token });
+    }
+
+    let mut out = Vec::new();
+    for (group, actions) in groups {
+        // 引いた牌がこの（種類・赤5か）で、合法に切れるなら、ツモ切りの候補がある。
+        let drawn = obs
+            .drawn_tile
+            .filter(|&d| !obs.forced_tedashi && key(d) == group)
+            .filter(|&d| actions.iter().any(|a| a.tile == Some(d)));
+        let mut cuts: Vec<(Action, bool)> = Vec::new();
+        match drawn {
+            None => cuts.push((actions[0].clone(), false)),
+            Some(d) => {
+                let tsumogiri = actions.iter().find(|a| a.tile == Some(d)).unwrap();
+                cuts.push((tsumogiri.clone(), true));
+                // 手出しの候補：引いた牌と番号の違う写しが合法なら、それを切る。mjai の牌譜の
+                // ように写しがすべて同じ番号なら、手に同じ（種類・赤5か）がもう1枚以上あり、
+                // リーチの後（ツモ切りしかできない）でなければ、手出しとして切れる。
+                if let Some(other) = actions.iter().find(|a| a.tile != Some(d)) {
+                    cuts.push((other.clone(), false));
+                } else {
+                    let copies = view.hand.iter().filter(|&&t| key(t) == group).count();
+                    let same_number = view
+                        .hand
+                        .iter()
+                        .filter(|&&t| key(t) == group)
+                        .all(|&t| t == d);
+                    if copies >= 2 && same_number && !obs.riichi_declared[me] {
+                        cuts.push((tsumogiri.clone(), false));
+                    }
+                }
+            }
+        }
+        for (action, tsumogiri) in cuts {
+            let tile = action.tile.unwrap();
+            let hand = remove_tiles(&view.hand, &[tile]);
+            let state = view.hand_state(&hand, &view.melds);
+            let mut token = Vec::with_capacity(DISCARD_DIM);
+            view.push_discard_mark(&mut token, Some((tile, tsumogiri)));
+            view.push_hand_state(&mut token, &state);
+            view.push_danger(&mut token, Some(tile));
+            debug_assert_eq!(token.len(), DISCARD_DIM);
+            out.push(DiscardCandidate {
+                action,
+                tsumogiri,
+                token,
+            });
+        }
     }
     out
 }
@@ -330,6 +375,9 @@ impl<'a> View<'a> {
             obs.melds.iter().flatten(),
             dora_indicators.iter().copied(),
         );
+        // 手の形以外のリーチの条件は、今の残り牌山で判定する。見送り・カンの候補では、実際に
+        // リーチを宣言するのは次のツモの後（見送りなら次の自分の手番、カンなら嶺上牌の後）なので、
+        // その間に牌山がリーチできる境目を割る局面に限り、1でも実際にはリーチできない。
         let riichi_conditions_met = !obs.riichi_declared[me]
             && obs.scores[me] >= 1000
             && ctx.rule.riichi_allowed_with_drawable(obs.wall_remaining);
@@ -727,6 +775,240 @@ mod tests {
         assert_eq!(one_man.token[riichi], 0.0);
     }
 
+    /// 席0の手番の切る候補。
+    fn own_discards(state: &mut GameState, rule: &GameRule) -> Vec<DiscardCandidate> {
+        let obs = state.get_observation(0);
+        discard_candidates(&obs, &AiContext { rule, game_mode: 2 })
+    }
+
+    #[test]
+    fn tedashi_and_tsumogiri_of_the_same_tile_are_separate_cuts() {
+        let rule = GameRule::default_tenhou();
+        let five_man = |c: &[DiscardCandidate]| -> Vec<(u8, bool)> {
+            c.iter()
+                .filter(|c| c.action.tile.map(|t| t / 4) == Some(4))
+                .map(|c| (c.action.tile.unwrap(), c.tsumogiri))
+                .collect()
+        };
+
+        // 本体の対局（写しの番号が違う）：手の5m(17)と、引いた5m(18)。
+        let mut state = fresh(2, rule);
+        state.players[0].hand = vec![0, 4, 8, 12, 17, 18, 20, 24, 28, 32, 36, 37, 104, 108];
+        state.drawn_tile = Some(18);
+        let candidates = own_discards(&mut state, &rule);
+        assert_eq!(five_man(&candidates), vec![(18, true), (17, false)]);
+        let tsumogiri = candidates.iter().find(|c| c.tsumogiri).unwrap();
+        assert_eq!(tsumogiri.token[34], 1.0);
+        let tedashi = candidates
+            .iter()
+            .find(|c| c.action.tile == Some(17))
+            .unwrap();
+        assert_eq!(tedashi.token[34], 0.0);
+
+        // mjai の牌譜（同じ種類の牌が同じ番号）：5mが3枚とも17で、引いた牌も17。
+        let mut state = fresh(2, rule);
+        state.players[0].hand = vec![0, 4, 8, 12, 17, 17, 17, 20, 24, 28, 32, 36, 37, 104];
+        state.drawn_tile = Some(17);
+        let candidates = own_discards(&mut state, &rule);
+        assert_eq!(five_man(&candidates), vec![(17, true), (17, false)]);
+
+        // リーチの後はツモ切りしかできないので、手出しの候補は作らない。
+        state.players[0].riichi_declared = true;
+        let candidates = own_discards(&mut state, &rule);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(five_man(&candidates), vec![(17, true)]);
+    }
+
+    #[test]
+    fn riichi_gives_ron_yaku_in_the_discard_token() {
+        let rule = GameRule::default_tenhou();
+        let mut state = fresh(2, rule);
+        // 23m 456p 789p 123s 白白 ＋ ツモの9s。9sを切ると1m・4m待ち（ダマでは役がない）。
+        state.players[0].hand = vec![4, 8, 48, 53, 56, 60, 64, 68, 72, 76, 80, 124, 125, 104];
+        state.drawn_tile = Some(104);
+        let ron = 36 + 114 + 1 + 1;
+        let nine_sou = |c: Vec<DiscardCandidate>| {
+            c.into_iter()
+                .find(|c| c.action.tile == Some(104))
+                .unwrap()
+                .token
+        };
+        let dama = nine_sou(own_discards(&mut state, &rule));
+        assert_eq!(dama[ron + kind("1m")], 0.0);
+        assert_eq!(dama[ron + kind("4m")], 0.0);
+
+        state.players[0].riichi_declared = true;
+        let riichi = nine_sou(own_discards(&mut state, &rule));
+        assert_eq!(riichi[ron + kind("1m")], 4.0);
+        assert_eq!(riichi[ron + kind("4m")], 4.0);
+    }
+
+    #[test]
+    fn dora_is_normalized_by_the_preset_maximum() {
+        // 123456789m 11p 5p 赤5p ＋ ツモの9s、ドラ表示牌は9p（ドラは1p）。9sを切った後の手。
+        let hand = vec![0, 4, 8, 12, 17, 20, 24, 28, 32, 36, 37, 53, 52, 104];
+        let dora = 36 + 114;
+        for (rule, expected) in [
+            // 連盟：1pが2枚（赤ドラなし）÷ 4
+            (GameRule::default_renmei(), 2.0 / 4.0),
+            // 天鳳：1pが2枚と赤5p ÷ 17
+            (GameRule::default_tenhou(), 3.0 / 17.0),
+        ] {
+            let mut state = fresh(2, rule);
+            state.players[0].hand = hand.clone();
+            state.drawn_tile = Some(104);
+            state.wall.dora_indicators = vec![71];
+            let candidates = own_discards(&mut state, &rule);
+            let token = &candidates
+                .iter()
+                .find(|c| c.action.tile == Some(104))
+                .unwrap()
+                .token;
+            assert!(
+                (token[dora] - expected).abs() < 1e-6,
+                "{}",
+                rule.starting_score
+            );
+        }
+    }
+
+    #[test]
+    fn haitei_follows_the_turn_and_the_wall() {
+        let rule = GameRule::default_tenhou();
+        // (手番の席, 残りの牌山, 最後の1枚を引く席)
+        for (current, wall, last) in [(0, 70, 2), (3, 1, 0), (2, 0, 2), (1, 5, 2)] {
+            let mut state = fresh(2, rule);
+            state.current_player = current;
+            state.active_players = vec![current];
+            state.wall.drawable_count = wall;
+            let obs = state.get_observation(0);
+            let players = player_tokens(
+                &obs,
+                &AiContext {
+                    rule: &rule,
+                    game_mode: 2,
+                },
+            );
+            // 自分が席0なので、並びは席0〜3の順。
+            let haitei: Vec<f32> = players.iter().map(|t| t[11]).collect();
+            let mut expected = vec![0.0; 4];
+            expected[last] = 1.0;
+            assert_eq!(haitei, expected, "current {current} wall {wall}");
+        }
+    }
+
+    /// 席0が3mを切り、席 `me` が応答するときの鳴きの候補。
+    fn calls_on_three_man(me: u8, hand: Vec<u8>) -> Vec<CallCandidate> {
+        let rule = GameRule::default_tenhou();
+        let mut state = fresh(2, rule);
+        state.players[me as usize].hand = hand;
+        state.players[0].hand.push(8);
+        state.drawn_tile = Some(8);
+        state.step(&HashMap::from([(
+            0,
+            Action::new(ActionType::Discard, Some(8), vec![], Some(0)),
+        )]));
+        assert_eq!(state.active_players, vec![me]);
+        let obs = state.get_observation(me);
+        call_candidates(
+            &obs,
+            &AiContext {
+                rule: &rule,
+                game_mode: 2,
+            },
+        )
+    }
+
+    #[test]
+    fn chi_from_a_sequence_end_cannot_discard_the_suji_tile() {
+        // 12m 456m 99p 2p 東南西北中。3mを45mでチーすると6mは切れないが、12m・24mのチーなら切れる。
+        let candidates = calls_on_three_man(
+            1,
+            vec![0, 4, 12, 17, 20, 68, 69, 41, 109, 113, 117, 121, 132],
+        );
+        let discards_of = |consumed: [u8; 2]| -> Vec<u8> {
+            candidates
+                .iter()
+                .filter(|c| {
+                    c.call.action_type == ActionType::Chi && c.call.consume_tiles == consumed
+                })
+                .map(|c| c.discard.unwrap() / 4)
+                .collect()
+        };
+        let six_man = kind("6m") as u8;
+        assert!(!discards_of([12, 17]).contains(&six_man));
+        assert_eq!(discards_of([12, 17]).len(), 9);
+        assert!(discards_of([0, 4]).contains(&six_man));
+        assert!(discards_of([4, 12]).contains(&six_man));
+    }
+
+    #[test]
+    fn daiminkan_candidate_has_no_discard() {
+        // 対面（席2）：333m 999p 111m 東南西中。3mの大明槓とポンができる。
+        let candidates =
+            calls_on_three_man(2, vec![9, 10, 11, 68, 69, 70, 0, 1, 2, 109, 113, 117, 132]);
+        let kan: Vec<&CallCandidate> = candidates
+            .iter()
+            .filter(|c| c.call.action_type == ActionType::Daiminkan)
+            .collect();
+        assert_eq!(kan.len(), 1);
+        let token = &kan[0].token;
+        assert_eq!(kan[0].discard, None);
+        let call_part = HAND_STATE_DIM + 36 + 15;
+        // 切る牌の印と危険度はすべて0。
+        assert!(token[HAND_STATE_DIM..call_part].iter().all(|&v| v == 0.0));
+        // 鳴きの種類は大明槓、手牌から出す牌は3mが3枚、捨てた人は対面。
+        assert_eq!(token[call_part..call_part + 4], [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(token[call_part + 4 + kind("3m")], 3.0);
+        assert_eq!(token[CALL_DIM - 4..], [0.0, 0.0, 1.0, 0.0]);
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.call.action_type == ActionType::Pon)
+        );
+    }
+
+    #[test]
+    fn chi_with_a_red_five_is_a_separate_way_to_call() {
+        // 44m 5m 赤5m 99p 2p3p 東南西北中。3mを45mでチーする形は、赤5を出すかで2通り。
+        // 4mが2枚あっても、どちらの4mを出すかは区別しない。
+        let candidates = calls_on_three_man(
+            1,
+            vec![12, 13, 17, 16, 68, 69, 41, 44, 109, 113, 117, 121, 132],
+        );
+        let call_part = HAND_STATE_DIM + 36 + 15;
+        let red_index = call_part + 4 + 34;
+        let mut ways: Vec<(Vec<u8>, bool)> = candidates
+            .iter()
+            .filter(|c| c.call.action_type == ActionType::Chi)
+            .map(|c| {
+                let mut kinds: Vec<u8> = c.call.consume_tiles.iter().map(|t| t / 4).collect();
+                kinds.sort();
+                (kinds, c.token[red_index] == 1.0)
+            })
+            .collect();
+        ways.sort();
+        ways.dedup();
+        assert_eq!(ways, vec![(vec![3, 4], false), (vec![3, 4], true)]);
+        // 同じ鳴き方の中では、切る牌（種類・赤5か）ごとに1つずつ。
+        for red in [false, true] {
+            let mut discards: Vec<(u8, bool)> = candidates
+                .iter()
+                .filter(|c| {
+                    c.call.action_type == ActionType::Chi && (c.token[red_index] == 1.0) == red
+                })
+                .map(|c| {
+                    let d = c.discard.unwrap();
+                    (d / 4, is_red_five(d, true))
+                })
+                .collect();
+            let len = discards.len();
+            discards.sort();
+            discards.dedup();
+            assert_eq!(discards.len(), len);
+        }
+    }
+
     #[test]
     fn call_candidates_pair_each_call_with_each_discard() {
         let rule = GameRule::default_tenhou();
@@ -762,7 +1044,8 @@ mod tests {
         assert_eq!(candidates.len(), 35);
         assert!(candidates.iter().all(|c| c.token.len() == CALL_DIM));
 
-        // 喰い替え：3mは切れない。45mのチーでは6mも切れない（持っていないが、規則どおり）。
+        // 喰い替え：鳴いた3mは切れない（スジの側の喰い替えは
+        // chi_from_a_sequence_end_cannot_discard_the_suji_tile で確かめる）。
         assert!(
             candidates
                 .iter()

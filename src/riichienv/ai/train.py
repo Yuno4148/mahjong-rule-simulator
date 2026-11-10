@@ -330,6 +330,7 @@ class Trainer:
             "update": state.updates,
             "games_total": state.games,
             "decisions_total": state.decisions,
+            "elapsed_sec": state.elapsed,  # 学習にかけた秒数の合計（評価を除く。再開をまたいだ合計）
             # 局の素点の増減÷1000 と、学習に使った局の結果（段階1では素点の増減、段階2では予測の差）。
             "mean_score_delta": float(np.mean([g.score_delta for g in games])) if games else 0.0,
             "mean_reward": float(np.mean([g.reward for g in games])) if games else 0.0,

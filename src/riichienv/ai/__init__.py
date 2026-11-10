@@ -6,11 +6,17 @@
     uv sync --extra ai          # Linux では CPU 版の PyTorch、Mac では PyPI の版（MPS が使える）
     pip install 'mahjong-rule-simulator[ai]'
 
-入口のコマンド（結果はリポジトリの外のフォルダ RUN に保存する）：
+入口のコマンド（結果はリポジトリの外のフォルダ RUN に保存する）。本体（Rust）は `--release` で作り直す
+（`--release` なしは約10倍遅い）：
+
+    uv sync --extra ai
+    uv run --extra ai maturin develop --uv --release         # 本体の作り直し（Python のテストや学習の前に）
 
     python -m riichienv.ai.normalize --out RUN              # 正規化の値を測る（全ツッパ4人の天鳳の東風戦・半荘戦）
+    python -m riichienv.ai.check_device --run RUN           # 計算する場所（CPU と MPS）の確かめ。要点を短く出す
     python -m riichienv.ai.train --out RUN --time-limit 600  # 学習（段階1：1局だけの対局）。--resume で再開
-    python -m riichienv.ai.evaluate --run RUN                # 保存した重みの評価
+    python -m riichienv.ai.report --run RUN [--last 10]      # 記録（log.jsonl・eval.jsonl）の短い表と、注意の印
+    python -m riichienv.ai.evaluate --run RUN                # 保存した重みの評価（1局だけ・東風戦・半荘戦）
 
 段階2（東風戦・半荘戦。設定の mix_east / mix_half で対局の長さの割合を決める）：
 
@@ -19,6 +25,9 @@
     python -m riichienv.ai.train --out RUN --resume --past-self true   # 相手に過去の自分（RUN/past.pt）を混ぜる
     python -m riichienv.ai.goal --run RUN [--games 10000]    # 目標の判定（95%信頼区間の下の端が0超か）
 
+Mac mini（M1・メモリ8GB）で回す手順は docs/ai_runbook_mac.md（準備・最初に回す順番・止め方と再開・記録の見方・
+止めて報告する目安・メモリの見張り・段階2の手順）。
+
 設定の項目は `riichienv.ai.config.AiConfig` を参照（`--width 128 --device mps` のように上書きできる）。
 作りは、docs/design.md の「対局AI」と、設計メモの「4つのモデルと学習の仕組み」のとおり。
 
@@ -26,5 +35,6 @@
 - game.py：1局の対局（学ぶ側の判断の流れ）　　runner.py：多くの対局をまとめてモデルに通す
 - models.py：4つのモデル　　batching.py：テンソルへの変換と、選ぶ・確率の計算
 - outcome.py：最終的なポイントの予測のモデル（段階2）　goal.py：目標の判定の評価（段階2）
-- ppo.py：PPO の更新　　checkpoint.py：保存と再開　　train.py / evaluate.py / normalize.py：入口
+- ppo.py：PPO の更新　　checkpoint.py：保存と再開　　memory.py：メモリの見張り
+- train.py / evaluate.py / normalize.py / check_device.py / report.py：入口
 """

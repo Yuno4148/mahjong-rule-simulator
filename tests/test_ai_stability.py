@@ -17,7 +17,6 @@ np = pytest.importorskip("numpy")
 from riichienv import ActionType, RiichiEnv  # noqa: E402
 from riichienv.ai import check_device, memory, report  # noqa: E402
 from riichienv.ai import game as ai_game  # noqa: E402
-from riichienv.ai import ppo as ai_ppo  # noqa: E402
 from riichienv.ai import train as train_mod  # noqa: E402
 from riichienv.ai.checkpoint import (  # noqa: E402
     TrainState,
@@ -48,9 +47,12 @@ from riichienv.ai.features import (  # noqa: E402
 )
 from riichienv.ai.game import Game, GameResult, Samples, Turn  # noqa: E402
 from riichienv.ai.models import AiModels  # noqa: E402
-from riichienv.ai.outcome import OutcomeModel, save_outcome  # noqa: E402
+from riichienv.ai.outcome import (  # noqa: E402
+    OutcomeModel,
+    outcome_seed_base,  # noqa: E402
+    save_outcome,
+)
 from riichienv.ai.ppo import NonFiniteError, make_optimizer, ppo_update  # noqa: E402
-from riichienv.ai.outcome import outcome_seed_base  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
 NORM = Normalizer()

@@ -4,9 +4,9 @@ import type { GameSettings } from './practice';
 import { fillRuleSelect, ruleChoice } from './rule_editor';
 
 /**
- * The game preparation (docs/design.md section 8.3): the rule (a preset or a
- * saved rule), the length of the game, the user's seat and the wall's number;
- * 対局を始める starts the game with them (onStart).
+ * The game preparation (docs/design.md section 8.3): the rule (the presets
+ * only; saved rules are not offered), the length of the game, the user's seat
+ * and the wall's number; 対局を始める starts the game with them (onStart).
  */
 export class SetupScreen {
     onStart: ((settings: GameSettings) => void) | null = null;

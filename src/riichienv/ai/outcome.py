@@ -1,0 +1,247 @@
+"""最終的なポイントの予測のモデル（段階2）。
+
+局の始まりの時点の、残りの局数・場風・本場・供託・4人の持ち点（親と席の順が分かる形）から、4人それぞれの
+最終的なポイント（素点＋順位点。本体の `points()`）の見込みを出す。数層の全結合の小さなモデルで、
+東風戦と半荘戦を1つのモデルで扱う（残りの局数で見分ける）。
+
+学ばせるデータは、その時点の打ち手（学ぶ側1人と全ツッパの機械3人、席を回す）で、天鳳の東風戦と半荘戦を
+打たせた記録である。各局の始まりの時点の入力と、対局の終わりの実際の最終的なポイントの組を集め、
+4つの席それぞれから見た形にして使う（席を回した4通り）。
+
+段階2の間は固定する。作り直すときは、このコマンドをもう一度実行する（相手に過去の自分を混ぜ始める
+ときに作り直す）。
+
+    python -m riichienv.ai.outcome --run RUN [--games 20000] [--設定の名前 値 ...]
+
+RUN の checkpoint.pt の重み（段階1で学んだ打ち手）で打たせる。なければ、学んでいない重みで打たせる。
+結果は RUN/outcome.pt（重みと設定と正規化の値）と、RUN/outcome.json（損失などの記録）に保存する。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from dataclasses import asdict
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+
+from .checkpoint import load_checkpoint, resolve_device
+from .config import AiConfig, add_config_arguments, config_from_args
+from .features import OUTCOME_DIM, Normalizer, outcome_features
+from .models import AiModels
+from .runner import Actor, Runner, make_game_factory
+
+
+class OutcomeModel(nn.Module):
+    """全結合の層を重ねたもの。出力は4人の最終的なポイントを `scale` で割った値。"""
+
+    def __init__(self, hidden: int = 128, layers: int = 3, scale: float = 20.0):
+        super().__init__()
+        self.hidden, self.layers, self.scale = hidden, layers, scale
+        dims = [OUTCOME_DIM] + [hidden] * layers
+        parts: list[nn.Module] = []
+        for a, b in zip(dims[:-1], dims[1:]):
+            parts += [nn.Linear(a, b), nn.GELU()]
+        self.body = nn.Sequential(*parts)
+        self.head = nn.Linear(hidden, 4)
+
+    @classmethod
+    def from_config(cls, cfg: AiConfig) -> OutcomeModel:
+        return cls(cfg.outcome_hidden, cfg.outcome_layers, cfg.outcome_scale)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """学ばせる側の出力（最終的なポイント ÷ scale）。(B, 4)：自分・下家・対面・上家の順。"""
+        return self.head(self.body(x))
+
+    @torch.no_grad()
+    def predict(self, x: Tensor) -> Tensor:
+        """最終的なポイントの見込み。(B, 4)"""
+        return self.forward(x) * self.scale
+
+
+# ---- データ ----
+
+
+def make_samples(games, normalizer: Normalizer, scale: float) -> tuple[np.ndarray, np.ndarray]:
+    """終わった対局から、(入力, 目標) を作る。各局の始まりを、4つの席から見た形にする。
+
+    目標は、その席から見た4人の実際の最終的なポイントを `scale` で割った値。
+    """
+    xs: list[np.ndarray] = []
+    ys: list[np.ndarray] = []
+    for g in games:
+        final = np.array(g.final_abs, dtype=np.float32)
+        for start in g.starts:
+            for me in range(4):
+                xs.append(outcome_features(start, me, normalizer))
+                ys.append(np.roll(final, -me) / scale)
+    if not xs:
+        return np.zeros((0, OUTCOME_DIM), np.float32), np.zeros((0, 4), np.float32)
+    return np.stack(xs), np.stack(ys)
+
+
+def collect_games(
+    models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, games: int, seed_base: int, log=print
+):
+    """現在の打ち手で、東風戦と半荘戦を `games` 局打たせ、終わった対局を返す。"""
+    generator = torch.Generator().manual_seed(cfg.outcome_seed)
+    models.eval()
+    weights = (0.0, cfg.outcome_east_ratio, 1.0 - cfg.outcome_east_ratio)
+    factory = make_game_factory(
+        cfg, normalizer, seed_base, total=games, weights=weights, keep_turns=False, keep_samples=False
+    )
+    runner = Runner(Actor(models, device, generator, greedy=False), min(cfg.n_envs, games), factory)
+    start = time.time()
+    runner.pump()
+    log(f"データ集め：{len(runner.ended)} 対局、{time.time() - start:.0f} 秒")
+    return runner.ended
+
+
+# ---- 学習 ----
+
+
+def fit(
+    model: OutcomeModel,
+    x: np.ndarray,
+    y: np.ndarray,
+    cfg: AiConfig,
+    device,
+    val: tuple[np.ndarray, np.ndarray] | None = None,
+    log=print,
+) -> dict:
+    """平均二乗誤差で学ばせる。各 epoch の学習の損失（と検証の損失）の並びを返す。"""
+    rng = np.random.default_rng(cfg.outcome_seed)
+    torch.manual_seed(cfg.outcome_seed)
+    model.to(device).train()
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.outcome_lr)
+    xt = torch.from_numpy(x).to(device)
+    yt = torch.from_numpy(y).to(device)
+    history: dict[str, list[float]] = {"train": [], "val": []}
+    for epoch in range(cfg.outcome_epochs):
+        order = rng.permutation(len(xt))
+        total = 0.0
+        for i in range(0, len(order), cfg.outcome_batch):
+            idx = torch.from_numpy(order[i : i + cfg.outcome_batch]).to(device)
+            loss = ((model(xt[idx]) - yt[idx]) ** 2).mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            total += loss.item() * len(idx)
+        history["train"].append(total / len(order))
+        if val is not None:
+            history["val"].append(evaluate_loss(model, val[0], val[1], device))
+            model.train()
+        if epoch % 5 == 4 or epoch == cfg.outcome_epochs - 1:
+            log(
+                f"  epoch {epoch + 1}: 損失 {history['train'][-1]:.4f}"
+                + (f" 検証 {history['val'][-1]:.4f}" if val is not None else "")
+            )
+    model.eval()
+    return history
+
+
+@torch.no_grad()
+def evaluate_loss(model: OutcomeModel, x: np.ndarray, y: np.ndarray, device) -> float:
+    model.eval()
+    out = model(torch.from_numpy(x).to(device))
+    return float(((out - torch.from_numpy(y).to(device)) ** 2).mean())
+
+
+# ---- 保存と読み込み ----
+
+
+def save_outcome(
+    path: str, model: OutcomeModel, cfg: AiConfig, normalizer: Normalizer, info: dict | None = None
+) -> None:
+    payload = {
+        "model": model.state_dict(),
+        "hidden": model.hidden,
+        "layers": model.layers,
+        "scale": model.scale,
+        "normalizer": asdict(normalizer),
+        "info": info or {},
+    }
+    tmp = path + ".tmp"
+    torch.save(payload, tmp)
+    os.replace(tmp, path)
+
+
+def load_outcome(path: str, device="cpu") -> tuple[OutcomeModel, Normalizer, dict]:
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    model = OutcomeModel(payload["hidden"], payload["layers"], payload["scale"])
+    model.load_state_dict(payload["model"])
+    model.to(device).eval()
+    return model, Normalizer.from_dict(payload["normalizer"]), payload.get("info", {})
+
+
+def build_outcome(
+    models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, games: int | None = None, log=print
+) -> tuple[OutcomeModel, dict]:
+    """データを集めて、予測のモデルを作る。返り値は、(モデル, 記録)。"""
+    games = games if games is not None else cfg.outcome_games
+    ended = collect_games(models, cfg, normalizer, device, games, cfg.outcome_seed * 10_000_000 + 5_000_000, log)
+    x, y = make_samples(ended, normalizer, cfg.outcome_scale)
+    # 検証は、対局の単位で取り分ける（同じ対局の4つの席の形が学習と検証にまたがらないように）。
+    n_val_games = int(len(ended) * cfg.outcome_val_ratio)
+    per_game = [len(g.starts) * 4 for g in ended]
+    split = sum(per_game[: len(ended) - n_val_games])
+    train, val = (x[:split], y[:split]), ((x[split:], y[split:]) if n_val_games else None)
+    log(f"学習のデータ {len(train[0])} 件、検証 {0 if val is None else len(val[0])} 件")
+    model = OutcomeModel.from_config(cfg)
+    history = fit(model, train[0], train[1], cfg, device, val, log)
+    info = {
+        "games": len(ended),
+        "samples": int(len(x)),
+        "train_loss": history["train"],
+        "val_loss": history["val"],
+        # 何も見ずに平均だけ出したときの損失（これより下がっていれば、予測として役に立っている）。
+        "baseline_loss": float(((y[:split] - y[:split].mean(0)) ** 2).mean()) if split else None,
+        "baseline_val_loss": float(((val[1] - train[1].mean(0)) ** 2).mean()) if val else None,
+    }
+    return model, info
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run", required=True, help="学習のフォルダ（outcome.pt をここに書く）")
+    parser.add_argument("--games", type=int, default=None, help="データのための対局の数（省略すると設定の値）")
+    parser.add_argument(
+        "--checkpoint", default=None, help="打ち手の重み（省略すると RUN/checkpoint.pt。なければ学んでいない重み）"
+    )
+    add_config_arguments(parser)
+    args = parser.parse_args(argv)
+    ckpt = args.checkpoint or os.path.join(args.run, "checkpoint.pt")
+    payload = load_checkpoint(ckpt) if os.path.exists(ckpt) else None
+    base = AiConfig.from_dict(payload["config"]) if payload else None
+    cfg = config_from_args(args, base)
+    norm_path = os.path.join(args.run, "normalization.json")
+    if payload:
+        normalizer = Normalizer.from_dict(payload["normalizer"])
+    elif os.path.exists(norm_path):
+        normalizer = Normalizer.load(norm_path)
+    else:
+        raise SystemExit("正規化の値がない。先に `python -m riichienv.ai.normalize --out RUN` を実行する")
+    if cfg.torch_threads > 0:
+        torch.set_num_threads(cfg.torch_threads)
+    device = resolve_device(cfg.device)
+    torch.manual_seed(cfg.seed)
+    models = AiModels(cfg).to(device)
+    if payload:
+        models.load_state_dict(payload["models"])
+        print(f"打ち手の重み：{ckpt}（更新 {payload['state']['updates']} 回）")
+    else:
+        print("打ち手の重み：学んでいない重み")
+    model, info = build_outcome(models, cfg, normalizer, device, args.games)
+    os.makedirs(args.run, exist_ok=True)
+    save_outcome(os.path.join(args.run, "outcome.pt"), model, cfg, normalizer, info)
+    with open(os.path.join(args.run, "outcome.json"), "w", encoding="utf-8") as f:
+        json.dump(info, f, ensure_ascii=False, indent=2)
+    print(f"保存した：{os.path.join(args.run, 'outcome.pt')}")
+
+
+if __name__ == "__main__":
+    main()

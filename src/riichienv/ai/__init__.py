@@ -12,11 +12,19 @@
     python -m riichienv.ai.train --out RUN --time-limit 600  # 学習（段階1：1局だけの対局）。--resume で再開
     python -m riichienv.ai.evaluate --run RUN                # 保存した重みの評価
 
+段階2（東風戦・半荘戦。設定の mix_east / mix_half で対局の長さの割合を決める）：
+
+    python -m riichienv.ai.outcome --run RUN                 # 最終的なポイントの予測のモデル（作り直しも同じ）
+    python -m riichienv.ai.train --out RUN --resume --mix-single 0.5 --mix-east 0.25 --mix-half 0.25
+    python -m riichienv.ai.train --out RUN --resume --past-self true   # 相手に過去の自分（RUN/past.pt）を混ぜる
+    python -m riichienv.ai.goal --run RUN [--games 10000]    # 目標の判定（95%信頼区間の下の端が0超か）
+
 設定の項目は `riichienv.ai.config.AiConfig` を参照（`--width 128 --device mps` のように上書きできる）。
 作りは、docs/design.md の「対局AI」と、設計メモの「4つのモデルと学習の仕組み」のとおり。
 
 - features.py：トークンを numpy の配列にし、正規化する　　config.py：設定
 - game.py：1局の対局（学ぶ側の判断の流れ）　　runner.py：多くの対局をまとめてモデルに通す
 - models.py：4つのモデル　　batching.py：テンソルへの変換と、選ぶ・確率の計算
+- outcome.py：最終的なポイントの予測のモデル（段階2）　goal.py：目標の判定の評価（段階2）
 - ppo.py：PPO の更新　　checkpoint.py：保存と再開　　train.py / evaluate.py / normalize.py：入口
 """

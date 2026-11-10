@@ -41,6 +41,36 @@ class AiConfig:
     eval_seed: int = 1_000_000  # 評価の山の seed の始まり
     save_every: int = 10  # 何回の更新ごとに保存するか
 
+    # --- 段階2：対局の長さの混ぜ方（3つの割合の合計が1でなくてもよい。比で使う） ---
+    # 東風戦・半荘戦の割合が両方0なら、`game_mode` の1つの長さだけで打つ（段階1）。
+    mix_single: float = 1.0  # 1局だけの対局の割合
+    mix_east: float = 0.0  # 東風戦の割合
+    mix_half: float = 0.0  # 半荘戦の割合
+    final_reward_scale: float = 20.0  # 局の結果（最終的なポイントの予測の差）をこれで割って価値の目標にする
+
+    # --- 段階2：最終的なポイントの予測のモデル ---
+    outcome_hidden: int = 128  # 全結合の幅
+    outcome_layers: int = 3  # 全結合の層の数
+    outcome_scale: float = 20.0  # 出力（最終的なポイント）をこれで割って学ばせる
+    outcome_games: int = 20000  # 学ばせるデータのための対局の数
+    outcome_east_ratio: float = 0.5  # そのうち東風戦の割合（残りは半荘戦）
+    outcome_epochs: int = 30
+    outcome_lr: float = 1e-3
+    outcome_batch: int = 512
+    outcome_seed: int = 0  # データの山の seed の始まりと、学習の乱数
+    outcome_val_ratio: float = 0.05  # 検証に取り分けるデータの割合
+
+    # --- 段階2：目標の判定の評価（東風戦・半荘戦のそれぞれ） ---
+    goal_games: int = 10000  # 1つの長さあたりの対局の数
+    goal_seed: int = 2_000_000  # 山の seed の始まり（東風戦と半荘戦で同じ山を使う）
+
+    # --- 段階2：相手に過去の自分を混ぜる ---
+    past_self: bool = False  # 入れると、相手の席のうち確率 `past_self_prob` で、過去の重みの打ち手が座る
+    past_self_prob: float = 0.5  # 相手の席ごとの確率
+    past_snapshot_every: int = (
+        0  # 何回の更新ごとに今の重みを過去の重み（RUN/past.pt）として保存し直すか（0なら保存し直さない）
+    )
+
     # --- 計算 ---
     device: str = "auto"  # auto / mps / cpu / cuda
     torch_threads: int = 0  # 0なら PyTorch の既定
@@ -59,10 +89,15 @@ class AiConfig:
             return cls.from_dict(json.load(f))
 
 
+def _to_bool(text: str) -> bool:
+    return text.strip().lower() in ("1", "true", "yes", "on")
+
+
 def add_config_arguments(parser: argparse.ArgumentParser) -> None:
     """設定の各項目を `--名前 値` の引数として足す。指定しなかった項目は None のまま。"""
     for f in fields(AiConfig):
-        parser.add_argument(f"--{f.name.replace('_', '-')}", dest=f.name, type=type(f.default), default=None)
+        kind = _to_bool if isinstance(f.default, bool) else type(f.default)
+        parser.add_argument(f"--{f.name.replace('_', '-')}", dest=f.name, type=kind, default=None)
 
 
 def config_from_args(args: argparse.Namespace, base: AiConfig | None = None) -> AiConfig:

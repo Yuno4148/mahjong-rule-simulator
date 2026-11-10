@@ -17,14 +17,17 @@ import torch
 
 from .batching import collate_choice, collate_push, decision_scores, is_flag, log_prob_entropy
 from .config import AiConfig
-from .game import Decision, Game, Turn
+from .game import Decision, Game, Segment, Turn
 from .models import AiModels
 
 
-def assign_advantages(game: Game, cfg: AiConfig) -> None:
-    """終わった局の手番ごとに、有利さ（GAE）と価値の目標を付ける。報酬は局の終わりの1回だけ。"""
-    assert game.result is not None
-    reward = game.result.delta / cfg.reward_scale
+def assign_advantages(game: Game | Segment, cfg: AiConfig) -> None:
+    """終わった局の手番ごとに、有利さ（GAE）と価値の目標を付ける。報酬は局の終わりの1回だけ。
+
+    `game` は、1局だけの対局の Game か、東風戦・半荘戦の終わった局（`Segment`）。報酬（その局の結果）は
+    前者では局の素点の増減÷1000、後者では前後の最終的なポイントの予測の差で、それぞれ設定の大きさで割る。
+    """
+    reward = game.reward / game.scale(cfg)
     adv = 0.0
     next_value = 0.0
     for i in reversed(range(len(game.turns))):

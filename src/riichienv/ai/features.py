@@ -100,3 +100,43 @@ class ObsRec:
     def opponent_riichi(self) -> bool:
         """自分以外にリーチしている人がいるか。"""
         return bool((self.players[1:, PLAYER_RIICHI] > 0.5).any())
+
+
+# ---- 最終的なポイントの予測（段階2）の入力 ----
+
+OUTCOME_DIM = 22  # 残りの局数8 + 場風4 + 供託と本場2 + 4人 × (持ち点と親の印)2
+
+
+@dataclass
+class KyokuStart:
+    """局の始まりの時点の、場の状況（正規化の前の生の値）。席は絶対の席の番号で持つ。"""
+
+    remaining: int  # 残りの局数（この局より後に続く局の数。1局だけの対局とオーラス・延長は0）
+    wind: int  # 場風（0東 1南 2西）
+    honba: int
+    sticks: int  # 供託の本数
+    scores: list[int]  # 4人の持ち点（開始点との差）
+    oya: int
+
+
+def remaining_kyokus(game_mode: str, wind: int, oya: int) -> int:
+    """この局より後に続く局の数。本体の `future_dealers` と同じ数え方。"""
+    total = 8 if "half" in game_mode else 4 if "east" in game_mode else 0
+    return max(0, total - 1 - (wind * 4 + oya)) if total else 0
+
+
+def outcome_features(start: KyokuStart, me: int, normalizer: Normalizer) -> np.ndarray:
+    """`me` の席から見た入力（OUTCOME_DIM）。4人は自分・下家・対面・上家の順に並べる。
+
+    持ち点は開始点との差を、トークンと同じ正規化の値（測った標準偏差）で割る。
+    """
+    f = np.zeros(OUTCOME_DIM, dtype=np.float32)
+    f[min(start.remaining, 7)] = 1.0
+    f[8 + start.wind % 4] = 1.0
+    f[12] = start.sticks / normalizer.riichi_sticks
+    f[13] = start.honba / normalizer.honba
+    for rel in range(4):
+        seat = (me + rel) % 4
+        f[14 + rel * 2] = start.scores[seat] / normalizer.score
+        f[15 + rel * 2] = 1.0 if seat == start.oya else 0.0
+    return f

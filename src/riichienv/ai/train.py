@@ -1,19 +1,27 @@
-"""学習（段階1：本体の1局だけの対局）。
+"""学習（段階1：本体の1局だけの対局。段階2：東風戦・半荘戦を混ぜる）。
 
 学ぶ側は1席、残りの3席は全ツッパの機械。席は対局ごとに回る。1つのプロセスで多くの対局を同時に進め、
 終わった局のデータが一定の量たまるごとに PPO で更新して、そのデータを捨てる。
+
+段階2は、設定の `mix_east`・`mix_half`（と `mix_single`）で対局の長さの割合を決める（既定は1局だけが100%で
+段階1）。東風戦・半荘戦は対局の終わりまで続くが、学習のデータは終わった局の単位で集める。局の結果は、
+局の前後の最終的なポイントの予測の差（予測のモデル RUN/outcome.pt は、先に
+`python -m riichienv.ai.outcome --run RUN` で作る。段階2の間は固定）。`--past-self true` で、相手の席に
+過去の自分（RUN/past.pt の重み）が座る。
 
     python -m riichienv.ai.normalize --out RUN        # 先に、正規化の値を測る（1回だけ）
     python -m riichienv.ai.train --out RUN [--time-limit 600] [--resume] [--設定の名前 値 ...]
 
 RUN（リポジトリの外のフォルダ）に、次のファイルができる。
 - normalization.json：正規化の値　config.json：設定　checkpoint.pt：保存（再開に使う）
+- outcome.pt：最終的なポイントの予測のモデル（段階2）　past.pt：相手に座らせる過去の重み（段階2）
 - log.jsonl：更新ごとの記録（損失・1秒あたりの判断数と局数など）　eval.jsonl：評価の記録
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -27,6 +35,7 @@ from .config import AiConfig, add_config_arguments, config_from_args
 from .evaluate import run_evaluation
 from .features import Normalizer
 from .models import AiModels
+from .outcome import load_outcome
 from .ppo import ppo_update
 from .runner import Actor, Runner, make_game_factory
 
@@ -85,6 +94,42 @@ def _setup(cfg: AiConfig, out: str, resume: bool, normalization: str | None, log
     return normalizer, device, models, optimizer, generator, rng, state
 
 
+def _weights(cfg: AiConfig) -> tuple[float, float, float] | None:
+    """対局の長さの割合。東風戦・半荘戦が両方0なら None（設定の `game_mode` の1つの長さだけ）。"""
+    if cfg.mix_east + cfg.mix_half <= 0:
+        return None
+    return (cfg.mix_single, cfg.mix_east, cfg.mix_half)
+
+
+def _save_past(path: str, models: AiModels) -> None:
+    tmp = path + ".tmp"
+    torch.save({"models": models.state_dict()}, tmp)
+    os.replace(tmp, path)
+
+
+def _stage2(cfg: AiConfig, out: str, models: AiModels, device, log):
+    """段階2の部品を用意する：(対局の長さの割合, 最終的なポイントの予測のモデル, 過去の自分の重み)。"""
+    weights = _weights(cfg)
+    outcome = None
+    if weights is not None:
+        outcome_path = os.path.join(out, "outcome.pt")
+        if not os.path.exists(outcome_path):
+            raise SystemExit(
+                "最終的なポイントの予測のモデルがない。先に `python -m riichienv.ai.outcome --run RUN` を実行する"
+            )
+        outcome, _, _ = load_outcome(outcome_path, device)
+    past = None
+    if cfg.past_self:
+        past_path = os.path.join(out, "past.pt")
+        past = copy.deepcopy(models).eval()
+        if os.path.exists(past_path):
+            past.load_state_dict(load_checkpoint(past_path)["models"])
+        else:
+            _save_past(past_path, models)  # 最初は、今の重みを過去の重みにする
+        log(f"相手に過去の自分を混ぜる：確率 {cfg.past_self_prob}")
+    return weights, outcome, past
+
+
 def train(
     cfg: AiConfig,
     out: str,
@@ -98,10 +143,20 @@ def train(
     ckpt_path = os.path.join(out, "checkpoint.pt")
     normalizer, device, models, optimizer, generator, rng, state = _setup(cfg, out, resume, normalization, log)
 
+    weights, outcome, past = _stage2(cfg, out, models, device, log)
+    past_path = os.path.join(out, "past.pt")
     runner = Runner(
-        Actor(models, device, generator, greedy=False),
+        Actor(models, device, generator, greedy=False, outcome=outcome, past=past),
         cfg.n_envs,
-        make_game_factory(cfg, normalizer, cfg.seed * 10_000_000, None),
+        make_game_factory(
+            cfg,
+            normalizer,
+            cfg.seed * 10_000_000,
+            None,
+            weights,
+            need_outcome=weights is not None,
+            use_past=cfg.past_self,
+        ),
         start_index=state.games_started,
     )
     began = time.time()
@@ -131,7 +186,7 @@ def train(
             "update": state.updates,
             "games_total": state.games,
             "decisions_total": state.decisions,
-            "mean_delta": float(np.mean([g.result.delta for g in games])) if games else 0.0,
+            "mean_delta": float(np.mean([g.reward for g in games])) if games else 0.0,
             "decisions_per_sec": n_dec / collect,
             "games_per_sec": n_games / collect,
             "collect_sec": collect,
@@ -145,6 +200,9 @@ def train(
             result["update"] = state.updates
             _append(os.path.join(out, "eval.jsonl"), result)
             log(_describe_eval(result))
+        if past is not None and cfg.past_snapshot_every and state.updates % cfg.past_snapshot_every == 0:
+            past.load_state_dict(models.state_dict())
+            _save_past(past_path, models)
         if cfg.save_every and state.updates % cfg.save_every == 0:
             save_checkpoint(ckpt_path, models, optimizer, cfg, normalizer, state, generator, rng)
     save_checkpoint(ckpt_path, models, optimizer, cfg, normalizer, state, generator, rng)

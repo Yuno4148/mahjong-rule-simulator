@@ -28,14 +28,16 @@ def summarize(results: list[GameResult]) -> dict:
     """対局の結果から、評価の数字を作る。"""
     n = len(results)
     deltas = np.array([r.delta for r in results])
+    kyokus = [k for r in results for k in (r.kyokus or [(r.win, r.deal_in, r.tenpai, r.riichi, r.calls)])]
     out: dict = {
         "games": n,
         "delta_mean": float(deltas.mean()),
         "delta_stderr": float(deltas.std() / np.sqrt(n)) if n > 1 else 0.0,
-        "win_rate": float(np.mean([r.win for r in results])),
-        "tenpai_rate": float(np.mean([r.tenpai for r in results])),
-        "deal_in_rate": float(np.mean([r.deal_in for r in results])),
-        "riichi_rate": float(np.mean([r.riichi for r in results])),
+        # 率は局ごとに数える（1局だけの対局では、対局ごと）。
+        "win_rate": float(np.mean([k[0] for k in kyokus])),
+        "tenpai_rate": float(np.mean([k[2] for k in kyokus])),
+        "deal_in_rate": float(np.mean([k[1] for k in kyokus])),
+        "riichi_rate": float(np.mean([k[3] for k in kyokus])),
         "calls_per_game": float(np.mean([r.calls for r in results])),
     }
     samples = [s for r in results for s in r.samples]

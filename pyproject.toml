@@ -17,6 +17,14 @@ dependencies = [
     "pygments>=2.20.0",  # Security floor for IPython's syntax highlighter.
 ]
 
+[project.optional-dependencies]
+# 対局AIの学習用（PyTorch）。`import riichienv` と既存のテストには要らない。
+# Linux では CPU 版（下の tool.uv.sources）、Mac では PyPI の版（MPS が使える）が入る。
+ai = [
+    "numpy>=1.26",
+    "torch>=2.3",
+]
+
 [build-system]
 requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
@@ -35,6 +43,14 @@ dev = [
     "ruff>=0.8.0",
     "ty>=0.0.7",
 ]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [tool.ruff]
 line-length = 120

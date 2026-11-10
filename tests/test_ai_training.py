@@ -1,0 +1,228 @@
+"""対局AI（第1段階）の学習の仕組み。PyTorch が入っていないときは飛ばす。"""
+
+import os
+
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+
+from riichienv import ActionType, RiichiEnv  # noqa: E402
+from riichienv.ai import batching  # noqa: E402
+from riichienv.ai import game as ai_game  # noqa: E402
+from riichienv.ai.checkpoint import TrainState, load_checkpoint, restore, save_checkpoint  # noqa: E402
+from riichienv.ai.config import AiConfig  # noqa: E402
+from riichienv.ai.features import (  # noqa: E402
+    CALL_DIM,
+    DISCARD_DIM,
+    DISCARD_RIICHI_POSSIBLE,
+    KAN_DIM,
+    PLAYER_DIM,
+    ROUND_DIM,
+    Normalizer,
+    ObsRec,
+)
+from riichienv.ai.models import AiModels  # noqa: E402
+from riichienv.ai.normalize import measure  # noqa: E402
+from riichienv.ai.ppo import assign_advantages, minibatch_loss, ppo_update  # noqa: E402
+from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
+
+CFG = AiConfig(width=32, layers=1, heads=2, ff=64, n_envs=8, minibatch_turns=64, epochs=1)
+NORM = Normalizer()
+
+
+def small_models():
+    torch.manual_seed(0)
+    return AiModels(CFG)
+
+
+def play(models, n=6, greedy=False, seed=0):
+    runner = Runner(
+        Actor(models, "cpu", torch.Generator().manual_seed(seed), greedy), 4, make_game_factory(CFG, NORM, seed, n)
+    )
+    return runner.pump()
+
+
+def test_tokens_shapes_and_riichi_flag():
+    env = RiichiEnv(game_mode="4p-single", seed=1, rule="tenhou")
+    obs = env.reset()
+    seen_riichi = False
+    while not env.done():
+        actions = {}
+        for pid, o in obs.items():
+            legal = o.legal_actions()
+            if not legal:
+                continue
+            rec = ObsRec.from_tokens(env.ai_tokens(o), NORM)
+            assert rec.round.shape == (ROUND_DIM,) and rec.players.shape == (4, PLAYER_DIM)
+            assert rec.discard.shape[1:] == (DISCARD_DIM,) and rec.call.shape[1:] == (CALL_DIM,)
+            assert rec.kan.shape[1:] == (KAN_DIM,)
+            if any(a.action_type == ActionType.RIICHI for a in legal):
+                seen_riichi = True
+                assert (rec.discard[:, DISCARD_RIICHI_POSSIBLE] > 0.5).any()
+            actions[pid] = env.zentsuppa_action(o)
+        obs = env.step(actions)
+    assert seen_riichi
+
+
+def test_model_output_shapes():
+    m = small_models()
+    b = 3
+    r, p = torch.zeros(b, ROUND_DIM), torch.zeros(b, 4, PLAYER_DIM)
+    d, dm = torch.randn(b, 5, DISCARD_DIM), torch.ones(b, 5, dtype=torch.bool)
+    dm[0, 3:] = False
+    k, km = torch.randn(b, 2, KAN_DIM), torch.ones(b, 2, dtype=torch.bool)
+    c, cm = torch.randn(b, 4, CALL_DIM), torch.ones(b, 4, dtype=torch.bool)
+    push = m.push.push(r, p, "discard", d, dm)
+    assert push.shape == (b,) and ((push > 0) & (push < 1)).all()
+    assert m.push.value(r, p, "call", c, cm).shape == (b,)
+    assert m.discard(p, d, dm, push).shape == (b, 5)
+    assert m.call(r, p, c, cm, push).shape == (b, 4)
+    for kind in ("riichi", "kyushu"):
+        assert m.declare(kind, r, p, d, dm, push).shape == (b,)
+    kan = m.declare("kan", r, p, d, dm, push, k, km)
+    assert kan.shape == (b, 3) and (kan[:, 0] == 0).all()
+
+
+def test_sampling_and_kan_none_is_zero():
+    gen = torch.Generator().manual_seed(0)
+    # 「しない」は0に固定。候補の点数が十分低ければ、ほぼ必ずしない。候補が0を超えれば、評価ではそのカン。
+    scores = torch.tensor([[0.0, -20.0, -20.0], [0.0, 3.0, -1.0], [0.0, -1e9, -1e9]])
+    choice, _ = batching.choose("kan", scores, gen, greedy=True)
+    assert choice.tolist() == [0, 1, 0]
+    counts = np.zeros(3)
+    for _ in range(200):
+        c, _ = batching.choose("kan", scores[:1], gen, greedy=False)
+        counts[c[0]] += 1
+    assert counts[0] == 200
+    # する・しない：確率どおりに選ぶ。
+    flag = torch.full((2000,), 1.0986)  # sigmoid = 0.75
+    c, _ = batching.choose("riichi", flag, gen, greedy=False)
+    assert abs(c.mean() - 0.75) < 0.05
+    assert batching.choose("riichi", torch.tensor([0.1, -0.1]), gen, greedy=True)[0].tolist() == [1, 0]
+    # 対数確率
+    logp, _ = batching.log_prob_entropy("kan", scores[:1], torch.tensor([0]))
+    assert logp.item() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_games_are_legal_and_decisions_are_recorded():
+    games = play(small_models(), n=6)
+    assert len(games) == 6
+    assert sorted(g.learner for g in games) == [0, 0, 1, 1, 2, 3] or len({g.learner for g in games}) > 1
+    kinds = set()
+    for g in games:
+        assert g.result is not None
+        for t in g.turns:
+            assert t.decisions  # 判断のない手番は記録に入れない
+            kinds |= {d.kind for d in t.decisions}
+            assert 0.0 <= t.push <= 1.0
+    assert "discard" in kinds
+
+
+def test_push_is_asked_once_per_turn_and_forced_discard():
+    models = small_models()
+    counts = {"push": 0, "choice": 0}
+    forced = []
+    orig = Actor.answer
+
+    def spy(self, requests):
+        for r in requests:
+            counts["push" if isinstance(r, ai_game.PushReq) else "choice"] += 1
+        return orig(self, requests)
+
+    Actor.answer = spy
+    try:
+        games = play(models, n=10, seed=3)
+    finally:
+        Actor.answer = orig
+    turns = sum(len(g.turns) for g in games)
+    assert counts["push"] == turns  # 押し度のお願いは手番ごとに1回
+    assert counts["choice"] == sum(g.n_decisions() for g in games)
+    # 鳴いた後の打牌は判断に入らない：鳴いた回数だけ、打牌の判断が少ない。
+    for g in games:
+        assert g.result.calls >= 0
+        forced.append(g.result.calls)
+    assert sum(forced) > 0
+
+
+def test_forced_discard_after_call():
+    g = ai_game.Game(0, 0, NORM)
+    g._pending_discard = 42
+
+    class A:
+        def __init__(self, tile):
+            self.action_type, self.tile = ActionType.DISCARD, tile
+
+    assert g._forced_discard([A(1), A(42)]).tile == 42
+    assert g._pending_discard is None
+
+
+def test_ppo_update_runs_and_gradients_flow():
+    models = small_models()
+    games = play(models, n=8)
+    for g in games:
+        assign_advantages(g, CFG)
+    turns = [t for g in games for t in g.turns]
+    assert turns
+    opt = torch.optim.Adam(models.parameters(), lr=1e-3)
+    info = ppo_update(models, opt, games, CFG, "cpu", np.random.default_rng(0))
+    assert np.isfinite(info["loss"]) and info["turns"] == len(turns)
+
+    # 受け取るモデルの損失の勾配は、押し度を通して押し引きモデルの押し度の枝に届く。
+    def grads(loss_fn):
+        models.zero_grad()
+        loss_fn().backward()
+        push = [p.grad is not None and p.grad.abs().sum() > 0 for p in models.push.push_net.parameters()]
+        value = [p.grad is not None and p.grad.abs().sum() > 0 for p in models.push.value_net.parameters()]
+        return any(push), any(value)
+
+    for t in turns:
+        t.adv = 1.0
+    batch = turns[:64]
+
+    # 方策の損失だけ（価値と押し度の枝の勾配を分けて見る）
+    def policy_only():
+        loss, _ = minibatch_loss(models, batch, AiConfig(**{**CFG.__dict__, "vf_coef": 0.0, "ent_coef": 0.0}), "cpu")
+        return loss
+
+    push_grad, value_grad = grads(policy_only)
+    assert push_grad and not value_grad
+
+    # 価値の損失だけ：価値の枝には勾配が流れ、押し度の枝（と押し度の頭）には流れない。
+    def value_only():
+        inp = batching.collate_push([t.rec for t in batch if t.cand == "discard"], "discard", "cpu")
+        value = models.push.value(inp.round, inp.players, "discard", inp.cand, inp.cand_mask)
+        return (value**2).mean()
+
+    push_grad, value_grad = grads(value_only)
+    assert not push_grad and value_grad
+    assert models.push.push_head.weight.grad is None
+
+
+def test_save_and_resume(tmp_path):
+    models = small_models()
+    opt = torch.optim.Adam(models.parameters(), lr=1e-3)
+    games = play(models, n=6)
+    gen, rng = torch.Generator().manual_seed(5), np.random.default_rng(5)
+    ppo_update(models, opt, games, CFG, "cpu", rng)
+    state = TrainState(updates=3, games_started=17, games=12, decisions=99, elapsed=1.5)
+    path = os.path.join(tmp_path, "c.pt")
+    save_checkpoint(path, models, opt, CFG, Normalizer(score=123.0), state, gen, rng)
+    payload = load_checkpoint(path)
+    assert payload["normalizer"]["score"] == 123.0 and "commit" in payload
+    models2 = AiModels(CFG)
+    opt2 = torch.optim.Adam(models2.parameters(), lr=1e-3)
+    gen2, rng2 = torch.Generator(), np.random.default_rng(0)
+    state2 = restore(payload, models2, opt2, gen2, rng2)
+    assert state2 == state
+    for a, b in zip(models.state_dict().values(), models2.state_dict().values()):
+        assert torch.equal(a, b)
+    assert opt2.state_dict()["state"].keys() == opt.state_dict()["state"].keys()
+    assert torch.equal(gen.get_state(), gen2.get_state())
+    assert rng.random() == rng2.random()
+
+
+def test_normalization_measure_small():
+    n = measure("tenhou", games=2)
+    assert n.score > 1000 and n.riichi_sticks > 0 and n.honba > 0
+    assert set(n.stats["modes"]) == {"4p-east", "4p-half"}

@@ -10,17 +10,14 @@
 //! - 押し度（押し引きモデルの出力）と宣言の種類（呼ぶ場面で決まる）は、ここでは
 //!   入れず、学習の側で候補のトークンすべてに足す。
 
-use std::collections::HashSet;
-
 use crate::action::{Action, ActionType};
+use crate::ai::candidates::{CandidateBase, call_options_in, discard_options_in, kan_options_in};
 use crate::ai::danger::{ComboCounts, danger_combos};
-use crate::ai::hand_state::{
-    HandState, HandStateContext, ShapeState, compute_hand_state, seen_counts,
-};
+use crate::ai::hand_state::{HandState, ShapeState};
 use crate::observation::Observation;
 use crate::rule::{GameRule, KanDora};
 use crate::state::game_mode::last_round_wind;
-use crate::types::{Meld, MeldType, TILE_MAX, Wind, is_red_five};
+use crate::types::{Meld, MeldType, TILE_MAX};
 
 /// 局のトークンの次元。
 pub const ROUND_DIM: usize = 49;
@@ -143,274 +140,83 @@ pub fn player_tokens(obs: &Observation, ctx: &AiContext) -> Vec<Vec<f32>> {
 /// 自分の手番（14枚）の切る候補。切り方（牌の種類・赤5か・ツモ切りか）が同じものは1つにまとめる。
 pub fn discard_candidates(obs: &Observation, ctx: &AiContext) -> Vec<DiscardCandidate> {
     let view = View::new(obs, ctx);
-    let me = obs.player_id as usize;
-    let key = |t: u8| (t / 4, view.red(t));
-    // 合法な打牌を、切る牌の（種類・赤5か）ごとにまとめる（並びは合法手の順）。
-    let mut groups: Vec<((u8, bool), Vec<Action>)> = Vec::new();
-    for action in obs.legal_actions_method() {
-        if action.action_type != ActionType::Discard {
-            continue;
-        }
-        let Some(tile) = action.tile else { continue };
-        match groups.iter_mut().find(|(k, _)| *k == key(tile)) {
-            Some((_, actions)) => actions.push(action),
-            None => groups.push((key(tile), vec![action])),
-        }
-    }
-
-    let mut out = Vec::new();
-    for (group, actions) in groups {
-        // 引いた牌がこの（種類・赤5か）で、合法に切れるなら、ツモ切りの候補がある。
-        let drawn = obs
-            .drawn_tile
-            .filter(|&d| !obs.forced_tedashi && key(d) == group)
-            .filter(|&d| actions.iter().any(|a| a.tile == Some(d)));
-        let mut cuts: Vec<(Action, bool)> = Vec::new();
-        match drawn {
-            None => cuts.push((actions[0].clone(), false)),
-            Some(d) => {
-                let tsumogiri = actions.iter().find(|a| a.tile == Some(d)).unwrap();
-                cuts.push((tsumogiri.clone(), true));
-                // 手出しの候補：引いた牌と番号の違う写しが合法なら、それを切る。mjai の牌譜の
-                // ように写しがすべて同じ番号なら、手に同じ（種類・赤5か）がもう1枚以上あり、
-                // リーチの後（ツモ切りしかできない）でなければ、手出しとして切れる。
-                if let Some(other) = actions.iter().find(|a| a.tile != Some(d)) {
-                    cuts.push((other.clone(), false));
-                } else {
-                    let copies = view.hand.iter().filter(|&&t| key(t) == group).count();
-                    let same_number = view
-                        .hand
-                        .iter()
-                        .filter(|&&t| key(t) == group)
-                        .all(|&t| t == d);
-                    if copies >= 2 && same_number && !obs.riichi_declared[me] {
-                        cuts.push((tsumogiri.clone(), false));
-                    }
-                }
-            }
-        }
-        for (action, tsumogiri) in cuts {
-            let tile = action.tile.unwrap();
-            let hand = remove_tiles(&view.hand, &[tile]);
-            let state = view.hand_state(&hand, &view.melds);
+    discard_options_in(&view)
+        .into_iter()
+        .map(|o| {
+            let tile = o.action.tile.unwrap();
             let mut token = Vec::with_capacity(DISCARD_DIM);
-            view.push_discard_mark(&mut token, Some((tile, tsumogiri)));
-            view.push_hand_state(&mut token, &state);
+            view.push_discard_mark(&mut token, Some((tile, o.tsumogiri)));
+            view.push_hand_state(&mut token, &o.state);
             view.push_danger(&mut token, Some(tile));
             debug_assert_eq!(token.len(), DISCARD_DIM);
-            out.push(DiscardCandidate {
-                action,
-                tsumogiri,
+            DiscardCandidate {
+                action: o.action,
+                tsumogiri: o.tsumogiri,
                 token,
-            });
-        }
-    }
-    out
+            }
+        })
+        .collect()
 }
 
 /// 他家の捨て牌に対する鳴きの候補。「この形で鳴いて、この牌を切る」の組み合わせを、鳴き方
 /// ごとに切れる牌すべてについて並べ（喰い替えで切れない牌は除く）、大明槓と見送りを加える。
 /// 鳴けないときは空。
 pub fn call_candidates(obs: &Observation, ctx: &AiContext) -> Vec<CallCandidate> {
-    let legal = obs.legal_actions_method();
-    let is_call = |a: &Action| {
-        matches!(
-            a.action_type,
-            ActionType::Chi | ActionType::Pon | ActionType::Daiminkan
-        )
-    };
-    if !legal.iter().any(is_call) {
-        return Vec::new();
-    }
     let view = View::new(obs, ctx);
-    let discarder = obs.current_player;
-    let discarder_rel = (discarder as usize + 4 - view.me) % 4;
-    let mut call_keys = HashSet::new();
-    let mut out = Vec::new();
-
-    for action in legal.iter().filter(|a| is_call(a)) {
-        let Some(called) = action.tile else { continue };
-        let consumed = &action.consume_tiles;
-        let red = consumed.iter().any(|&t| view.red(t));
-        let mut consumed_kinds: Vec<u8> = consumed.iter().map(|&t| t / 4).collect();
-        consumed_kinds.sort();
-        if !call_keys.insert((action.action_type, consumed_kinds, red)) {
-            continue;
-        }
-        let hand_after = remove_tiles(&view.hand, consumed);
-        let mut meld_tiles = consumed.clone();
-        meld_tiles.push(called);
-        meld_tiles.sort();
-        let meld_type = match action.action_type {
-            ActionType::Chi => MeldType::Chi,
-            ActionType::Pon => MeldType::Pon,
-            _ => MeldType::Daiminkan,
-        };
-        let mut melds = view.melds.clone();
-        melds.push(Meld::new(
-            meld_type,
-            meld_tiles,
-            true,
-            discarder as i8,
-            Some(called),
-        ));
-
-        if action.action_type == ActionType::Daiminkan {
-            // 嶺上牌を引いてから切るため、切る牌は並べず、カンした後の手の状態を持つ。
-            let state = view.hand_state(&hand_after, &melds);
-            out.push(CallCandidate {
-                call: action.clone(),
-                discard: None,
-                token: view.call_token(&state, None, action, discarder_rel),
-            });
-            continue;
-        }
-
-        let forbidden = ctx
-            .rule
-            .kuikae_forbidden_discards(action.action_type, called, consumed);
-        let mut discard_keys = HashSet::new();
-        for &discard in &hand_after {
-            if forbidden.iter().any(|&f| f / 4 == discard / 4) {
-                continue;
-            }
-            if !discard_keys.insert((discard / 4, view.red(discard))) {
-                continue;
-            }
-            let hand = remove_tiles(&hand_after, &[discard]);
-            let state = view.hand_state(&hand, &melds);
-            out.push(CallCandidate {
-                call: action.clone(),
-                discard: Some(discard),
-                token: view.call_token(&state, Some(discard), action, discarder_rel),
-            });
-        }
-    }
-
-    // 見送り：今の13枚の手の状態を持ち、切る牌はない。
-    let pass = legal
-        .iter()
-        .find(|a| a.action_type == ActionType::Pass)
-        .cloned()
-        .unwrap_or_else(|| Action::new(ActionType::Pass, None, vec![], Some(obs.player_id)));
-    let state = view.hand_state(&view.hand, &view.melds);
-    out.push(CallCandidate {
-        token: view.call_token(&state, None, &pass, discarder_rel),
-        call: pass,
-        discard: None,
-    });
-    out
+    let discarder_rel = (obs.current_player as usize + 4 - view.me) % 4;
+    call_options_in(&view)
+        .into_iter()
+        .map(|o| CallCandidate {
+            token: view.call_token(&o.state, o.discard, &o.call, discarder_rel),
+            call: o.call,
+            discard: o.discard,
+        })
+        .collect()
 }
 
 /// 自分の手番の暗槓・加槓の候補。カンした後の手の状態と、カンの種類・カンする牌を持つ。
 pub fn kan_candidates(obs: &Observation, ctx: &AiContext) -> Vec<KanCandidate> {
     let view = View::new(obs, ctx);
-    let mut keys = HashSet::new();
-    let mut out = Vec::new();
-    for action in obs.legal_actions_method() {
-        let (hand, melds, kind) = match action.action_type {
-            ActionType::Ankan => {
-                let mut tiles = action.consume_tiles.clone();
-                tiles.sort();
-                let kind = tiles[0] / 4;
-                let hand = remove_tiles(&view.hand, &tiles);
-                let mut melds = view.melds.clone();
-                melds.push(Meld::new(MeldType::Ankan, tiles, false, -1, None));
-                (hand, melds, kind)
+    kan_options_in(&view)
+        .into_iter()
+        .map(|o| {
+            let mut token = Vec::with_capacity(KAN_DIM);
+            view.push_hand_state(&mut token, &o.state);
+            token.push(flag(o.action.action_type == ActionType::Ankan));
+            token.push(flag(o.action.action_type == ActionType::Kakan));
+            push_one_hot(&mut token, o.kind as usize, TILE_MAX);
+            debug_assert_eq!(token.len(), KAN_DIM);
+            KanCandidate {
+                action: o.action,
+                token,
             }
-            ActionType::Kakan => {
-                let Some(added) = action.tile else { continue };
-                let kind = added / 4;
-                let hand = remove_tiles(&view.hand, &[added]);
-                let mut melds = view.melds.clone();
-                if let Some(pon) = melds
-                    .iter_mut()
-                    .find(|m| m.meld_type == MeldType::Pon && m.tiles[0] / 4 == kind)
-                {
-                    pon.meld_type = MeldType::Kakan;
-                    pon.tiles.push(added);
-                    pon.tiles.sort();
-                }
-                (hand, melds, kind)
-            }
-            _ => continue,
-        };
-        if !keys.insert((action.action_type, kind)) {
-            continue;
-        }
-        let state = view.hand_state(&hand, &melds);
-        let mut token = Vec::with_capacity(KAN_DIM);
-        view.push_hand_state(&mut token, &state);
-        token.push(flag(action.action_type == ActionType::Ankan));
-        token.push(flag(action.action_type == ActionType::Kakan));
-        push_one_hot(&mut token, kind as usize, TILE_MAX);
-        debug_assert_eq!(token.len(), KAN_DIM);
-        out.push(KanCandidate { action, token });
-    }
-    out
+        })
+        .collect()
 }
 
-/// 1つの観測から候補を作るための、共通の下ごしらえ。
+/// トークンを作るための下ごしらえ。候補の列挙の共通の部分（[`CandidateBase`]）に、
+/// 危険度の事実とドラの上限を足したもの。
 struct View<'a> {
-    obs: &'a Observation,
-    rule: &'a GameRule,
-    me: usize,
-    hand: Vec<u8>,
-    melds: Vec<Meld>,
-    dora_indicators: Vec<u8>,
-    seen: [u8; TILE_MAX],
+    base: CandidateBase<'a>,
     danger: [[ComboCounts; 3]; TILE_MAX],
-    riichi_conditions_met: bool,
     max_dora: f32,
+}
+
+impl<'a> std::ops::Deref for View<'a> {
+    type Target = CandidateBase<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
 }
 
 impl<'a> View<'a> {
     fn new(obs: &'a Observation, ctx: &AiContext<'a>) -> Self {
-        let me = obs.player_id as usize;
-        let hand: Vec<u8> = obs.hands[me].iter().map(|&t| t as u8).collect();
-        let dora_indicators: Vec<u8> = obs.dora_indicators.iter().map(|&t| t as u8).collect();
-        let seen = seen_counts(
-            hand.iter().copied(),
-            obs.discards.iter().flatten().map(|&t| t as u8),
-            obs.melds.iter().flatten(),
-            dora_indicators.iter().copied(),
-        );
-        // 手の形以外のリーチの条件は、今の残り牌山で判定する。見送り・カンの候補では、実際に
-        // リーチを宣言するのは次のツモの後（見送りなら次の自分の手番、カンなら嶺上牌の後）なので、
-        // その間に牌山がリーチできる境目を割る局面に限り、1でも実際にはリーチできない。
-        let riichi_conditions_met = !obs.riichi_declared[me]
-            && obs.scores[me] >= 1000
-            && ctx.rule.riichi_allowed_with_drawable(obs.wall_remaining);
         Self {
-            obs,
-            rule: ctx.rule,
-            me,
-            hand,
-            melds: obs.melds[me].clone(),
-            dora_indicators,
-            seen,
+            base: CandidateBase::new(obs, ctx),
             danger: danger_combos(obs, ctx.rule),
-            riichi_conditions_met,
             max_dora: theoretical_max_dora(ctx.rule) as f32,
         }
-    }
-
-    fn red(&self, tile: u8) -> bool {
-        is_red_five(tile, self.rule.aka_dora)
-    }
-
-    fn hand_state(&self, hand: &[u8], melds: &[Meld]) -> HandState {
-        let ctx = HandStateContext {
-            rule: self.rule,
-            seat_wind: Wind::from((self.me as u8 + 4 - self.obs.oya) % 4),
-            round_wind: Wind::from(self.obs.round_wind),
-            dora_indicators: &self.dora_indicators,
-            seen_counts: &self.seen,
-            riichi: self.obs.riichi_declared[self.me],
-            double_riichi: false,
-            riichi_conditions_met: self.riichi_conditions_met,
-        };
-        compute_hand_state(hand, melds, &ctx)
     }
 
     /// 手の状態（188次元）。
@@ -513,17 +319,6 @@ fn meld_counts(melds: &[Meld]) -> [f32; 4] {
     counts
 }
 
-/// 手牌から、指定した牌（番号）を1枚ずつ取り除く。
-fn remove_tiles(hand: &[u8], tiles: &[u8]) -> Vec<u8> {
-    let mut rest = hand.to_vec();
-    for t in tiles {
-        if let Some(i) = rest.iter().position(|x| x == t) {
-            rest.remove(i);
-        }
-    }
-    rest
-}
-
 fn push_one_hot(t: &mut Vec<f32>, index: usize, len: usize) {
     for i in 0..len {
         t.push(flag(i == index));
@@ -539,6 +334,7 @@ mod tests {
     use super::*;
     use crate::action::Phase;
     use crate::state::GameState;
+    use crate::types::is_red_five;
     use std::collections::HashMap;
 
     /// 決まった局面を作るための土台。手牌は、誰も鳴いたりアガったりできない形にする。

@@ -862,6 +862,28 @@ impl RiichiEnv {
         Ok(dict.unbind().into())
     }
 
+    /// The action the "zentsuppa" machine (a fixed-rule opponent for AI training) takes for
+    /// an observation this game gave to a player. One of the observation's legal actions.
+    ///
+    /// The rule and the game length are this game's own. It looks at the observation
+    /// only, never at the hidden state. Four-player games only.
+    pub fn zentsuppa_action(
+        &self,
+        obs: PyRef<'_, riichienv_core::observation::Observation>,
+    ) -> PyResult<Action> {
+        use riichienv_core::ai::{tokens, zentsuppa};
+        let GameStateVariant::FourPlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "zentsuppa_action supports four-player games only",
+            ));
+        };
+        let ctx = tokens::AiContext {
+            rule: &s.rule,
+            game_mode: s.game_mode,
+        };
+        Ok(zentsuppa::zentsuppa_action(&obs, &ctx))
+    }
+
     fn get_obs_py<'py>(
         &mut self,
         py: Python<'py>,

@@ -3,6 +3,8 @@
 //! 設計は「対局AI 設計メモ」による。ここで出す値は、人が数えられる事実だけで、
 //! 期待値のような計算結果は入れない。
 
+pub mod candidates;
 pub mod danger;
 pub mod hand_state;
 pub mod tokens;
+pub mod zentsuppa;

@@ -944,6 +944,19 @@ class RiichiEnv:
         The push degree and the declaration kind are added by the caller. Four-player games only.
         """
         ...
+    def zentsuppa_action(self, obs: Observation) -> Action:
+        """
+        The action of the "zentsuppa" machine (a fixed-rule opponent for AI training) for an
+        observation this game gave to a player. It is one of the observation's legal actions.
+
+        The rule and the game length are this game's own, and only the observation is used (never
+        the hidden state). It always wins (tsumo / ron), never declares nine-kinds-of-terminals,
+        declares riichi whenever it is legal, declares a kan when the hand does not get worse,
+        and calls (chi / pon) only when the hand has a yaku and gets closer to tenpai. Otherwise it
+        discards by shanten and then by the number of tiles that improve the hand.
+        Four-player games only (``ValueError`` otherwise).
+        """
+        ...
     def get_obs_py(self, player_id: int) -> Observation: ...
     def _check_midway_draws(self) -> Any: ...
     def _get_legal_actions(self, player_id: int) -> list[Action]: ...

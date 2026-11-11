@@ -26,6 +26,8 @@ from .conftest import NORM, cfg_of, prepare, read_log  # noqa: E402
 DISPLAY = dict(n_envs=6, batch_decisions=150, eval_every=1, eval_games=4, eval_multi_games=2, gen_every=1)
 LOGS = os.path.join(os.path.dirname(__file__), "..", "docs", "ai_handover", "logs")
 
+PUSH_SPLIT = {"mean_when_opponent_riichi": 0.125, "corr_with_danger": -0.123}
+
 
 def eval_entry(mean, err, win, tenpai, deal_in, push=0.25, points=False):
     out = {
@@ -34,7 +36,7 @@ def eval_entry(mean, err, win, tenpai, deal_in, push=0.25, points=False):
         "tenpai_rate": tenpai,
         "deal_in_rate": deal_in,
         "seconds": 1.0,
-        "push": {"mean": push, "histogram": [1] * 10},
+        "push": {"mean": push, "histogram": [1] * 10, **PUSH_SPLIT, "mean_when_no_opponent_riichi": push},
     }
     out.update({"points_mean": mean, "points_stderr": err} if points else {"delta_mean": mean, "delta_stderr": err})
     return out
@@ -104,10 +106,11 @@ def test_eval_table_makes_one_row_per_evaluation_from_the_records():
     lines = report.eval_compare_table(sample_eval_rows())
     assert len(lines) == 1 + 3
     assert lines[0].startswith("更新")
-    assert "1局 素点" in lines[0] and "東風戦" in lines[0] and "半荘戦" in lines[0] and "押し度" in lines[0]
+    assert all(h in lines[0] for h in ("1局 素点", "東風戦", "半荘戦", "押しR有", "押しR無", "危険相関"))
     first, last = lines[1], lines[3]
     for text in ("10", "-1.249±0.133", "2.0%", "5.9%", "12.9%", "-12.09±0.51", "-18.90±0.71", "0.250"):
         assert text in first, text
+    assert "0.125" in first and "-0.12" in first
     for text in ("30", "-1.381±0.124", "2.1%", "8.6%", "16.0%", "-11.00±0.49", "-16.55±0.66"):
         assert text in last, text
     assert len({report.display_width(x) for x in lines}) == 1
@@ -120,7 +123,7 @@ def test_eval_table_makes_one_row_per_evaluation_from_the_records():
 def test_eval_table_without_multi_games_shows_dashes():
     rows = [{"update": 5, "single": eval_entry(0.5, 0.1, 0.1, 0.2, 0.1)}]
     line = report.eval_compare_table(rows)[1]
-    assert "0.500±0.100" in line and line.count("-") == 6  # リーチ・鳴き・確率どおりの評価・東風戦・半荘戦は「-」
+    assert "0.500±0.100" in line and line.count("-") == 7  # 「-」は6つの空欄と危険相関の負号
 
 
 # ---- (b) 学習中の表 ----

@@ -144,13 +144,14 @@ def eval_compare_table(eval_rows: list[dict]) -> list[str]:
         ["1局 素点", "和了", "テンパイ", "放銃", "リーチ", "鳴き"],
         ["確率 素点", "確率 和了"],
         ["東風戦", "半荘戦"],
-        ["押し度"],
+        ["押しR有", "押しR無", "危険相関"],
     ]
     rows = []
     for r in eval_rows:
         single, east, half = r.get("single") or {}, r.get("east") or {}, r.get("half") or {}
         sample = r.get("single_sample") or {}
         base = single or east or half
+        push = single.get("push") or {}
         rows.append(
             [
                 str(r.get("update", "-")),
@@ -164,7 +165,9 @@ def eval_compare_table(eval_rows: list[dict]) -> list[str]:
                 _fmt(sample.get("win_rate"), ".1f", 100, "%"),
                 _pm(east.get("points_mean"), east.get("points_stderr"), ".2f", ".2f"),
                 _pm(half.get("points_mean"), half.get("points_stderr"), ".2f", ".2f"),
-                _fmt(base.get("push", {}).get("mean"), ".3f"),
+                _fmt(push.get("mean_when_opponent_riichi"), ".3f"),
+                _fmt(push.get("mean_when_no_opponent_riichi"), ".3f"),
+                _fmt(push.get("corr_with_danger"), "+.2f"),
             ]
         )
     if not rows:

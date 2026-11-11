@@ -11,3 +11,7 @@ debug-riichienv-with-mortal
 mjsoul-parser
 **/.ipynb_checkpoints
 .venv
+
+# Colab の準備（colab/setup.sh）の印と、本体の wheel
+.mj_setup_done
+dist/

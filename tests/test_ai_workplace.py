@@ -22,7 +22,7 @@ from riichienv.ai.features import Normalizer  # noqa: E402
 from riichienv.ai.lock import LockedError, RunLock  # noqa: E402
 
 from .conftest import cfg_of as small_cfg  # noqa: E402
-from .conftest import prepare, read_log  # noqa: E402
+from .conftest import fake_update, prepare, read_log  # noqa: E402
 
 cfg_of = partial(small_cfg, batch_decisions=200, save_every=1, snapshot_every=1, max_memory_gb=0.0, device="cpu")
 ARCH = ["--width", "32", "--layers", "1", "--heads", "2", "--ff", "64", "--batch-decisions", "200"]
@@ -57,7 +57,8 @@ def test_workplace_fields_are_defined_in_one_place_and_reset_to_defaults():
     assert reset.lr == 0.5  # 学習の設定は引き継ぐ
 
 
-def test_resume_uses_this_terminals_workplace_settings_not_saved_ones(tmp_path):
+def test_resume_uses_this_terminals_workplace_settings_not_saved_ones(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     run = prepare(tmp_path / "run")
     train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
     # 別の端末（GPU あり）で保存した、という形に書き換える
@@ -80,7 +81,8 @@ def test_resume_uses_this_terminals_workplace_settings_not_saved_ones(tmp_path):
     assert load_checkpoint(path)["state"]["updates"] == 3  # 3回の実行で、1回ずつ進んだ
 
 
-def test_start_is_recorded_on_every_process_start_and_save_records_commit(tmp_path):
+def test_start_is_recorded_on_every_process_start_and_save_records_commit(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     run = prepare(tmp_path / "run")
     train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
     assert load_checkpoint(os.path.join(run, "checkpoint.pt"))["commit"] == ckpt_mod.code_commit()
@@ -101,6 +103,7 @@ def test_to_cpu_moves_nested_tensors_and_keeps_the_rest():
 
 
 def test_save_calls_to_cpu_for_every_saved_file(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     calls = []
     real = ckpt_mod.to_cpu
     monkeypatch.setattr(ckpt_mod, "to_cpu", lambda o: calls.append(1) or real(o))
@@ -170,7 +173,8 @@ def test_same_host_lock_depends_on_whether_the_process_is_alive(tmp_path):
         pass
 
 
-def test_train_stops_on_lock_and_take_over_and_removes_lock_at_end(tmp_path):
+def test_train_stops_on_lock_and_take_over_and_removes_lock_at_end(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     run = prepare(tmp_path / "run")
     _write_lock(run, "other-pc", 123, minutes_ago=1)
     with pytest.raises(LockedError):
@@ -188,6 +192,7 @@ def test_train_stops_on_lock_and_take_over_and_removes_lock_at_end(tmp_path):
 
 
 def test_train_touches_lock_each_update_and_releases_on_errors(tmp_path, monkeypatch):
+    fake_update(monkeypatch, rss_gb=1.0)
     run = prepare(tmp_path / "run")
     touched = []
     real = lock_mod.RunLock.touch
@@ -204,7 +209,8 @@ def test_train_touches_lock_each_update_and_releases_on_errors(tmp_path, monkeyp
     assert lock_mod.read_lock(run) is None
 
 
-def test_outcome_checks_the_lock_but_evaluate_and_report_do_not(tmp_path):
+def test_outcome_checks_the_lock_but_evaluate_and_report_do_not(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     run = prepare(tmp_path / "run")
     train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
     _write_lock(run, "other-pc", 123, minutes_ago=1)
@@ -266,6 +272,7 @@ def test_git_archive_writes_commit_into_the_file(tmp_path):
 
 
 def test_resume_warns_when_commit_differs_and_not_otherwise(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     run = prepare(tmp_path / "run")
     monkeypatch.setattr(train_mod, "code_commit", lambda: "aaa")
     monkeypatch.setattr(ckpt_mod, "code_commit", lambda: "aaa")

@@ -59,3 +59,30 @@ def read_log(folder, name="log.jsonl"):
 def small_models(cfg: AiConfig | None = None):
     torch.manual_seed(0)
     return AiModels(cfg or cfg_of())
+
+
+def seeded_run(folder, cfg: AiConfig, updates: int, mixed: bool = False) -> str:
+    """学習を回さずに、更新 `updates` 回まで進んだ保存と、世代 1〜`updates` を置く。"""
+    from riichienv.ai import generations, train
+
+    run = prepare(folder, cfg, mixed)
+    trainer = train.Trainer(cfg, run, False, None, lambda *_: None)
+    trainer.state.updates = updates
+    for n in range(1, updates + 1):
+        generations.save_generation(run, trainer.models, n, cfg)
+    trainer.save()
+    return run
+
+
+def fake_update(monkeypatch, **fields) -> None:
+    """`Trainer.update_once` を偽物にする（対局も PPO も打たず、更新を1つ進め、log.jsonl に1行書いて返す）。"""
+    from riichienv.ai import train
+
+    def update_once(self, stop):
+        self.state.updates += 1
+        record = {"update": self.state.updates, "alerts": [], **fields}
+        train._append(self.log_path, record)
+        self.log(f"更新{self.state.updates}")
+        return record
+
+    monkeypatch.setattr(train.Trainer, "update_once", update_once)

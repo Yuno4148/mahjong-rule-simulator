@@ -321,9 +321,9 @@ RiichiEnv と同じく、`wasm-pack` で本体を WASM にし、`esbuild` で1�
 **学習を長く回すための取り決め（2026-11-10 追加。設計メモ10章にもとづく）**
 
 - 学習の安定：学習率 `lr` 1e-4・`epochs` 2。押し度の枝（`push_net`・`push_head`）だけ学習率を `lr × push_lr_scale`（0.1）にする。ミニバッチごとに、今の重みで方策の動いた量（approx_kl = mean((r - 1) - log r)）を測り、`target_kl`（0.02）を超えたら、そのミニバッチでは重みを動かさず、その回の更新をやめる。押し度は更新のたびに計算し直して勾配を流し、価値の勾配は押し度の枝に流さない。有利さの正規化は全体で行う。
-- メモリ（Mac mini はメモリ8GB を OS と分け合う）：学習では終わった対局を貯めない。東風戦・半荘戦の Game は、局を出したらその局の手番の記録を外す。評価・目標の判定・予測のデータ集めは、終わった対局を1つずつ集計する。更新ごとにメモリの使用量（`rss_gb`・`mps_allocated_gb`・`mps_driver_gb`）を記録し、「プロセス + MPS の確保量」が `max_memory_gb`（5.0）を超えたら、保存して止める。MPS では更新のたびに `empty_cache` を呼ぶ。
+- メモリ（Mac mini はメモリ8GB を OS と分け合う）：学習では終わった対局を貯めない。東風戦・半荘戦の Game は、局を出したらその局の手番の記録を外す。評価・目標の判定・予測のデータ集めは、終わった対局を1つずつ集計する。更新ごとにメモリの使用量（~~`rss_gb`・`mps_allocated_gb`・`mps_driver_gb`~~ `rss_gb`・`gpu`・`gpu_allocated_gb`・`gpu_reserved_gb`。2026-11-11 改訂）を記録し、~~「プロセス + MPS の確保量」~~ MPS はプロセス + GPU の確保量、CUDA はプロセスだけ（GPU のメモリは別にあるので記録だけ。2026-11-11 改訂）が `max_memory_gb`（5.0）を超えたら、保存して止める。~~MPS では更新のたびに `empty_cache` を呼ぶ。~~ GPU（MPS・CUDA）では更新のたびに `empty_cache` を呼ぶ（2026-11-11 改訂）。
 - 壊れたときの保険：損失か勾配のノルムが有限でなくなったら、重みを動かさず、保存を上書きせずに止める。RUN/snapshots/ に `snapshot_every`（50）更新ごとに番号つきの写しを残し、新しい `keep_snapshots`（20）個だけ持つ。Ctrl-C・SIGTERM では、今の更新が終わったところで保存して止まる。`--resume` では、log.jsonl と eval.jsonl から、保存の更新の番号より後の行を除く。
 - 評価：学習中の評価は、決まった山で席を回し、最も高いものを選ぶ。1局だけの対局（`eval_games` 512）と、東風戦・半荘戦（それぞれ `eval_multi_games` 128）を打ち、長さごとに記録する。
 - 山の番号：学習は `seed × 10^7 + 対局の番号`、学習中の評価は 10^12 から（東風戦・半荘戦は + 10^9）、目標の判定は 2×10^12 から（学習中の評価には使わない）、予測のモデルのデータ集めは 3×10^12 から。互いに重ならない（本体の seed は u64）。
-- 計算する場所：更新の場所（`device`）と、対局中の推論の場所（`rollout_device`。既定は "same"）を分けられる。分けたときは、推論用の重みの写しを更新のたびに写し直す。MPS と CPU の確かめは `python -m riichienv.ai.check_device`、記録のまとめは `python -m riichienv.ai.report`。
-- Mac mini で回す手順は、docs/ai_runbook_mac.md。
+- 計算する場所：更新の場所（`device`）と、対局中の推論の場所（`rollout_device`。既定は "same"）を分けられる。分けたときは、推論用の重みの写しを更新のたびに写し直す。~~MPS と CPU の確かめ~~ GPU（その計算機にある MPS か CUDA。2026-11-11 改訂）と CPU の確かめは `python -m riichienv.ai.check_device`、記録のまとめは `python -m riichienv.ai.report`。
+- Mac mini で回す手順は、~~docs/ai_runbook_mac.md~~ docs/ai_runbook.md（2026-11-11 改訂）。

@@ -1,7 +1,17 @@
-"""メモリの見張り。プロセスの使用量（RSS）と、MPS（Mac の GPU）の確保量を測る。
+"""メモリの見張り。プロセスの使用量（RSS）と、GPU（MPS か CUDA）の確保量を測る。
 
-M1 の Mac mini（メモリ8GB）は、OS とメモリを分け合う。何日も回してもメモリが増え続けないように、
-更新ごとに測って記録し、上限（設定の `max_memory_gb`）を超えたら保存して止める。
+GPU の種類は、その計算機にあるもの（CUDA があれば "cuda"、なければ MPS があれば "mps"、どちらもなければ None）で、
+作業場所（Mac・Colab・Linux）によらず同じ関数で扱う。
+
+- MPS（Mac）は、メモリを OS と分け合う（M1 の Mac mini はメモリ 8GB）。上限（設定の `max_memory_gb`）と比べる量は、
+  プロセスのメモリ + GPU の確保量（ドライバが確保している量）。
+- CUDA（Colab など）は、GPU のメモリが別にある。上限と比べる量はプロセスのメモリだけ。GPU のメモリは記録だけする。
+
+何日も回してもメモリが増え続けないように、更新ごとに測って記録し、上限を超えたら保存して止める。
+
+記録の名前：`rss_gb`、GPU を使うときだけ `gpu`（"mps"・"cuda"）、`gpu_allocated_gb`（テンソルの確保量）、
+`gpu_reserved_gb`（ドライバ・キャッシュが確保している量）。
+~~前の名前：`mps_allocated_gb`・`mps_driver_gb`~~（2026-11-11 改訂）。前の名前の記録も、読むときは同じ意味で扱う。
 """
 
 from __future__ import annotations
@@ -33,32 +43,71 @@ def mps_available() -> bool:
     return bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
 
 
-def mps_memory_gb() -> tuple[float, float]:
-    """(MPS で確保しているテンソルの量, ドライバが確保している量) を GB で返す。MPS がなければ (0, 0)。"""
-    if not mps_available():
-        return 0.0, 0.0
-    return torch.mps.current_allocated_memory() / GB, torch.mps.driver_allocated_memory() / GB
-
-
-def uses_mps(*devices) -> bool:
-    return any(torch.device(d).type == "mps" for d in devices)
-
-
-def empty_mps_cache() -> None:
+def gpu_kind() -> str | None:
+    """その計算機で使える GPU の種類。CUDA があれば "cuda"、なければ MPS があれば "mps"、どちらもなければ None。"""
+    if torch.cuda.is_available():
+        return "cuda"
     if mps_available():
+        return "mps"
+    return None
+
+
+def gpu_in_use(*devices) -> str | None:
+    """渡した場所のうち、GPU（"cuda"・"mps"）を使うものの種類。使わなければ None。"""
+    for d in devices:
+        kind = torch.device(d).type
+        if kind in ("cuda", "mps"):
+            return kind
+    return None
+
+
+def gpu_memory_gb(kind: str) -> tuple[float, float]:
+    """(確保しているテンソルの量, ドライバ・キャッシュが確保している量) を GB で返す。
+
+    MPS：current_allocated_memory・driver_allocated_memory。CUDA：memory_allocated・memory_reserved。
+    その GPU が使えなければ (0, 0)。
+    """
+    if kind == "mps" and mps_available():
+        return torch.mps.current_allocated_memory() / GB, torch.mps.driver_allocated_memory() / GB
+    if kind == "cuda" and torch.cuda.is_available():
+        return torch.cuda.memory_allocated() / GB, torch.cuda.memory_reserved() / GB
+    return 0.0, 0.0
+
+
+def empty_gpu_cache(kind: str | None) -> None:
+    """GPU の使っていない領域をドライバに返す（MPS は torch.mps、CUDA は torch.cuda）。"""
+    if kind == "mps" and mps_available():
         torch.mps.empty_cache()
+    elif kind == "cuda" and torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def usage(*devices) -> dict:
-    """記録に入れる値：`rss_gb` と、MPS を使うときだけ `mps_allocated_gb`・`mps_driver_gb`。"""
+    """記録に入れる値：`rss_gb` と、GPU を使うときだけ `gpu`・`gpu_allocated_gb`・`gpu_reserved_gb`。"""
     out = {"rss_gb": round(rss_gb(), 4)}
-    if uses_mps(*devices):
-        allocated, driver = mps_memory_gb()
-        out["mps_allocated_gb"] = round(allocated, 4)
-        out["mps_driver_gb"] = round(driver, 4)
+    kind = gpu_in_use(*devices)
+    if kind is not None:
+        allocated, reserved = gpu_memory_gb(kind)
+        out["gpu"] = kind
+        out["gpu_allocated_gb"] = round(allocated, 4)
+        out["gpu_reserved_gb"] = round(reserved, 4)
     return out
 
 
+def gpu_reserved_of(info: dict) -> float:
+    """記録の GPU の確保量（GB）。前の名前（`mps_driver_gb`）の記録も読む。なければ 0。"""
+    value = info.get("gpu_reserved_gb", info.get("mps_driver_gb", 0.0))
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def gpu_of(info: dict) -> str | None:
+    """記録の GPU の種類。前の名前（`mps_driver_gb` だけ）の記録は "mps"。"""
+    if info.get("gpu"):
+        return info["gpu"]
+    return "mps" if "mps_driver_gb" in info else None
+
+
 def total_gb(info: dict) -> float:
-    """上限と比べる量：プロセスのメモリ + MPS の確保量（ドライバが確保している量）。"""
-    return info["rss_gb"] + info.get("mps_driver_gb", 0.0)
+    """上限と比べる量。MPS：プロセスのメモリ + GPU の確保量（OS と分け合うため）。CUDA：プロセスのメモリだけ。"""
+    rss = info.get("rss_gb", 0.0)
+    return rss + (gpu_reserved_of(info) if gpu_of(info) == "mps" else 0.0)

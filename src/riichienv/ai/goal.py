@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
-from .config import AiConfig
+from .config import AiConfig, without_workplace
 from .evaluate import MODE_WEIGHTS, play_evaluation
 from .features import Normalizer
 from .models import AiModels
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--device", default=None, help="推論の場所（auto / mps / cpu / cuda。省略すると設定のとおり）")
     args = parser.parse_args(argv)
     payload = load_checkpoint(args.checkpoint or os.path.join(args.run, "checkpoint.pt"))
-    cfg = AiConfig.from_dict(payload["config"])
+    cfg = without_workplace(payload["config"])  # 作業場所の設定は、保存の値を使わない
     device = resolve_device(args.device) if args.device else resolve_rollout_device(cfg)
     if cfg.torch_threads > 0:
         torch.set_num_threads(cfg.torch_threads)

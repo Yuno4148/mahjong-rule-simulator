@@ -21,6 +21,7 @@ from riichienv.ai import train as train_mod  # noqa: E402
 from riichienv.ai.checkpoint import (  # noqa: E402
     TrainState,
     load_checkpoint,
+    resolve_device,
     restore,
     save_checkpoint,
 )
@@ -305,8 +306,10 @@ def test_resume_drops_log_and_eval_rows_after_saved_update(tmp_path):
             f.write(json.dumps({"update": 3}) + "\n" + json.dumps({"update": 4}) + "\n" + "{書きかけ")
     train_mod.train(cfg, run, resume=True, max_updates=1, log=lambda *_: None)
     for name in ("log.jsonl", "eval.jsonl"):
-        updates = [r["update"] for r in read_log(run, name)]
+        updates = [r["update"] for r in read_log(run, name) if "event" not in r]  # start などの出来事の行は除く
         assert updates == [1, 2, 3], (name, updates)  # 3 は再開後の新しい更新。番号は重ならない
+    starts = [r for r in read_log(run) if r.get("event") == "start"]
+    assert [r["update"] for r in starts] == [0, 2]  # 始めるたびの行。再開の行は、保存の更新（2）の位置
 
 
 # ---- B. メモリ ----
@@ -442,8 +445,8 @@ def test_samples_are_compact_arrays_and_accumulator_matches_exact():
 
 def test_memory_usage_keys_and_limit(tmp_path):
     info = memory.usage("cpu")
-    assert info["rss_gb"] > 0 and "mps_driver_gb" not in info
-    assert memory.total_gb({"rss_gb": 1.0, "mps_driver_gb": 0.5}) == 1.5
+    assert info["rss_gb"] > 0 and "gpu" not in info and "mps_driver_gb" not in info
+    assert memory.total_gb({"rss_gb": 1.0}) == 1.0
     cfg = cfg_of(max_memory_gb=0.001)
     run = prepare(tmp_path / "run", cfg)
     with pytest.raises(train_mod.MemoryLimitError):
@@ -458,7 +461,7 @@ def test_log_and_eval_records_have_the_new_fields(tmp_path):
     run = prepare(tmp_path / "run", cfg)
     lines = []
     train_mod.train(cfg, run, max_updates=2, log=lines.append)
-    rows = read_log(run)
+    rows = [r for r in read_log(run) if "event" not in r]
     needed = {
         "mean_score_delta",
         "mean_reward",
@@ -512,7 +515,7 @@ def test_rollout_copy_is_used_and_synced_when_places_differ(tmp_path, monkeypatc
         assert torch.equal(infer.state_dict()[k], v), k  # 更新のたびに写し直している
 
 
-def test_check_device_runs_on_cpu_only_and_skips_mps(tmp_path):
+def test_check_device_runs_on_cpu_only_and_skips_gpu(tmp_path):
     cfg = cfg_of(device="cpu", batch_decisions=200)
     run = prepare(tmp_path / "run", cfg)
     with open(os.path.join(run, "config.json"), "w", encoding="utf-8") as f:
@@ -522,12 +525,12 @@ def test_check_device_runs_on_cpu_only_and_skips_mps(tmp_path):
     assert z["ok"] and z["approx_kl"] < 1e-6 and z["clip_frac"] == 0.0
     e = check_device.check_evaluation(run, cfg, 4, log=lines.append)
     speed = check_device.check_speed(run, cfg, 1.0, log=lines.append)
-    if not memory.mps_available():
+    if memory.gpu_kind() is None:
         assert e == {"skipped": True}
         assert [s.get("skipped", False) for s in speed] == [False, True, True]
+        assert any("GPU がない" in line for line in lines)
     assert speed[0]["combo"] == "cpu/cpu" and speed[0]["decisions_per_sec"] > 0 and speed[0]["rss_gb_max"] > 0
-    assert any("MPS がない" in line for line in lines)
-    # コマンドとして：RUN に結果の JSON を残し、要点を出す。
+    # コマンドとして：RUN に結果の JSON（どの GPU を使ったかも）を残し、要点を出す。
     check_device.main(
         ["--run", run, "--seconds", "1", "--games", "4", "--device", "cpu", "--batch-decisions", "200"]
         + [
@@ -544,7 +547,85 @@ def test_check_device_runs_on_cpu_only_and_skips_mps(tmp_path):
         ]
     )
     with open(os.path.join(run, "check_device.json"), encoding="utf-8") as f:
-        assert json.load(f)["mps_available"] is memory.mps_available()
+        saved = json.load(f)
+    assert saved["gpu"] == memory.gpu_kind() and saved["gpu_available"] is (memory.gpu_kind() is not None)
+
+
+# ---- E2. GPU の種類（MPS・CUDA）。このクラウドには GPU がないので、torch の確かめを差し替えて調べる ----
+
+
+def _fake_gpus(monkeypatch, cuda: bool, mps: bool) -> None:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+
+
+def test_gpu_kind_prefers_cuda_then_mps_then_none(monkeypatch):
+    for cuda, mps, want in ((True, True, "cuda"), (True, False, "cuda"), (False, True, "mps"), (False, False, None)):
+        _fake_gpus(monkeypatch, cuda, mps)
+        assert memory.gpu_kind() == want
+        assert resolve_device("auto").type == (want or "cpu")
+        assert memory.gpu_in_use("cpu") is None
+
+
+def test_check_device_combos_follow_the_gpu(monkeypatch):
+    assert check_device.combos("cuda") == (("cpu", "cpu"), ("cuda", "cuda"), ("cpu", "cuda"))
+    assert check_device.combos("mps") == (("cpu", "cpu"), ("mps", "mps"), ("cpu", "mps"))
+    assert check_device.combos(None)[0] == ("cpu", "cpu")
+    # GPU がない計算機では、GPU の組み合わせは飛ばす（cpu/cpu の確かめは走る）
+    _fake_gpus(monkeypatch, False, False)
+    cfg = cfg_of(device="cpu", batch_decisions=200)
+    lines = []
+    monkeypatch.setattr(check_device, "_prepare", lambda *a, **k: None)
+    monkeypatch.setattr(check_device, "train", lambda *a, **k: None)
+    monkeypatch.setattr(check_device, "read_jsonl", lambda *_: [])
+    speed = check_device.check_speed("unused", cfg, 1.0, log=lines.append)
+    assert [s["combo"] for s in speed] == ["cpu/cpu", "gpu/gpu", "cpu/gpu"]
+    assert not speed[0].get("skipped") and all(s.get("skipped") for s in speed[1:])
+    assert any("GPU がないので飛ばした" in line for line in lines)
+
+
+def test_memory_records_gpu_names_and_limit_quantity(monkeypatch):
+    gb = memory.GB
+    # MPS：確保量とドライバの確保量。上限と比べる量は、プロセス + GPU の確保量
+    _fake_gpus(monkeypatch, False, True)
+    monkeypatch.setattr(torch.mps, "current_allocated_memory", lambda: int(1 * gb), raising=False)
+    monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: int(2 * gb), raising=False)
+    monkeypatch.setattr(memory, "rss_gb", lambda: 1.5)
+    info = memory.usage(torch.device("cpu"), torch.device("mps"))
+    assert info == {"rss_gb": 1.5, "gpu": "mps", "gpu_allocated_gb": 1.0, "gpu_reserved_gb": 2.0}
+    assert memory.total_gb(info) == pytest.approx(3.5)
+    # CUDA：memory_allocated・memory_reserved。上限と比べる量は、プロセスだけ（GPU は記録だけ）
+    _fake_gpus(monkeypatch, True, False)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: int(3 * gb))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: int(4 * gb))
+    info = memory.usage(torch.device("cuda"))
+    assert info == {"rss_gb": 1.5, "gpu": "cuda", "gpu_allocated_gb": 3.0, "gpu_reserved_gb": 4.0}
+    assert memory.total_gb(info) == pytest.approx(1.5)
+    # 前の名前の記録（mps_driver_gb）も、MPS として読める
+    assert memory.total_gb({"rss_gb": 1.0, "mps_driver_gb": 0.5}) == 1.5
+    assert memory.gpu_of({"rss_gb": 1.0, "mps_driver_gb": 0.5}) == "mps"
+
+
+def test_empty_gpu_cache_calls_the_right_backend(monkeypatch):
+    calls = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append("cuda"))
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: calls.append("mps"), raising=False)
+    _fake_gpus(monkeypatch, True, False)
+    memory.empty_gpu_cache(memory.gpu_in_use("cpu", "cuda"))
+    _fake_gpus(monkeypatch, False, True)
+    memory.empty_gpu_cache(memory.gpu_in_use("mps"))
+    memory.empty_gpu_cache(None)
+    assert calls == ["cuda", "mps"]
+
+
+def test_report_reads_old_and_new_memory_names():
+    old = {"update": 1, "rss_gb": 1.0, "mps_driver_gb": 3.5}  # 前の名前（docs/ai_handover/logs/ の形）
+    new_mps = {"update": 1, "rss_gb": 1.0, "gpu": "mps", "gpu_reserved_gb": 3.5}
+    new_cuda = {"update": 1, "rss_gb": 1.0, "gpu": "cuda", "gpu_reserved_gb": 30.0}
+    assert report.memory_total(old) == pytest.approx(4.5) == report.memory_total(new_mps)
+    assert report.memory_total(new_cuda) == pytest.approx(1.0)
+    assert "!M" in report.update_flags(old, 5.0) and "!M" in report.update_flags(new_mps, 5.0)
+    assert "!M" not in report.update_flags(new_cuda, 5.0)  # CUDA は GPU のメモリを上限と比べない
 
 
 # ---- F. 山の番号 ----

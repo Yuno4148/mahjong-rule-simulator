@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
-from .config import EVAL_MULTI_OFFSET, AiConfig
+from .config import EVAL_MULTI_OFFSET, AiConfig, without_workplace
 from .features import Normalizer
 from .game import GameResult
 from .models import AiModels
@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--device", default=None, help="推論の場所（auto / mps / cpu / cuda。省略すると設定のとおり）")
     args = parser.parse_args(argv)
     payload = load_checkpoint(args.checkpoint or os.path.join(args.run, "checkpoint.pt"))
-    cfg = AiConfig.from_dict(payload["config"])
+    cfg = without_workplace(payload["config"])  # 作業場所の設定は、保存の値を使わない
     if args.games is not None:
         cfg.eval_games = args.games
     if args.multi_games is not None:

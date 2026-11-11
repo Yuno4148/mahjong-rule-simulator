@@ -2,13 +2,14 @@
 
     python -m riichienv.ai.report --run RUN [--last 10]
 
-出力は文字だけの短い表で、そのまま貼り付けて報告できる（docs/ai_runbook_mac.md）。目安を外れた値には
+出力は文字だけの短い表で、そのまま貼り付けて報告できる（docs/ai_runbook.md）。目安を外れた値には
 `!` で始まる注意の印が付く（表の右端と、最後の「注意」の欄）：
 
 - `!P`：押し度の9割以上が端の1区画にある（更新ごとの記録では、0.05 未満か 0.95 超が9割以上。評価では、
   押し度の分布の両端の区画のどちらかが9割以上）。評価で3回続くと、注意の欄にも出す。
 - `!C`：clip_frac が 0.3 を超えている。3回の更新で続くと、注意の欄にも出す。
-- `!M`：メモリ（プロセス + MPS の確保量）が、設定の上限 `max_memory_gb` の8割を超えている。
+- `!M`：メモリ（MPS ならプロセス + GPU の確保量、CUDA ならプロセスだけ）が、上限 `max_memory_gb` の8割を超えている。
+- `!V`：再開のときの、保存と今のコードの版の違い（log.jsonl の commit_mismatch。注意の欄だけ）。
 - `!K`：打ち切りが、重みを1回も動かさないうちに起きている（steps が 0）。3回の更新で続くと、注意の欄にも出す。
 """
 
@@ -49,7 +50,10 @@ def _num(row: dict, key: str, default: float = float("nan")) -> float:
 
 
 def memory_total(row: dict) -> float:
-    return _num(row, "rss_gb", 0.0) + _num(row, "mps_driver_gb", 0.0)
+    """上限と比べる量（memory.total_gb と同じ）。前の名前（mps_driver_gb）の記録も読める。"""
+    gpu = row.get("gpu") or ("mps" if "mps_driver_gb" in row else None)
+    reserved = _num(row, "gpu_reserved_gb", _num(row, "mps_driver_gb", 0.0))
+    return _num(row, "rss_gb", 0.0) + (reserved if gpu == "mps" else 0.0)
 
 
 def update_flags(row: dict, max_memory_gb: float) -> list[str]:
@@ -133,7 +137,16 @@ def _eval_table(eval_rows: list[dict], last: int) -> list[str]:
 
 
 def _notes(updates: list[dict], eval_rows: list[dict], events: list[dict], max_mem: float) -> list[str]:
-    notes = [f"止まった記録（更新 {r['update']}）：{r['event']} {r.get('reason', '')}" for r in events]
+    notes = []
+    for r in events:
+        if r["event"] == "start":
+            continue  # 始めるたびの記録（端末の名前・作業場所の設定）。注意ではない
+        if r["event"] == "commit_mismatch":
+            notes.append(
+                f"!V コードの版が保存と違う（更新 {r['update']}）：保存 {r.get('saved_commit')}、今 {r.get('commit')}"
+            )
+        else:
+            notes.append(f"止まった記録（更新 {r['update']}）：{r['event']} {r.get('reason', '')}")
     edge_updates = [max(_num(r, "push_low_frac", 0.0), _num(r, "push_high_frac", 0.0)) >= EDGE_FRAC for r in updates]
     if _ends_with_run(edge_updates):
         notes.append(f"!P 押し度の9割以上が端にある状態が、直近 {RUN_LENGTH} 回の更新で続いている")

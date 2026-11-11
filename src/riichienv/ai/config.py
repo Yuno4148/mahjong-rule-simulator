@@ -19,7 +19,7 @@ class AiConfig:
     # --- 対局 ---
     game_mode: str = "4p-single"  # 段階1は本体の1局だけの対局
     rule: str = "tenhou"
-    n_envs: int = 64  # 同時に進める対局の数
+    n_envs: int = 64  # 同時に進める対局の数（作業場所の設定。WORKPLACE_FIELDS）
     reward_scale: float = 4.0  # 結果（素点の増減÷1000）をこれで割って価値の目標にする（機械4人の1局の標準偏差が約4.3）
 
     # --- PPO ---
@@ -45,7 +45,8 @@ class AiConfig:
     save_every: int = 10  # 何回の更新ごとに保存するか
     snapshot_every: int = 50  # 何回の更新ごとに番号つきの写し（RUN/snapshots/）を残すか（0なら残さない）
     keep_snapshots: int = 20  # 番号つきの写しを新しい方からいくつ残すか
-    max_memory_gb: float = 5.0  # 「プロセスのメモリ + MPS の確保量」がこれを超えたら、保存して止める（0なら使わない）
+    # メモリがこれを超えたら、保存して止める（0なら使わない）。MPS はプロセス + GPU の確保量、CUDA はプロセスだけ
+    max_memory_gb: float = 5.0
 
     # --- 山（seed）の範囲。互いに重ならない、離れた範囲に置く（`seed_ranges` と、そのテストを参照） ---
     # 学習の山は `seed × 10^7 + 対局の番号`（10^12 未満）。ほかは下の始まりから。本体の seed は u64。
@@ -82,13 +83,20 @@ class AiConfig:
         0  # 何回の更新ごとに今の重みを過去の重み（RUN/past.pt）として保存し直すか（0なら保存し直さない）
     )
 
-    # --- 計算 ---
-    device: str = "auto"  # 更新（学習）の場所。auto / mps / cpu / cuda
+    # --- 計算（作業場所の設定。WORKPLACE_FIELDS） ---
+    device: str = "auto"  # 更新（学習）の場所。auto（その端末にある GPU。なければ cpu） / mps / cpu / cuda
     rollout_device: str = "same"  # 対局中の推論の場所。"same" なら `device` と同じ
     torch_threads: int = 0  # 0なら PyTorch の既定
 
+    # --- 使用中の印（RUN/lock.json。作業場所の設定。WORKPLACE_FIELDS） ---
+    lock_timeout_min: float = 15.0  # 別の端末の印は、最後に更新してからこの分数が過ぎたら古いとみなして、始められる
+
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+    def workplace(self) -> dict[str, Any]:
+        """作業場所の設定の、今の値。"""
+        return {name: getattr(self, name) for name in WORKPLACE_FIELDS}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AiConfig:
@@ -99,6 +107,21 @@ class AiConfig:
     def load(cls, path: str) -> AiConfig:
         with open(path, encoding="utf-8") as f:
             return cls.from_dict(json.load(f))
+
+
+# 作業場所（端末）ごとに決める設定の項目。ここ1か所で決める。
+# 学習の設定（上の残り）は、保存の中の値を引き継ぐが、これらは引き継がない。再開のとき・保存を読むときは、
+# その端末で指定した値を使い、指定がなければ既定値を使う（device は auto で、その端末にある GPU を選ぶ）。
+WORKPLACE_FIELDS = ("device", "rollout_device", "torch_threads", "n_envs", "lock_timeout_min")
+
+
+def without_workplace(cfg: AiConfig | dict[str, Any]) -> AiConfig:
+    """保存の中の設定から、作業場所の設定を既定値に戻した設定を作る（別の端末で保存した値を引き継がないため）。"""
+    data = asdict(cfg) if isinstance(cfg, AiConfig) else dict(cfg)
+    defaults = AiConfig()
+    for name in WORKPLACE_FIELDS:
+        data[name] = getattr(defaults, name)
+    return AiConfig.from_dict(data)
 
 
 # 山（seed）の範囲。学習は `seed × TRAIN_SEED_STRIDE + 対局の番号`。

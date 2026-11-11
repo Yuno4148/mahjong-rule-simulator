@@ -116,7 +116,7 @@
 - `uv run` が本体を最適化ありで作り直すかどうかの確認。
 - check_device（MPS の3つの確かめ）の、本番の設定での実行。
 - 画面のテスト（`npm ci` と vitest）。
-- 手順書 docs/ai_runbook_mac.md の7章（所要時間）と8章（速さの目安）の測定値の入力。メモリの見張り方の章を、監査の判断に合わせて直すこと。
+- 手順書 ~~docs/ai_runbook_mac.md~~ docs/ai_runbook.md（2026-11-11 改訂） の7章（所要時間）と8章（速さの目安）の測定値の入力。メモリの見張り方の章を、監査の判断に合わせて直すこと。
 
 ## 5. 次にすること（前の司令役の案。利用者に確かめてから進める）
 
@@ -194,5 +194,5 @@
   - goal：目標の判定
   - check_device：計算する場所の確かめ
   - report：記録のまとめ
-- 使い方は、docs/ai_runbook_mac.md（書きかけ）と各ファイルの冒頭にある。
+- 使い方は、~~docs/ai_runbook_mac.md~~ docs/ai_runbook.md（2026-11-11 改訂）（書きかけ）と各ファイルの冒頭にある。
 - テスト：tests/test_ai_*.py。修正で足したテストは tests/test_ai_stability.py。

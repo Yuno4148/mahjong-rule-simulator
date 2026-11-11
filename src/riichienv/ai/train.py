@@ -16,6 +16,8 @@ RUN（リポジトリの外のフォルダ）に、次のファイルができ�
 - normalization.json：正規化の値　config.json：設定　checkpoint.pt：保存（再開に使う）
 - snapshots/：番号つきの写し（ckpt_更新の番号.pt。再開に使える完全な形。新しい `keep_snapshots` 個だけ残す）
 - outcome.pt：最終的なポイントの予測のモデル（段階2）　past.pt：相手に座らせる過去の重み（段階2）
+  （保存はどれも、テンソルを CPU に写して書く。どの端末でも読める）
+- lock.json：使用中の印（端末の名前・プロセスの番号・始めた時刻・最後に更新した時刻）。lock.py を参照
 - log.jsonl：更新ごとの記録（損失・approx_kl・押し度・1秒あたりの判断数・メモリなど）
 - eval.jsonl：評価の記録（1局だけの対局・東風戦・半荘戦ごと）。`python -m riichienv.ai.report --run RUN` で表にできる
 
@@ -23,8 +25,15 @@ RUN（リポジトリの外のフォルダ）に、次のファイルができ�
 - `--time-limit` の秒数・`--max-updates` の回数に達したら、保存して止まる。
 - Ctrl-C（SIGINT）か SIGTERM：印を立て、今の更新が終わったところで保存して止まる。2回目は、すぐに終わる。
 - 損失か勾配のノルムが有限でなくなったら、重みを動かさずに止まる（保存は上書きしない。終了コード 2）。
-- 「プロセスのメモリ + MPS の確保量」が `max_memory_gb` を超えたら、保存して止まる（終了コード 3）。
+- メモリが `max_memory_gb` を超えたら、保存して止まる（終了コード 3）。比べる量は、MPS ならプロセスのメモリ +
+  GPU の確保量、CUDA ならプロセスのメモリだけ（memory.py）。
 - `--resume` のとき、log.jsonl と eval.jsonl から、保存の更新の番号より後の行は取り除く。
+
+作業場所の設定（config.py の WORKPLACE_FIELDS：device・rollout_device・torch_threads・n_envs・lock_timeout_min）は、
+保存の中の値を使わない。`--resume` のときも、その端末で指定した値（なければ既定値）で動く。始めるたびに、
+どの値で動いたかを log.jsonl に1行（event: start。端末の名前を含む）で残す。再開のときは、保存のコード
+のコミット番号と今の番号を比べて、違えば警告する（event: commit_mismatch。止めない）。
+別の端末が使っている印（lock.json）があれば、始めずに止まる（終了コード 4。`--take-over` で外して始める）。
 """
 
 from __future__ import annotations
@@ -35,6 +44,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import sys
 import threading
 import time
@@ -45,16 +55,26 @@ import torch
 from . import memory
 from .checkpoint import (
     TrainState,
+    code_commit,
     load_checkpoint,
     prune_snapshots,
     resolve_device,
     resolve_rollout_device,
     restore,
     save_checkpoint,
+    save_cpu,
 )
-from .config import AiConfig, add_config_arguments, config_from_args, seed_ranges, train_seed_base
+from .config import (
+    AiConfig,
+    add_config_arguments,
+    config_from_args,
+    seed_ranges,
+    train_seed_base,
+    without_workplace,
+)
 from .evaluate import run_evaluations
 from .features import Normalizer
+from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .models import AiModels
 from .outcome import load_outcome
 from .ppo import NonFiniteError, make_optimizer, ppo_update, set_learning_rates
@@ -102,8 +122,8 @@ def truncate_jsonl(path: str, max_update: int) -> int:
 def _describe(record: dict, games: int) -> str:
     nan = float("nan")
     mem = f"メモリ {record['rss_gb']:.2f}GB"
-    if "mps_driver_gb" in record:
-        mem += f"+MPS {record['mps_driver_gb']:.2f}GB"
+    if memory.gpu_of(record):
+        mem += f"+GPU({memory.gpu_of(record)}) {memory.gpu_reserved_of(record):.2f}GB"
     return (
         f"更新 {record['update']}: 局 {games} 判断 {record.get('decisions', 0)} "
         f"損失 {record.get('loss', nan):.4f} 価値 {record.get('value_loss', nan):.4f} "
@@ -201,7 +221,8 @@ def _setup(cfg: AiConfig, out: str, resume: bool, normalization: str | None, log
     with open(os.path.join(out, "config.json"), "w", encoding="utf-8") as f:
         f.write(cfg.to_json())  # 再開のときも、今の設定（引数で上書きした値を含む）を書く
     models.eval()
-    return normalizer, device, models, optimizer, generator, rng, state
+    saved_commit = payload.get("commit") if payload else None
+    return normalizer, device, models, optimizer, generator, rng, state, saved_commit
 
 
 def _weights(cfg: AiConfig) -> tuple[float, float, float] | None:
@@ -212,9 +233,7 @@ def _weights(cfg: AiConfig) -> tuple[float, float, float] | None:
 
 
 def _save_past(path: str, models: AiModels) -> None:
-    tmp = path + ".tmp"
-    torch.save({"models": models.state_dict()}, tmp)
-    os.replace(tmp, path)
+    save_cpu({"models": models.state_dict()}, path)  # CPU に写して保存する（どの端末でも読める）
 
 
 def _stage2(cfg: AiConfig, out: str, models: AiModels, device, infer_models: AiModels, infer_device, log):
@@ -250,16 +269,25 @@ def _same_device(a: torch.device, b: torch.device) -> bool:
 class Trainer:
     """学習の1回の実行。`run()` が更新を繰り返し、止まる条件で保存して終わる。"""
 
-    def __init__(self, cfg: AiConfig, out: str, resume: bool, normalization: str | None, log):
-        self.cfg, self.out, self.log = cfg, out, log
+    def __init__(
+        self, cfg: AiConfig, out: str, resume: bool, normalization: str | None, log, lock: RunLock | None = None
+    ):
+        self.cfg, self.out, self.log, self.lock = cfg, out, log, lock
         self.ckpt_path = os.path.join(out, "checkpoint.pt")
         self.log_path = os.path.join(out, "log.jsonl")
         self.eval_path = os.path.join(out, "eval.jsonl")
         self.snap_dir = os.path.join(out, "snapshots")
         self.past_path = os.path.join(out, "past.pt")
-        self.normalizer, self.device, self.models, self.optimizer, self.generator, self.rng, self.state = _setup(
-            cfg, out, resume, normalization, log
-        )
+        (
+            self.normalizer,
+            self.device,
+            self.models,
+            self.optimizer,
+            self.generator,
+            self.rng,
+            self.state,
+            saved_commit,
+        ) = _setup(cfg, out, resume, normalization, log)
         # 対局中の推論の場所。更新の場所と違うときは、重みの写しを置き、更新のたびに写し直す。
         self.infer_device = resolve_rollout_device(cfg, self.device)
         self.split = not _same_device(self.infer_device, self.device)
@@ -288,6 +316,41 @@ class Trainer:
         )
         where = f"更新 {self.device}、推論 {self.infer_device}" if self.split else f"{self.device}"
         log(f"計算する場所：{where}、対局を同時に {cfg.n_envs} 局")
+        self._record_start(resume, saved_commit)
+
+    def _record_start(self, resume: bool, saved_commit: str | None) -> None:
+        """始めるたびに、どの値で動いたか（作業場所の設定・端末の名前など）を log.jsonl に1行残す。"""
+        commit = code_commit()
+        _append(
+            self.log_path,
+            {
+                "update": self.state.updates,
+                "event": "start",
+                "host": socket.gethostname(),
+                "pid": os.getpid(),
+                "resume": resume,
+                "workplace": self.cfg.workplace(),
+                "device": str(self.device),
+                "rollout_device": str(self.infer_device),
+                "gpu": memory.gpu_kind(),
+                "commit": commit,
+            },
+        )
+        if resume and saved_commit != commit:
+            msg = (
+                f"警告：保存のコードの版（{saved_commit}）と、今のコードの版（{commit}）が違う。"
+                "続きは動くが、同じコードで続けた学習とは言えない。同じ版で続けるなら、コードを合わせてやり直す"
+            )
+            self.log(msg)
+            _append(
+                self.log_path,
+                {
+                    "update": self.state.updates,
+                    "event": "commit_mismatch",
+                    "saved_commit": saved_commit,
+                    "commit": commit,
+                },
+            )
 
     def save(self, path: str | None = None) -> None:
         save_checkpoint(
@@ -318,8 +381,7 @@ class Trainer:
         t2 = time.time()
         if self.split:
             self.infer_models.load_state_dict(self.models.state_dict())
-        if memory.uses_mps(self.device, self.infer_device):
-            memory.empty_mps_cache()
+        memory.empty_gpu_cache(memory.gpu_in_use(self.device, self.infer_device))
         state.updates += 1
         state.games += len(games)
         state.decisions += sum(g.n_decisions() for g in games)
@@ -359,6 +421,11 @@ class Trainer:
         self.log(_describe(record, units))
         return record
 
+    def touch_lock(self) -> None:
+        """使用中の印の、最後に更新した時刻を新しくする。"""
+        if self.lock is not None:
+            self.lock.touch()
+
     def save_periodic(self) -> None:
         """設定の間隔で、過去の重み・保存・番号つきの写しを残す。"""
         cfg, n = self.cfg, self.state.updates
@@ -394,14 +461,16 @@ class Trainer:
                 ):
                     break
                 self.check_seeds()
+                self.touch_lock()
                 record = self.update_once(stop)
                 done_updates += 1
                 self.save_periodic()
+                self.touch_lock()
                 if cfg.max_memory_gb > 0 and memory.total_gb(record) > cfg.max_memory_gb:
-                    stop_reason = (
-                        f"メモリの上限 {cfg.max_memory_gb} GB を超えた（プロセス {record['rss_gb']:.2f} GB"
-                        f" + MPS {record.get('mps_driver_gb', 0.0):.2f} GB）"
-                    )
+                    detail = f"プロセス {record['rss_gb']:.2f} GB"
+                    if memory.gpu_of(record) == "mps":  # MPS は OS とメモリを分け合うので、足した量と比べている
+                        detail += f" + MPS {memory.gpu_reserved_of(record):.2f} GB"
+                    stop_reason = f"メモリの上限 {cfg.max_memory_gb} GB を超えた（{detail}）"
                     break
         self.save()
         self.log(f"保存した：{self.ckpt_path}（更新 {state.updates} 回）")
@@ -422,13 +491,16 @@ def train(
     max_updates: int | None = None,
     normalization: str | None = None,
     log=print,
+    take_over: bool = False,
 ) -> TrainState:
     """学習を回す。`time_limit`（秒）か `max_updates`（このプロセスでの更新の回数）、止める合図で止まり、保存する。
 
     損失か勾配のノルムが有限でなくなると `NonFiniteError`（保存せず）、メモリが上限を超えると
-    `MemoryLimitError`（保存してから）を投げる。
+    `MemoryLimitError`（保存してから）を投げる。使用中の印（lock.json）で始められないときは `LockedError`。
+    終わったとき（エラーを含む）は、印を外す。
     """
-    return Trainer(cfg, out, resume, normalization, log).run(time_limit, max_updates)
+    with RunLock(out, cfg.lock_timeout_min, take_over, log) as lock:
+        return Trainer(cfg, out, resume, normalization, log, lock).run(time_limit, max_updates)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -442,15 +514,22 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--config", default=None, help="設定の JSON ファイル")
     add_config_arguments(parser)
+    add_lock_argument(parser)
     args = parser.parse_args(argv)
     base = None
     if args.resume:
-        base = AiConfig.from_dict(load_checkpoint(os.path.join(args.out, "checkpoint.pt"))["config"])
+        # 作業場所の設定（device など）は、保存の値を使わず、この端末で指定した値（なければ既定値）を使う
+        base = without_workplace(load_checkpoint(os.path.join(args.out, "checkpoint.pt"))["config"])
     elif args.config:
         base = AiConfig.load(args.config)
     cfg = config_from_args(args, base)
     try:
-        train(cfg, args.out, args.resume, args.time_limit, args.max_updates, args.normalization)
+        train(
+            cfg, args.out, args.resume, args.time_limit, args.max_updates, args.normalization, take_over=args.take_over
+        )
+    except LockedError as e:
+        print(f"始めずに止まる：{e}", file=sys.stderr)
+        sys.exit(EXIT_LOCKED)
     except NonFiniteError:
         sys.exit(EXIT_NON_FINITE)
     except MemoryLimitError:

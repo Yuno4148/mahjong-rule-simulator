@@ -29,9 +29,10 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
-from .config import OUTCOME_SEED_STRIDE, AiConfig, add_config_arguments, config_from_args
+from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device, save_cpu
+from .config import OUTCOME_SEED_STRIDE, AiConfig, add_config_arguments, config_from_args, without_workplace
 from .features import OUTCOME_DIM, KyokuStart, Normalizer, outcome_features
+from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .models import AiModels
 from .runner import Actor, Runner, make_game_factory
 
@@ -185,9 +186,7 @@ def save_outcome(
         "normalizer": asdict(normalizer),
         "info": info or {},
     }
-    tmp = path + ".tmp"
-    torch.save(payload, tmp)
-    os.replace(tmp, path)
+    save_cpu(payload, path)  # どの端末でも読めるように、CPU に写して保存する
 
 
 def load_outcome(path: str, device="cpu") -> tuple[OutcomeModel, Normalizer, dict]:
@@ -247,10 +246,11 @@ def main(argv: list[str] | None = None) -> None:
         "--checkpoint", default=None, help="打ち手の重み（省略すると RUN/checkpoint.pt。なければ学んでいない重み）"
     )
     add_config_arguments(parser)
+    add_lock_argument(parser)
     args = parser.parse_args(argv)
     ckpt = args.checkpoint or os.path.join(args.run, "checkpoint.pt")
     payload = load_checkpoint(ckpt) if os.path.exists(ckpt) else None
-    base = AiConfig.from_dict(payload["config"]) if payload else None
+    base = without_workplace(payload["config"]) if payload else None  # 作業場所の設定は、保存の値を使わない
     cfg = config_from_args(args, base)
     norm_path = os.path.join(args.run, "normalization.json")
     if payload:
@@ -259,6 +259,15 @@ def main(argv: list[str] | None = None) -> None:
         normalizer = Normalizer.load(norm_path)
     else:
         raise SystemExit("正規化の値がない。先に `python -m riichienv.ai.normalize --out RUN` を実行する")
+    try:
+        # RUN/outcome.pt を書くので、使用中の印を確かめる（始めるときに置き、終わったら外す）
+        with RunLock(args.run, cfg.lock_timeout_min, args.take_over):
+            _build_and_save(args, cfg, payload, normalizer, ckpt)
+    except LockedError as e:
+        raise SystemExit(f"{e}\n（終了コード {EXIT_LOCKED}）") from e
+
+
+def _build_and_save(args, cfg: AiConfig, payload, normalizer: Normalizer, ckpt: str) -> None:
     if cfg.torch_threads > 0:
         torch.set_num_threads(cfg.torch_threads)
     device = resolve_device(cfg.device)

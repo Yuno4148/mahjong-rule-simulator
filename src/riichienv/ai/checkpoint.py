@@ -1,5 +1,8 @@
 """保存と再開。重み・最適化の状態・設定・正規化の値・コードのコミット番号・乱数の種・進んだ回数を、
-1つのファイルに保存する。途中で止めても、続きから再開できる（進行中の対局は保存しない）。"""
+1つのファイルに保存する。途中で止めても、続きから再開できる（進行中の対局は保存しない）。
+
+保存は、どの端末でも読める形にする：テンソルはすべて CPU に写してから保存し（`to_cpu`）、読むときは CPU に
+読んでから、今の端末の場所（モデル・最適化の部品のある場所）に写す。"""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import torch
 
+from . import memory
 from .config import AiConfig
 from .features import Normalizer
 from .models import AiModels
@@ -27,11 +31,7 @@ class TrainState:
 def resolve_device(name: str) -> torch.device:
     """設定の計算する場所（auto / mps / cpu / cuda）から、実際の場所を決める。"""
     if name == "auto":
-        if torch.cuda.is_available():
-            return torch.device("cuda")
-        if torch.backends.mps.is_available():
-            return torch.device("mps")
-        return torch.device("cpu")
+        return torch.device(memory.gpu_kind() or "cpu")
     return torch.device(name)
 
 
@@ -42,15 +42,50 @@ def resolve_rollout_device(cfg: AiConfig, device: torch.device | None = None) ->
     return resolve_device(cfg.rollout_device)
 
 
+def to_cpu(obj):
+    """入れ子の dict・list・tuple の中のテンソルを、すべて CPU に写す（保存のときに使う。ほかはそのまま）。"""
+    if isinstance(obj, torch.Tensor):
+        return obj.detach().cpu()
+    if isinstance(obj, dict):
+        return {k: to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(to_cpu(v) for v in obj)
+    return obj
+
+
+def save_cpu(obj, path: str) -> None:
+    """テンソルを CPU に写して、一時ファイルに書いてから置き換える（途中で止まっても、前の保存が壊れない）。"""
+    tmp = path + ".tmp"
+    torch.save(to_cpu(obj), tmp)
+    os.replace(tmp, path)
+
+
+COMMIT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_commit.txt")
+
+
+def archived_commit(path: str = COMMIT_FILE) -> str | None:
+    """`git archive` で作ったコード一式に、export-subst（.gitattributes）が書き込んだコミット番号。なければ None。"""
+    try:
+        with open(path, encoding="ascii") as f:
+            text = f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if len(text) == 40 and all(c in "0123456789abcdef" for c in text) else None  # noqa: PLR2004
+
+
 def code_commit() -> str:
-    """このコードのコミット番号（作業ツリーに未コミットの変更があれば末尾に -dirty）。"""
+    """このコードのコミット番号。git の作業ツリーなら git から（未コミットの変更があれば末尾に -dirty）。
+
+    git を使えない場所（`git archive` で展開したコード一式。Colab など）では、展開したときに入った
+    `_commit.txt`（`.gitattributes` の export-subst）から読む。どちらもだめなら "unknown"。
+    """
     here = os.path.dirname(os.path.abspath(__file__))
     try:
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True, check=True)
         dirty = subprocess.run(["git", "status", "--porcelain"], cwd=here, capture_output=True, text=True, check=True)
         return head.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+        return archived_commit() or "unknown"
 
 
 def save_checkpoint(
@@ -73,9 +108,7 @@ def save_checkpoint(
         "torch_generator": generator.get_state(),
         "numpy_rng": rng.bit_generator.state,
     }
-    tmp = path + ".tmp"
-    torch.save(payload, tmp)
-    os.replace(tmp, path)
+    save_cpu(payload, path)
 
 
 def prune_snapshots(folder: str, keep: int) -> list[str]:
@@ -88,6 +121,7 @@ def prune_snapshots(folder: str, keep: int) -> list[str]:
 
 
 def load_checkpoint(path: str) -> dict:
+    """保存を読む。テンソルは CPU に読む（今の端末の場所への移しは、`restore` の load_state_dict が行う）。"""
     return torch.load(path, map_location="cpu", weights_only=False)
 
 

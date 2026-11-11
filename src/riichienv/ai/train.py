@@ -19,7 +19,7 @@ PPO で更新し、そのデータを捨てる（終わった対局は貯めな�
     python -m riichienv.ai.normalize --out RUN        # 先に、正規化の値を測る（1回だけ）
     python -m riichienv.ai.train --out RUN [--time-limit 600] [--resume] [--設定の名前 値 ...]
 
-RUN の中のファイルと、止まり方（終了コード）は、docs/ai_runbook.md。
+RUN の中のファイルと、止まり方（終了コード）は、docs/ai_runbook.md の3章。
 
 画面の表示（設計メモ版161）：更新ごとは短い1行だけ。評価のたびに、report.py と同じ比べる表（評価の一覧と、
 10回ずつの平均）を出し、RUN/report.txt に書く。ほかの値は log.jsonl にだけ残す。

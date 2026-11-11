@@ -223,9 +223,28 @@ python -m riichienv.ai.train --out "$RUN" --resume --time-limit 21600 \
 
 ## 3. 止め方と再開
 
+**RUN の中のファイル**（2026-11-11 追加。`train.py` の冒頭から、この表に移した）
+
+| ファイル | 中身 |
+| --- | --- |
+| `normalization.json` | 正規化の値（2.1） |
+| `config.json` | 設定（再開のときも、今の設定で書き直す） |
+| `checkpoint.pt` | 保存（再開に使う） |
+| `snapshots/` | 番号つきの写し（`ckpt_更新の番号.pt`。再開に使える完全な形。新しい `keep_snapshots`（20）個だけ残す。3.3） |
+| `generations/` | 過去の世代の重み（`gen_更新の番号.pt`。新しい `gens_recent`（8）個と、古いものの一部だけ残す。4.2） |
+| `outcome.pt` | 最終的なポイントの予測のモデル（段階2。7章） |
+| `lock.json` | 使用中の印（端末の名前・プロセスの番号・始めた時刻・最後に更新した時刻。9.3） |
+| `log.jsonl` | 更新ごとの記録（損失・approx_kl・押し度・1秒あたりの判断数・メモリ・見張りの値・警報など） |
+| `eval.jsonl` | 評価の記録（1局だけの対局・東風戦・半荘戦ごと。4章） |
+| `report.txt` | 評価のたびに上書きする、比べる表（report と同じ表。4.1） |
+
+保存はどれも、テンソルを CPU に写して書く（どの端末でも読める）。
+
 ### 3.1 時間を決めて止める
 
 `--time-limit 秒` を付けると、その秒数が経った後の、最初の更新の区切りで、保存して止まる（更新1回に約 1 分かかるので、数十秒〜1分ほど長くなる）。
+
+`--max-updates 回数` を付けると、このプロセスで進める更新の回数が、その回数に達したところで、保存して止まる（2026-11-11 追加。再開をまたいだ合計ではない）。
 
 ```bash
 python -m riichienv.ai.train --out "$RUN" --resume --time-limit 21600 --device auto
@@ -455,3 +474,9 @@ goal は、東風戦と半荘戦の各 1 万回の結果が、`RUN/goal.jsonl` �
 1. `RUN` に、`(1)` や `コンフリクト` のような名前のファイルがないか見る（`ls "$RUN"`）。
 2. あったら、**学習を再開せずに止めて、報告する**。`RUN` は消さない。重複したファイルと、`lock.json`、`log.jsonl` の `event: start` の行（どの端末が、いつ始めたか）を送る。
 3. 自分で直すなら、`checkpoint.pt` と `(1)` のどちらが新しいかを `python -c "import torch;print(torch.load('<ファイル>', weights_only=False)['state'])"` で見て（`updates` が大きい方が進んでいる）、進んでいる方を `checkpoint.pt` にして、もう一方は別のフォルダに移す。迷うときは、`snapshots/` の番号つきの写し（3.3）から再開する。
+
+## 10. テストの走らせ方（2026-11-11 追加。コードを直す人向け）
+
+- 直すたびは、直した所だけ走らせる：`uv run --extra ai --no-sync pytest tests/test_ai_xxx.py -k 名前`。
+- コミットの前は、対局AIの速いテストをすべて：`pytest tests/test_ai_*.py`（遅い印 `slow` は、`pyproject.toml` の設定で既定では外れる）と ruff。
+- 節目（push の前、整理の1段の終わり）は、全体を遅い印も含めて：`pytest -m "slow or not slow" --durations=20`。

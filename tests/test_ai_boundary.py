@@ -120,7 +120,9 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize(
+    "name", [pytest.param(n, marks=() if n in ("single", "gens") else pytest.mark.slow) for n in CASES]
+)
 def test_one_update_uses_one_policy_only(name):
     weights, gens, mixed = CASES[name]
     runner = make_runner(weights, gens, mixed)
@@ -147,7 +149,7 @@ def test_one_update_uses_one_policy_only(name):
         assert seen_all == {LATEST}
 
 
-@pytest.mark.parametrize("n_envs", [8, 128])
+@pytest.mark.parametrize("n_envs", [8, pytest.param(128, marks=pytest.mark.slow)])
 @pytest.mark.parametrize("name", ["single", "gens"])
 def test_one_policy_only_for_any_number_of_envs(name, n_envs):
     weights, gens, mixed = CASES[name]
@@ -161,17 +163,31 @@ def test_one_policy_only_for_any_number_of_envs(name, n_envs):
         assert runner.last_pump["chosen"] >= 300
 
 
-def test_stop_discards_parked_games_and_logs_them(tmp_path):
-    cfg = cfg_of(mix_east=1.0, mix_single=0.0, mix_half=0.0, batch_decisions=100)
+@pytest.mark.slow  # (C) 段階2（東風戦）の通し
+def test_stop_discards_parked_games_and_logs_them_and_the_watch_values_are_recorded(tmp_path):
+    cfg = cfg_of(mix_east=1.0, mix_single=0.0, mix_half=0.0, batch_decisions=200, gen_every=1, latest_prob=0.4)
     folder = prepare(tmp_path / "run", cfg, mixed=True)
-    train_mod.train(cfg, folder, max_updates=3, log=lambda *_: None)
+    train_mod.train(cfg, folder, max_updates=2, log=lambda *_: None)
     with open(os.path.join(folder, "log.jsonl"), encoding="utf-8") as f:
         rows = [json.loads(x) for x in f if x.strip()]
     updates = [r for r in rows if "event" not in r]
-    assert all("finish_sec" in r and "parked" in r for r in updates)
+    assert len(updates) == 2 and all("finish_sec" in r and "parked" in r for r in updates)
     assert updates[-1]["parked"] > 0
     (d,) = [r for r in rows if r.get("event") == "parked_discarded"]
     assert d["count"] == updates[-1]["parked"]
+    for r in updates:  # 見張りの値
+        assert {"kyokus", "seats", "draw_rate", "zero_rate", "win_rate", "tenpai_rate", "deal_in_rate"} <= set(r)
+        assert {"riichi_rate", "calls_per_seat", "delta_latest", "delta_gen", "outcome_nmse", "alerts", "gens"} <= set(
+            r
+        )
+        assert r["seats"] >= r["kyokus"] > 0  # 更新に入った局の数と、記録した席の数
+        assert any(k.startswith("entropy_") for k in r)
+    assert updates[0]["gens"] == [] and updates[0]["delta_latest"] is None  # 過去の世代がまだない：混ざった卓がない
+    assert updates[-1]["gens"] == [1] and updates[-1]["gen_seats"] > 0 and updates[-1]["delta_gen"] is not None
+    assert (updates[-1]["games_total"], updates[-1]["decisions_total"]) > (
+        updates[0]["games_total"],
+        updates[0]["decisions_total"],
+    )
 
 
 def test_game_mode_east_without_mix_is_refused_at_start(tmp_path):
@@ -190,11 +206,11 @@ def test_warning_for_too_many_envs(tmp_path):
         assert any("警告：同時に進める対局が多い" in x for x in lines) == expect
 
 
-@pytest.mark.parametrize("gen_every", [0, 1])  # 世代なし／毎回の更新で世代を残す（相手に過去の世代が混ざる）
-def test_resume_gives_the_same_weights_as_running_straight(tmp_path, gen_every):
-    cfg = cfg_of(batch_decisions=200, device="cpu", gen_every=gen_every)
+@pytest.mark.slow  # (B) 世代を残す（更新2で世代1が相手に混ざる）。世代なしは、(A) と部品のテストに任せる
+def test_resume_gives_the_same_weights_as_running_straight(tmp_path):
+    cfg = cfg_of(batch_decisions=200, device="cpu", gen_every=1)
     results = []
-    for name, plan in (("straight", [4]), ("resumed", [2, 2])):
+    for name, plan in (("straight", [2]), ("resumed", [1, 1])):
         folder = prepare(tmp_path / name, cfg)
         for i, n in enumerate(plan):
             train_mod.train(cfg, folder, resume=i > 0, max_updates=n, log=lambda *_: None)
@@ -204,6 +220,7 @@ def test_resume_gives_the_same_weights_as_running_straight(tmp_path, gen_every):
         assert torch.equal(value, b["models"][key]), key
 
 
+@pytest.mark.slow
 def test_per_game_results_do_not_depend_on_n_envs():
     """同時に進める対局の数を変えても、決まった山の対局の結果（Segment ごとの結果）は変わらない（greedy）。"""
     got = []

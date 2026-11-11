@@ -4,12 +4,13 @@
 最終的なポイント（素点＋順位点。本体の `points()`）の見込みを出す。数層の全結合の小さなモデルで、
 東風戦と半荘戦を1つのモデルで扱う（残りの局数で見分ける）。
 
-学ばせるデータは、その時点の打ち手（学ぶ側1人と全ツッパの機械3人、席を回す）で、天鳳の東風戦と半荘戦を
-打たせた記録である。各局の始まりの時点の入力と、対局の終わりの実際の最終的なポイントの組を集め、
-4つの席それぞれから見た形にして使う（席を回した4通り）。
+学ばせるデータは、学習と同じ席の決め方（最新の重みと、RUN/generations の過去の世代の重みを混ぜる。
+`seating.decide_seats`）で、天鳳の東風戦と半荘戦を打たせた記録である。各局の始まりの時点の入力と、対局の終わりの
+実際の最終的なポイントの組を集め、4つの席それぞれから見た形にして使う（席を回した4通り）。
+~~学ぶ側1人と全ツッパの機械3人で打たせた記録~~（2026-11-11 改訂：学習の相手が自分と同じモデルになったため、
+予測のデータも同じ相手で集める）。
 
-段階2の間は固定する。作り直すときは、このコマンドをもう一度実行する（相手に過去の自分を混ぜ始める
-ときに作り直す）。
+段階2の間は固定する。作り直すときは、このコマンドをもう一度実行する。
 
     python -m riichienv.ai.outcome --run RUN [--games 20000] [--設定の名前 値 ...]
 
@@ -32,9 +33,11 @@ from torch import Tensor, nn
 from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device, save_cpu
 from .config import OUTCOME_SEED_STRIDE, AiConfig, add_config_arguments, config_from_args, without_workplace
 from .features import OUTCOME_DIM, KyokuStart, Normalizer, outcome_features
+from .generations import GenerationPool, list_generations, pick_generations
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .models import AiModels
 from .runner import Actor, Runner, make_game_factory
+from .seating import SeatContext
 
 
 class OutcomeModel(nn.Module):
@@ -97,20 +100,38 @@ def make_samples(games, normalizer: Normalizer, scale: float) -> tuple[np.ndarra
 
 
 def collect_games(
-    models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, games: int, seed_base: int, log=print
+    models: AiModels,
+    cfg: AiConfig,
+    normalizer: Normalizer,
+    device,
+    games: int,
+    seed_base: int,
+    log=print,
+    update: int = 0,
+    gens: dict[int, AiModels] | None = None,
 ) -> list[Collected]:
     """現在の打ち手で、東風戦と半荘戦を `games` 局打たせ、`Collected`（局の始まりの状態と最終的なポイント）を返す。
 
-    終わった対局の Game は貯めない（1つ終わるごとに、要るものだけを取り出す）。"""
+    席の決め方は学習と同じ（`mixed=True`）：`gens`（{世代の番号: モデル}）があれば、最新の重みに混ぜる。なければ
+    4席とも最新。終わった対局の Game は貯めない（1つ終わるごとに、要るものだけを取り出す）。"""
     generator = torch.Generator().manual_seed(cfg.outcome_seed)
     models.eval()
     weights = (0.0, cfg.outcome_east_ratio, 1.0 - cfg.outcome_east_ratio)
+    ctx = SeatContext(update, tuple(sorted(gens or {})))
     factory = make_game_factory(
-        cfg, normalizer, seed_base, total=games, weights=weights, keep_turns=False, keep_samples=False
+        cfg,
+        normalizer,
+        seed_base,
+        total=games,
+        weights=weights,
+        keep_turns=False,
+        keep_samples=False,
+        mixed=True,
+        ctx=ctx,
     )
     collected: list[Collected] = []
     runner = Runner(
-        Actor(models, device, generator, greedy=False),
+        Actor(models, device, generator, greedy=False, gens=gens),
         min(cfg.n_envs, games),
         factory,
         on_game=lambda g: collected.append(Collected(g.seed, list(g.starts), list(g.final_abs))),
@@ -210,13 +231,18 @@ def build_outcome(
     games: int | None = None,
     log=print,
     infer_device=None,
+    update: int = 0,
+    gens: dict[int, AiModels] | None = None,
 ) -> tuple[OutcomeModel, dict]:
     """データを集めて、予測のモデルを作る。返り値は、(モデル, 記録)。
 
-    `models` は推論の場所（`infer_device`。なければ `device`）に置いてあるもの。予測のモデルの学習は `device`。
+    `models` と `gens` は推論の場所（`infer_device`。なければ `device`）に置いてあるもの。
+    予測のモデルの学習は `device`。
     """
     games = games if games is not None else cfg.outcome_games
-    ended = collect_games(models, cfg, normalizer, infer_device or device, games, outcome_seed_base(cfg), log)
+    ended = collect_games(
+        models, cfg, normalizer, infer_device or device, games, outcome_seed_base(cfg), log, update=update, gens=gens
+    )
     x, y = make_samples(ended, normalizer, cfg.outcome_scale)
     # 検証は、対局の単位で取り分ける（同じ対局の4つの席の形が学習と検証にまたがらないように）。
     n_val_games = int(len(ended) * cfg.outcome_val_ratio)
@@ -274,12 +300,22 @@ def _build_and_save(args, cfg: AiConfig, payload, normalizer: Normalizer, ckpt: 
     infer_device = resolve_rollout_device(cfg, device)
     torch.manual_seed(cfg.seed)
     models = AiModels(cfg).to(infer_device)
+    update, gens = 0, {}
     if payload:
         models.load_state_dict(payload["models"])
-        print(f"打ち手の重み：{ckpt}（更新 {payload['state']['updates']} 回）")
+        update = payload["state"]["updates"]
+        print(f"打ち手の重み：{ckpt}（更新 {update} 回）")
+        # 学習と同じ決め方で、残してある世代（保存の更新より新しいものは使わない）から選んで混ぜる
+        chosen = pick_generations(cfg, update + 1, list_generations(args.run))
+        if chosen:
+            pool = GenerationPool(args.run, lambda: AiModels(cfg).to(infer_device).eval(), len(chosen))
+            gens = pool.load(chosen)
+            print(f"相手に混ぜる過去の世代：{list(chosen)}")
     else:
         print("打ち手の重み：学んでいない重み")
-    model, info = build_outcome(models, cfg, normalizer, device, args.games, infer_device=infer_device)
+    model, info = build_outcome(
+        models, cfg, normalizer, device, args.games, infer_device=infer_device, update=update, gens=gens
+    )
     os.makedirs(args.run, exist_ok=True)
     save_outcome(os.path.join(args.run, "outcome.pt"), model, cfg, normalizer, info)
     with open(os.path.join(args.run, "outcome.json"), "w", encoding="utf-8") as f:

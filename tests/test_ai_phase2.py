@@ -19,6 +19,7 @@ from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.outcome import OutcomeModel, collect_games, fit, load_outcome, make_samples, save_outcome  # noqa: E402
 from riichienv.ai.ppo import make_optimizer, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
+from riichienv.ai.seating import SeatContext  # noqa: E402
 
 CFG = AiConfig(
     width=32,
@@ -47,10 +48,11 @@ def small_outcome():
     return OutcomeModel.from_config(CFG)
 
 
-def play_multi(weights, n, seed=0, need_outcome=True, use_past=False, past=None, keep_turns=True):
+def play_multi(weights, n, seed=0, need_outcome=True, keep_turns=True, mixed=False, gens=None):
     models = small_models()
-    actor = Actor(models, "cpu", torch.Generator().manual_seed(seed), False, outcome=small_outcome(), past=past)
-    factory = make_game_factory(CFG, NORM, seed, n, weights, need_outcome, use_past, keep_turns)
+    actor = Actor(models, "cpu", torch.Generator().manual_seed(seed), False, outcome=small_outcome(), gens=gens)
+    ctx = SeatContext(1, tuple(gens or ()))
+    factory = make_game_factory(CFG, NORM, seed, n, weights, need_outcome, keep_turns, mixed=mixed, ctx=ctx)
     runner = Runner(actor, 4, factory)
     return runner, runner.pump()
 
@@ -104,14 +106,16 @@ def test_mixed_training_updates_run():
     factory = make_game_factory(CFG, NORM, 0, None, (1.0, 1.0, 1.0), need_outcome=True)
     runner = Runner(actor, 8, factory)
     rng = np.random.default_rng(0)
+    seen = []
     for _ in range(2):
         units = runner.pump(decisions_target=300)
         assert units
+        seen += units
         info = ppo_update(models, opt, units, CFG, "cpu", rng)
         assert np.isfinite(info["loss"])
-    # 1局だけの対局（Game）も、東風戦・半荘戦の局（Segment）も混ざる。
-    kinds = {type(u).__name__ for u in units}
-    assert kinds <= {"Game", "Segment"}
+    # 1局だけの対局も、東風戦・半荘戦も、学習のデータは局と席ごとの Segment だけ。
+    assert {type(u).__name__ for u in seen} == {"Segment"}
+    assert {u.scale_key for u in seen} == {"reward_scale", "final_reward_scale"}
 
 
 def test_goal_evaluation_small():
@@ -127,18 +131,3 @@ def test_goal_evaluation_small():
     s = goal_stats([1.0, 2.0, 3.0, 4.0])
     assert s["points_mean"] == 2.5 and s["lower_above_zero"]
     assert not goal_stats([-1.0, 1.0, -1.0, 1.0])["lower_above_zero"]
-
-
-def test_games_play_with_past_self_opponents():
-    cfg = AiConfig(**{**CFG.__dict__, "past_self": True, "past_self_prob": 1.0})
-    past = small_models()
-    actor = Actor(small_models(), "cpu", torch.Generator().manual_seed(0), False, outcome=small_outcome(), past=past)
-    factory = make_game_factory(cfg, NORM, 0, 3, (0.0, 1.0, 0.0), need_outcome=True, use_past=True)
-    games = [factory(i) for i in range(3)]
-    assert all(len(g.shadows) == 3 for g in games)
-    runner = Runner(actor, 3, factory)
-    runner.pump()
-    assert len(runner.ended) == 3 and all(g.result is not None for g in runner.ended)
-    # 切ると、全ツッパの機械だけの相手になる。
-    off = make_game_factory(cfg, NORM, 0, 1, (0.0, 1.0, 0.0), use_past=False)(0)
-    assert off.shadows == {}

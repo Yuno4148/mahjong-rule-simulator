@@ -46,7 +46,7 @@ from riichienv.ai.features import (  # noqa: E402
     ROUND_WIND,
     Normalizer,
 )
-from riichienv.ai.game import Game, GameResult, Samples, Turn  # noqa: E402
+from riichienv.ai.game import Game, GameResult, Samples, Seat, Turn  # noqa: E402
 from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.outcome import (  # noqa: E402
     OutcomeModel,
@@ -261,7 +261,7 @@ def test_sigint_saves_and_second_signal_exits_at_once(tmp_path):
     old = signal.getsignal(signal.SIGINT)
 
     def log_then_signal(line):
-        if line.startswith("更新 1:"):
+        if line.startswith("更新1 "):
             os.kill(os.getpid(), signal.SIGINT)
 
     state = train_mod.train(cfg, run, max_updates=50, log=log_then_signal)
@@ -285,7 +285,7 @@ def test_sigint_saves_and_second_signal_exits_at_once(tmp_path):
     run3 = prepare(tmp_path / "run3", cfg)
 
     def log_twice(line):
-        if line.startswith("更新 1:"):
+        if line.startswith("更新1 "):
             os.kill(os.getpid(), signal.SIGINT)
             os.kill(os.getpid(), signal.SIGINT)
 
@@ -335,8 +335,7 @@ def test_mixed_training_does_not_accumulate_ended_games_or_turns(tmp_path, monke
 
     def spy_ppo(models, optimizer, games, *a, **k):
         batch_turns = sum(len(g.turns) for g in games)
-        batch_games = sum(isinstance(g, Game) for g in games)  # 1局だけの対局は、Game 自身が更新のデータ
-        live.append((count_live(Game) - batch_games, count_live(Turn), batch_turns))
+        live.append((count_live(Game), count_live(Turn), batch_turns))
         return orig_ppo(models, optimizer, games, *a, **k)
 
     monkeypatch.setattr(train_mod, "Runner", Spy)
@@ -361,12 +360,12 @@ def test_multi_game_drops_turns_after_segment_and_releases():
     game = Game(3, 3, NORM, "4p-half", "tenhou", need_outcome=True)
     pumped = []
     runner = Runner(actor, 1, lambda i: game if i == 0 else None, keep_ended=True)
-    # 1つの局が終わるたびに、Game の側の手番の記録は空になっている（Segment が持つ）。
+    # 1つの局が終わるたびに、席の手番の記録は空になっている（Segment が持つ）。
     orig = Runner._drain
 
     def drain(self, g, done):
         if g.outbox:
-            assert g.turns == [] and g._seg_start == 0
+            assert all(s.turns == [] for s in g.seats.values())
             pumped.extend(g.outbox)
         return orig(self, g, done)
 
@@ -377,7 +376,7 @@ def test_multi_game_drops_turns_after_segment_and_releases():
         Runner._drain = orig
     assert pumped and sum(len(s.turns) for s in pumped) > 0
     (ended,) = runner.ended
-    assert ended.turns == [] and ended.outbox == [] and ended.shadows == {}
+    assert ended.seats == {} and ended.outbox == []
     assert ended.result is not None and ended.final_abs and ended.starts  # 要る結果だけ残る
     assert len(ended.rewards) == len(ended.starts)
 
@@ -485,8 +484,10 @@ def test_log_and_eval_records_have_the_new_fields(tmp_path):
     for mode in ("east", "half"):
         assert ev[mode]["games"] == 2 and "points_mean" in ev[mode] and "points_stderr" in ev[mode]
         assert {"push_low_frac", "push_high_frac"} <= set(ev[mode]["push"])
-    assert any("評価 東風戦" in line for line in lines) and any("評価 半荘戦" in line for line in lines)
-    assert any("評価 1局だけ" in line for line in lines)
+    # 評価のたびに、比べる表が出る（更新の行の間に評価の行がはさまらない）
+    assert any("評価（全ツッパの機械3人が相手）" in line for line in lines)
+    assert any("学習中（10回ずつの平均）" in line for line in lines)
+    assert not any(line.startswith("  評価 ") for line in lines)
     # 東風戦・半荘戦を打たない設定
     out = run_evaluations(AiModels(cfg), cfg_of(eval_games=2, eval_multi_games=0), NORM, "cpu")
     assert set(out) == {"single", "seconds"}
@@ -683,23 +684,23 @@ class LoggedGame(Game):
 def test_lost_call_does_not_force_a_stale_discard():
     # seed 47・学ぶ側は席3：学ぶ側のチーなどが、他家のポン・大明槓に負ける局面がある（探して見つけた seed）。
     lost, won, forced = [], [], []
-    orig_settle, orig_forced = Game._settle_call, Game._forced_discard
+    orig_settle, orig_forced = Seat._settle_call, Seat._forced_discard
 
     def settle(self, obs):
         before = self._pending_call[1]
         orig_settle(self, obs)
-        (won if len(obs.melds[self.learner]) > before else lost).append(self.seed)
+        (won if len(obs.melds[self.index]) > before else lost).append(self.index)
 
     def forced_discard(self, legal):
-        forced.append(self.seed)
+        forced.append(self.index)
         return orig_forced(self, legal)
 
-    Game._settle_call, Game._forced_discard = settle, forced_discard
+    Seat._settle_call, Seat._forced_discard = settle, forced_discard
     try:
         game = LoggedGame(47, 3, NORM)
         Runner(CallActor(), 1, lambda i: game if i == 0 else None).pump()
     finally:
-        Game._settle_call, Game._forced_discard = orig_settle, orig_forced
+        Seat._settle_call, Seat._forced_discard = orig_settle, orig_forced
     assert lost, "他家に負けた鳴きの場面が見つからなかった（seed を探し直す）"
     claims = [e for e in game.mjai if e["type"] in ("chi", "pon", "daiminkan") and e["actor"] == 3]
     # 鳴いた回数は、成立したものだけ。成立した鳴きごと（大明槓を除く）に、自動の打牌が1回。
@@ -712,13 +713,13 @@ def test_settle_call_drops_the_remembered_tile_when_meld_count_did_not_grow():
         def __init__(self, melds):
             self.melds = [melds] * 4
 
-    g = Game(0, 0, NORM)
+    g = Seat(0, NORM)
     g._pending_call = (42, 1)
     g._settle_call(Obs([object()]))  # 副露が増えていない
-    assert g._pending_discard is None and g._calls == 0 and g._pending_call is None
+    assert g._pending_discard is None and g.calls == 0 and g._pending_call is None
     g._pending_call = (42, 1)
     g._settle_call(Obs([object(), object()]))  # 増えた：成立
-    assert g._pending_discard == 42 and g._calls == 1 and g._kyoku_calls == 1
+    assert g._pending_discard == 42 and g.calls == 1
 
 
 # ---- I. 軽微な点 ----

@@ -1,15 +1,22 @@
 """学習（段階1：本体の1局だけの対局。段階2：東風戦・半荘戦を混ぜる）。
 
-学ぶ側は1席、残りの3席は全ツッパの機械。席は対局ごとに回る。1つのプロセスで多くの対局を同時に進め、
-この回に打った判断が一定の量（`batch_decisions`）に届いたら、新しい局を始めず、打ちかけの局を今の重みで打ち終えて
-から PPO で更新し、そのデータを捨てる（終わった対局は貯めない）。1回の更新で使う局は、すべて同じ重みで打つ。
-東風戦・半荘戦の対局は、局の区切りで止めて、更新の後に次の局から続ける（止めた対局は、止めるとき保存せずに捨てる）。
+学習の相手は、自分と同じモデル（設計メモ版160）。4席とも同じモデルが打ち、各席に最新の重みか過去の世代の重みを
+混ぜて座らせる（`seating.decide_seats`。対局ごとに1席は必ず最新。残りの3席は、局の始まりごとに、確率 `latest_prob`
+で最新、そうでなければその更新の世代から選ぶ。過去の世代がまだなければ4席とも最新）。最新の重みの席の判断は、
+すべて学習のデータ（`Segment`。局と席ごと）になり、過去の世代の席の判断は使わない。~~学ぶ側1席と全ツッパの機械3席~~
+（2026-11-11 改訂）。1つのプロセスで多くの対局を同時に進め、最新の重みの席が打った判断が一定の量
+（`batch_decisions`。記録した全席の合計）に届いたら、新しい局を始めず、打ちかけの局を今の重みで打ち終えてから
+PPO で更新し、そのデータを捨てる（終わった対局は貯めない）。1回の更新で使う局は、すべて同じ重み（最新の重みと、
+その更新の世代）で打つ。東風戦・半荘戦の対局は、局の区切りで止めて、更新の後に次の局から続ける（止めた対局は、止めるとき保存せずに捨てる）。
+
+世代：`gen_every` 回の更新ごとに、更新を終えた重みを RUN/generations/gen_<更新の番号8桁>.pt に残す（`generations.py`）。
+更新の始めに、残した世代から `gens_per_update` 個を選び（設定の seed と更新の番号だけで決まる）、
+その更新の間は変えない。
 
 段階2は、設定の `mix_east`・`mix_half`（と `mix_single`）で対局の長さの割合を決める（既定は1局だけが100%で
 段階1）。東風戦・半荘戦は対局の終わりまで続くが、学習のデータは終わった局の単位で集める。局の結果は、
 局の前後の最終的なポイントの予測の差（予測のモデル RUN/outcome.pt は、先に
-`python -m riichienv.ai.outcome --run RUN` で作る。段階2の間は固定）。`--past-self true` で、相手の席に
-過去の自分（RUN/past.pt の重み）が座る。
+`python -m riichienv.ai.outcome --run RUN` で作る。段階2の間は固定）。
 
     python -m riichienv.ai.normalize --out RUN        # 先に、正規化の値を測る（1回だけ）
     python -m riichienv.ai.train --out RUN [--time-limit 600] [--resume] [--設定の名前 値 ...]
@@ -17,11 +24,17 @@
 RUN（リポジトリの外のフォルダ）に、次のファイルができる。
 - normalization.json：正規化の値　config.json：設定　checkpoint.pt：保存（再開に使う）
 - snapshots/：番号つきの写し（ckpt_更新の番号.pt。再開に使える完全な形。新しい `keep_snapshots` 個だけ残す）
-- outcome.pt：最終的なポイントの予測のモデル（段階2）　past.pt：相手に座らせる過去の重み（段階2）
+- outcome.pt：最終的なポイントの予測のモデル（段階2）
+- generations/：過去の世代の重み（gen_更新の番号.pt。新しい `gens_recent` 個と、古いものの一部だけ残す）
+  ~~past.pt：相手に座らせる過去の重み~~（2026-11-11 改訂：世代の仕組みに置き換えた）
   （保存はどれも、テンソルを CPU に写して書く。どの端末でも読める）
 - lock.json：使用中の印（端末の名前・プロセスの番号・始めた時刻・最後に更新した時刻）。lock.py を参照
-- log.jsonl：更新ごとの記録（損失・approx_kl・押し度・1秒あたりの判断数・メモリなど）
+- log.jsonl：更新ごとの記録（損失・approx_kl・押し度・1秒あたりの判断数・メモリ・見張りの値（monitor.py）・警報など）
 - eval.jsonl：評価の記録（1局だけの対局・東風戦・半荘戦ごと）。`python -m riichienv.ai.report --run RUN` で表にできる
+- report.txt：評価のたびに上書きする、比べる表（report.py と同じ表。テキスト）
+
+画面の表示（設計メモ版161）：更新ごとは短い1行だけ。評価のたびに、report.py と同じ比べる表（評価の一覧と、
+10回ずつの平均）を出し、RUN/report.txt に書く。ほかの値は log.jsonl にだけ残す。
 
 止まり方：
 - `--time-limit` の秒数・`--max-updates` の回数に達したら、保存して止まる。
@@ -56,7 +69,7 @@ import time
 import numpy as np
 import torch
 
-from . import memory
+from . import generations, memory, report
 from .checkpoint import (
     TrainState,
     code_commit,
@@ -66,7 +79,6 @@ from .checkpoint import (
     resolve_rollout_device,
     restore,
     save_checkpoint,
-    save_cpu,
 )
 from .config import (
     AiConfig,
@@ -80,9 +92,11 @@ from .evaluate import run_evaluations
 from .features import Normalizer
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .models import AiModels
+from .monitor import summarize_segments
 from .outcome import load_outcome
 from .ppo import NonFiniteError, make_optimizer, ppo_update, set_learning_rates
 from .runner import Actor, Runner, make_game_factory
+from .seating import SeatContext
 
 ENV_DECISIONS = 7.5  # 打ち終える段階で、1局あたり平均してこれだけ判断が増える（設計メモ版158の見積もり）
 WARN_ENV_RATIO = 0.15  # n_envs × ENV_DECISIONS が目安のこの割合を超えたら警告する
@@ -125,40 +139,27 @@ def truncate_jsonl(path: str, max_update: int) -> int:
     return dropped
 
 
-def _describe(record: dict, games: int) -> str:
+LINE_WIDTH = 68  # 更新ごとの1行の、表示の幅の上限の目安（全角を2として数える。以前の約 230 字に比べて短い）
+
+
+def _describe(record: dict) -> str:
+    """更新ごとの1行：更新の番号・学習中の素点・kl・clip・打ち切り・押し度・判断/秒・メモリ。
+    ほかの値は log.jsonl にだけ残す。
+
+    素点は、混ざった卓での最新の席の素点の増減÷1000（混ざった卓がなければ、全体の平均）。
+    """
     nan = float("nan")
-    mem = f"メモリ {record['rss_gb']:.2f}GB"
-    if memory.gpu_of(record):
-        mem += f"+GPU({memory.gpu_of(record)}) {memory.gpu_reserved_of(record):.2f}GB"
+    score = record.get("delta_latest")
+    if score is None:
+        score = record["mean_score_delta"]
+    mem = memory.total_gb(record)
+    kl = f"{record.get('final_approx_kl', nan):.4f}".lstrip("0")
+    clip = f"{record.get('final_clip_frac', nan):.2f}".lstrip("0")
+    push = f"{record.get('push_mean', nan):.3f}".lstrip("0")
+    stop = "あり" if record.get("early_stop") else "なし"
     return (
-        f"更新 {record['update']}: 局 {games} 判断 {record.get('decisions', 0)} "
-        f"損失 {record.get('loss', nan):.4f} 価値 {record.get('value_loss', nan):.4f} "
-        f"エントロピー {record.get('entropy', nan):.3f} "
-        f"kl {record.get('final_approx_kl', nan):.4f} clip {record.get('final_clip_frac', nan):.2f} "
-        f"打ち切り {'あり' if record.get('early_stop') else 'なし'}（{record.get('steps', 0)}歩） "
-        f"押し度 {record.get('push_mean', nan):.3f}（端 {record.get('push_low_frac', nan):.2f}/"
-        f"{record.get('push_high_frac', nan):.2f}） "
-        f"素点増減 {record['mean_score_delta']:.2f} 報酬 {record['mean_reward']:.3f} "
-        f"[{record['decisions_per_sec']:.0f} 判断/秒 {record['games_per_sec']:.1f} 局/秒 "
-        f"打ち終え {record.get('finish_sec', 0.0):.1f} 秒 止めた対局 {record.get('parked', 0)} "
-        f"更新 {record['update_sec']:.0f} 秒 {mem}]"
-    )
-
-
-MODE_NAMES = {"single": "1局だけ", "east": "東風戦", "half": "半荘戦"}
-
-
-def describe_eval(mode: str, r: dict) -> str:
-    """評価の長さ1つぶんの、端末の1行。"""
-    if mode == "single":
-        main = f"素点増減 {r['delta_mean']:.3f}±{r['delta_stderr']:.3f}"
-    else:
-        main = f"最終ポイント {r['points_mean']:.2f}±{r['points_stderr']:.2f}"
-    push = r.get("push", {})
-    edge = f" 押し度 {push['mean']:.3f}（端 {push['push_low_frac']:.2f}/{push['push_high_frac']:.2f}）" if push else ""
-    return (
-        f"  評価 {MODE_NAMES[mode]}（{r['games']}局）：{main} 和了 {r['win_rate']:.3f} "
-        f"テンパイ {r['tenpai_rate']:.3f} 放銃 {r['deal_in_rate']:.3f}{edge} [{r['seconds']:.0f} 秒]"
+        f"更新{record['update']} 素点{score:+.2f} kl{kl} clip{clip} "
+        f"打切{stop} 押{push} {record['decisions_per_sec']:.0f}判/秒 {mem:.1f}G"
     )
 
 
@@ -239,14 +240,10 @@ def _weights(cfg: AiConfig) -> tuple[float, float, float] | None:
     return (cfg.mix_single, cfg.mix_east, cfg.mix_half)
 
 
-def _save_past(path: str, models: AiModels) -> None:
-    save_cpu({"models": models.state_dict()}, path)  # CPU に写して保存する（どの端末でも読める）
+def _stage2(cfg: AiConfig, out: str, infer_device, log):
+    """段階2の部品を用意する：(対局の長さの割合, 最終的なポイントの予測のモデル, 作ったときの検証の損失)。
 
-
-def _stage2(cfg: AiConfig, out: str, models: AiModels, device, infer_models: AiModels, infer_device, log):
-    """段階2の部品を用意する：(対局の長さの割合, 最終的なポイントの予測のモデル, 過去の自分の重み)。
-
-    予測のモデルと過去の自分は、推論の場所（`infer_device`）に置く。
+    予測のモデルは、推論の場所（`infer_device`）に置く。
     """
     weights = _weights(cfg)
     if weights is None and ("east" in cfg.game_mode or "half" in cfg.game_mode):
@@ -263,16 +260,7 @@ def _stage2(cfg: AiConfig, out: str, models: AiModels, device, infer_models: AiM
                 "最終的なポイントの予測のモデルがない。先に `python -m riichienv.ai.outcome --run RUN` を実行する"
             )
         outcome, _, _ = load_outcome(outcome_path, infer_device)
-    past = None
-    if cfg.past_self:
-        past_path = os.path.join(out, "past.pt")
-        past = copy.deepcopy(infer_models).eval()
-        if os.path.exists(past_path):
-            past.load_state_dict(load_checkpoint(past_path)["models"])
-        else:
-            _save_past(past_path, models)  # 最初は、今の重みを過去の重みにする
-        log(f"相手に過去の自分を混ぜる：確率 {cfg.past_self_prob}")
-    return weights, outcome, past
+    return weights, outcome, report.outcome_validation(out)
 
 
 def _same_device(a: torch.device, b: torch.device) -> bool:
@@ -290,7 +278,6 @@ class Trainer:
         self.log_path = os.path.join(out, "log.jsonl")
         self.eval_path = os.path.join(out, "eval.jsonl")
         self.snap_dir = os.path.join(out, "snapshots")
-        self.past_path = os.path.join(out, "past.pt")
         (
             self.normalizer,
             self.device,
@@ -305,14 +292,21 @@ class Trainer:
         self.infer_device = resolve_rollout_device(cfg, self.device)
         self.split = not _same_device(self.infer_device, self.device)
         self.infer_models = copy.deepcopy(self.models).to(self.infer_device).eval() if self.split else self.models
-        weights, outcome, self.past = _stage2(
-            cfg, out, self.models, self.device, self.infer_models, self.infer_device, log
+        weights, outcome, self.outcome_val = _stage2(cfg, out, self.infer_device, log)
+        self.outcome_scale = cfg.outcome_scale
+        # 世代：保存の更新より新しいものは使わない（続けて回したときと同じ世代だけを使う）。
+        gone = generations.drop_generations_after(out, self.state.updates)
+        if gone:
+            log(f"保存の更新 {self.state.updates} より新しい世代 {gone} を消した")
+        self.ctx = SeatContext()
+        self.pool = generations.GenerationPool(
+            out, lambda: AiModels(cfg).to(self.infer_device).eval(), cfg.gens_per_update
         )
         self.base = train_seed_base(cfg)
         ranges = seed_ranges(cfg)
         self.seed_limit = min(ranges[k][0] for k in ("eval_single", "eval_multi", "goal", "outcome"))
         self.runner = Runner(
-            Actor(self.infer_models, self.infer_device, self.generator, greedy=False, outcome=outcome, past=self.past),
+            Actor(self.infer_models, self.infer_device, self.generator, greedy=False, outcome=outcome),
             cfg.n_envs,
             make_game_factory(
                 cfg,
@@ -321,8 +315,9 @@ class Trainer:
                 None,
                 weights,
                 need_outcome=weights is not None,
-                use_past=cfg.past_self,
                 keep_samples=False,
+                mixed=True,
+                ctx=self.ctx,
             ),
             start_index=self.state.games_started,
             keep_ended=False,  # 終わった東風戦・半荘戦の Game は貯めない
@@ -383,11 +378,20 @@ class Trainer:
             self.rng,
         )
 
+    def choose_generations(self) -> tuple[int, ...]:
+        """この更新で使う世代を選び（更新の番号と seed だけで決まる）、重みを読んで、席の決め方と Actor に渡す。"""
+        number = self.state.updates + 1
+        chosen = generations.pick_generations(self.cfg, number, generations.list_generations(self.out))
+        self.runner.actor.set_gens(self.pool.load(chosen))
+        self.ctx.update, self.ctx.gens = number, chosen
+        return chosen
+
     def update_once(self, stop: StopSignals) -> dict:
         """データを集めて、1回更新して、その回の記録（log.jsonl の1行）を返す。評価の時期なら評価も打つ。"""
         cfg, state, runner = self.cfg, self.state, self.runner
         t0 = time.time()
         before = dict(runner.stats)
+        chosen = self.choose_generations()
         games = runner.pump(learn_decisions=cfg.batch_decisions)  # 打ちかけの局は、今の重みで打ち終える
         t1 = time.time()
         finish_sec = runner.last_pump["finish_sec"]
@@ -403,18 +407,21 @@ class Trainer:
         if self.split:
             self.infer_models.load_state_dict(self.models.state_dict())
         memory.empty_gpu_cache(memory.gpu_in_use(self.device, self.infer_device))
+        watch = summarize_segments(games, self.outcome_scale)  # 見張りの値（最新の重みの席の集計）
         state.updates += 1
-        state.games += len(games)
+        state.games += watch["kyokus"]
         state.decisions += sum(g.n_decisions() for g in games)
         state.games_started = runner.index
         state.elapsed += t2 - t0
         collect = t1 - t0
         record = {
             "update": state.updates,
-            "games_total": state.games,
+            "games_total": state.games,  # 学習に使った局の数の合計
             "decisions_total": state.decisions,
             "elapsed_sec": state.elapsed,  # 学習にかけた秒数の合計（評価を除く。再開をまたいだ合計）
-            # 局の素点の増減÷1000 と、学習に使った局の結果（段階1では素点の増減、段階2では予測の差）。
+            "gens": list(chosen),  # この更新で相手に混ぜた世代（更新の番号）
+            # 記録した席の局の素点の増減÷1000 と、学習に使った局の結果（段階1では素点の増減、段階2では予測の差）。
+            # 4席が最新の卓では、素点の増減の平均はほぼ0になる（強さの目安は delta_latest・delta_gen）。
             "mean_score_delta": float(np.mean([g.score_delta for g in games])) if games else 0.0,
             "mean_reward": float(np.mean([g.reward for g in games])) if games else 0.0,
             "decisions_per_sec": (runner.stats["decisions"] - before["decisions"]) / collect,
@@ -423,26 +430,34 @@ class Trainer:
             "finish_sec": finish_sec,  # 打ち終える段階（新しい局を始めず、打ちかけの局を打ち終える）の秒数
             "parked": parked,  # 局の区切りで止めて、次の更新に回した東風戦・半荘戦の対局の数
             "update_sec": t2 - t1,
+            **watch,
             **metrics,
             **memory.usage(self.device, self.infer_device),
         }
-        units = len(games)
+        record["alerts"] = report.row_alerts(record, self.outcome_val)
         del games  # 学習のデータは捨てる
+        evaluated = False
         if cfg.eval_every and state.updates % cfg.eval_every == 0 and not stop.requested:
             te = time.time()
-            result = run_evaluations(
-                self.infer_models,
-                cfg,
-                self.normalizer,
-                self.infer_device,
-                log=lambda m, r: self.log(describe_eval(m, r)),
-            )
+            result = run_evaluations(self.infer_models, cfg, self.normalizer, self.infer_device)
             result["update"] = state.updates
             _append(self.eval_path, result)
             record["eval_sec"] = time.time() - te
+            evaluated = True
         _append(self.log_path, record)
-        self.log(_describe(record, units))
+        self.log(_describe(record))
+        for alert in record["alerts"]:
+            self.log(f"  {alert}")
+        if evaluated:
+            self.show_tables()
         return record
+
+    def show_tables(self) -> None:
+        """評価のたびに、比べる表（report.py と同じ表）を出し、RUN/report.txt に書く（上書き）。"""
+        text = report.run_tables(self.out)
+        report.write_report_file(self.out, text)
+        for line in text.splitlines():
+            self.log(line)
 
     def touch_lock(self) -> None:
         """使用中の印の、最後に更新した時刻を新しくする。"""
@@ -450,11 +465,10 @@ class Trainer:
             self.lock.touch()
 
     def save_periodic(self) -> None:
-        """設定の間隔で、過去の重み・保存・番号つきの写しを残す。"""
+        """設定の間隔で、世代・保存・番号つきの写しを残す。"""
         cfg, n = self.cfg, self.state.updates
-        if self.past is not None and cfg.past_snapshot_every and n % cfg.past_snapshot_every == 0:
-            self.past.load_state_dict(self.models.state_dict())
-            _save_past(self.past_path, self.models)
+        if cfg.gen_every and n % cfg.gen_every == 0:
+            generations.save_generation(self.out, self.models, n, cfg)  # 次の更新から相手に混ざる
         if cfg.save_every and n % cfg.save_every == 0:
             self.save()
         if cfg.snapshot_every and n % cfg.snapshot_every == 0:

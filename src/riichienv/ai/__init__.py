@@ -15,14 +15,15 @@
     python -m riichienv.ai.normalize --out RUN              # 正規化の値を測る（全ツッパ4人の天鳳の東風戦・半荘戦）
     python -m riichienv.ai.check_device --run RUN           # 計算する場所（CPU と、あれば GPU）の確かめ。要点を短く出す
     python -m riichienv.ai.train --out RUN --time-limit 600  # 学習（段階1：1局だけの対局）。--resume で再開
-    python -m riichienv.ai.report --run RUN [--last 10]      # 記録（log.jsonl・eval.jsonl）の短い表と、注意の印
+    python -m riichienv.ai.report --run RUN [--last 10]      # 比べる表と注意の印（同じ表が RUN/report.txt にも）
     python -m riichienv.ai.evaluate --run RUN                # 保存した重みの評価（1局だけ・東風戦・半荘戦）
 
 段階2（東風戦・半荘戦。設定の mix_east / mix_half で対局の長さの割合を決める）：
 
     python -m riichienv.ai.outcome --run RUN                 # 最終的なポイントの予測のモデル（作り直しも同じ）
     python -m riichienv.ai.train --out RUN --resume --mix-single 0.5 --mix-east 0.25 --mix-half 0.25
-    python -m riichienv.ai.train --out RUN --resume --past-self true   # 相手に過去の自分（RUN/past.pt）を混ぜる
+    # 学習の相手は自分と同じモデル：最新の重みと過去の世代（RUN/generations/）を混ぜる（設定 latest_prob など）
+    # ~~--past-self true（相手に過去の自分 RUN/past.pt を混ぜる）~~（2026-11-11 改訂：世代の仕組みに置き換えた）
     python -m riichienv.ai.goal --run RUN [--games 10000]    # 目標の判定（95%信頼区間の下の端が0超か）
 
 回す手順は docs/ai_runbook.md（最初に回す順番・止め方と再開・記録の見方・止めて報告する目安・
@@ -35,7 +36,8 @@ memory.gpu_kind）を使う。Colab は colab/ai_colab.ipynb（ドライブの j
 作りは、docs/design.md の「対局AI」と、設計メモの「4つのモデルと学習の仕組み」のとおり。
 
 - features.py：トークンを numpy の配列にし、正規化する　　config.py：設定
-- game.py：1局の対局（学ぶ側の判断の流れ）　　runner.py：多くの対局をまとめてモデルに通す
+- game.py：卓（Game）と席（Seat。判断の流れ）　　seating.py：席の決め方　　generations.py：過去の世代の重み
+- runner.py：多くの対局をまとめてモデルに通す　　monitor.py：学習のデータ集めの見張りの集計
 - models.py：4つのモデル　　batching.py：テンソルへの変換と、選ぶ・確率の計算
 - outcome.py：最終的なポイントの予測のモデル（段階2）　goal.py：目標の判定の評価（段階2）
 - ppo.py：PPO の更新　　checkpoint.py：保存と再開　　memory.py：メモリと GPU の見張り

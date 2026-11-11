@@ -27,7 +27,7 @@ import torch
 
 from .batching import collate_choice, collate_push, decision_scores, is_flag, log_prob_entropy
 from .config import AiConfig
-from .game import Decision, Game, Segment, Turn
+from .game import Decision, Segment, Turn
 from .models import AiModels
 
 
@@ -57,11 +57,11 @@ def set_learning_rates(optimizer: torch.optim.Optimizer, cfg: AiConfig) -> None:
     optimizer.param_groups[1]["lr"] = cfg.lr * cfg.push_lr_scale
 
 
-def assign_advantages(game: Game | Segment, cfg: AiConfig) -> None:
-    """終わった局の手番ごとに、有利さ（GAE）と価値の目標を付ける。報酬は局の終わりの1回だけ。
+def assign_advantages(game: Segment, cfg: AiConfig) -> None:
+    """終わった局（`Segment`。局と席ごと）の手番ごとに、有利さ（GAE）と価値の目標を付ける。報酬は局の終わりの1回だけ。
 
-    `game` は、1局だけの対局の Game か、東風戦・半荘戦の終わった局（`Segment`）。報酬（その局の結果）は
-    前者では局の素点の増減÷1000、後者では前後の最終的なポイントの予測の差で、それぞれ設定の大きさで割る。
+    報酬（その局の結果）は、1局だけの対局ではその席の素点の増減÷1000、東風戦・半荘戦では前後の最終的なポイントの
+    予測の差で、それぞれ `Segment.scale_key` の設定の大きさで割る。
     """
     reward = game.reward / game.scale(cfg)
     adv = 0.0
@@ -118,6 +118,7 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         for d in turn.decisions:
             by_kind[d.kind].append((pos, d, turn))
     surrogates, entropies, ratios, log_ratios = [], [], [], []
+    by_kind_entropy: dict[str, tuple[float, int]] = {}  # 判断の種類ごとの (エントロピーの和, 判断の数)
     for kind, entries in by_kind.items():
         positions = torch.tensor([e[0] for e in entries], device=device)
         decisions = [e[1] for e in entries]
@@ -132,6 +133,7 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         ratio = torch.exp(log_ratio)
         surrogates.append(torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv))
         entropies.append(entropy)
+        by_kind_entropy[kind] = (entropy.detach().sum().item(), len(decisions))
         ratios.append(ratio)
         log_ratios.append(log_ratio.detach())
     surrogate = torch.cat(surrogates)
@@ -153,18 +155,35 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         "push_high_frac": (push.detach() > PUSH_HIGH).float().mean().item(),
         "decisions": len(ratio),
     }
+    for kind, (total, n) in by_kind_entropy.items():
+        info[f"ent_sum_{kind}"] = total
+        info[f"ent_n_{kind}"] = n
     return loss, info
+
+
+def _averages(sums: dict[str, float], count: int) -> dict[str, float]:
+    """ミニバッチごとの値の和から平均を作る。判断の種類ごとのエントロピーは、その種類の判断の数で重みを付ける。"""
+    out = {k: v / count for k, v in sums.items() if k != "decisions" and not k.startswith(("ent_sum_", "ent_n_"))}
+    for key, total in sums.items():
+        if key.startswith("ent_sum_"):
+            kind = key[len("ent_sum_") :]
+            out[f"entropy_{kind}"] = total / sums[f"ent_n_{kind}"]
+    return out
 
 
 def ppo_update(
     models: AiModels,
     optimizer: torch.optim.Optimizer,
-    games: list[Game],
+    games: list[Segment],
     cfg: AiConfig,
     device,
     rng: np.random.Generator,
 ) -> dict:
-    """終わった局のデータで、`cfg.epochs` 回、PPO で更新する。返り値は、損失などの平均。"""
+    """終わった局（`Segment`）のデータで、`cfg.epochs` 回、PPO で更新する。返り値は、損失などの平均。
+
+    判断の種類（discard・call・riichi・kan・kyushu）ごとのエントロピーは `entropy_<種類>`（その種類の判断の数で
+    重みを付けた平均。その更新に1つもなかった種類は入らない）。
+    """
     for game in games:
         assign_advantages(game, cfg)
     turns = [t for g in games for t in g.turns]
@@ -213,7 +232,7 @@ def ppo_update(
         for t, a in zip(turns, originals):
             t.adv = a
         models.eval()
-    out = {k: v / count for k, v in sums.items() if k != "decisions"}
+    out = _averages(sums, count)
     out["grad_norm"] = grad_sum / steps if steps else 0.0
     out["final_approx_kl"] = last["approx_kl"]
     out["final_clip_frac"] = last["clip_frac"]

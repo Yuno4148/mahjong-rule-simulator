@@ -77,12 +77,17 @@ class AiConfig:
     # --- 段階2：目標の判定の評価（東風戦・半荘戦のそれぞれ） ---
     goal_games: int = 10000  # 1つの長さあたりの対局の数（山の始まりは上の `goal_seed`。東風戦と半荘戦で同じ山を使う）
 
-    # --- 段階2：相手に過去の自分を混ぜる ---
-    past_self: bool = False  # 入れると、相手の席のうち確率 `past_self_prob` で、過去の重みの打ち手が座る
-    past_self_prob: float = 0.5  # 相手の席ごとの確率
-    past_snapshot_every: int = (
-        0  # 何回の更新ごとに今の重みを過去の重み（RUN/past.pt）として保存し直すか（0なら保存し直さない）
-    )
+    # --- 学習の相手（設計メモ版160）：4席とも自分と同じモデル。最新の重みと過去の世代の重みを混ぜる ---
+    # ~~過去の自分を混ぜる設定 `past_self`・`past_self_prob`・`past_snapshot_every` と RUN/past.pt~~
+    # （2026-11-11 改訂：世代の仕組みに置き換えた。古い保存の設定にこれらがあっても、`from_dict` が捨てるので読める）
+    # 対局ごとに1席（対局の番号を4で割った余りの席）は必ず最新。残りの3席は、局の始まりごとに、確率 latest_prob で
+    # 最新、そうでなければその更新の世代から一様に選ぶ（過去の世代がまだなければ、4席とも最新）。
+    latest_prob: float = 0.8
+    gen_every: int = 20  # 何回の更新ごとに、重みを世代（RUN/generations/gen_<更新の番号>.pt）に残すか（0なら残さない）
+    gens_recent: int = 8  # 残す世代のうち、新しい方からいくつを残すか
+    gens_old: int = 8  # それより古い世代のうち、更新の番号が gen_old_every の倍数のものを、いくつまで残すか
+    gen_old_every: int = 100
+    gens_per_update: int = 2  # 更新の始めに、残した世代から選ぶ数（その更新の間は変えない）
 
     # --- 計算（作業場所の設定。WORKPLACE_FIELDS） ---
     device: str = "auto"  # 更新（学習）の場所。auto（その端末にある GPU。なければ cpu） / mps / cpu / cuda

@@ -11,15 +11,17 @@ import torch
 
 from .batching import choose, collate_choice, collate_push, decision_scores
 from .features import Normalizer
-from .game import ChoiceReq, Game, OutcomeReq, PastReq, PushReq
+from .game import ChoiceReq, Game, KyokuReq, OutcomeReq, PushReq
 from .models import AiModels
+from .seating import LATEST, SeatContext, decide_seats
 
 
 class Actor:
-    """お願い（`PushReq`・`ChoiceReq`・`OutcomeReq`・`PastReq`）をまとめて、モデルで答える。
+    """お願い（`PushReq`・`ChoiceReq`・`OutcomeReq`。`KyokuReq` は答えなし）をまとめて、モデルで答える。
 
-    `outcome` は最終的なポイントの予測のモデル（東風戦・半荘戦で学ぶときに要る）、`past` は相手の席に
-    座る過去の自分の重み（`PastReq` に答える）。
+    `models` は最新の重み、`gens` は更新ごとに選んだ過去の世代の重み（{世代の番号: モデル}。`set_gens` で入れ替える）。
+    お願いの `weights`（`LATEST` か世代の番号）で、どの重みで答えるかが決まり、お願いは（重み、種類）の組ごとに
+    まとめてモデルに通す。`outcome` は最終的なポイントの予測のモデル（東風戦・半荘戦で学ぶときに要る）。
     """
 
     def __init__(
@@ -29,53 +31,67 @@ class Actor:
         generator: torch.Generator | None,
         greedy: bool,
         outcome=None,
-        past: AiModels | None = None,
+        gens: dict[int, AiModels] | None = None,
     ):
         self.models = models
         self.device = device
         self.generator = generator
         self.greedy = greedy
         self.outcome = outcome
-        self.past = past
+        self.gens: dict[int, AiModels] = dict(gens or {})
+
+    def set_gens(self, gens: dict[int, AiModels]) -> None:
+        """その更新で使う過去の世代の重みに入れ替える。"""
+        self.gens = dict(gens)
+
+    def _weights(self, key) -> AiModels:
+        if key == LATEST:
+            return self.models
+        if key not in self.gens:
+            raise RuntimeError(f"世代 {key} の重みがない（その更新で使う世代：{sorted(self.gens)}）")
+        return self.gens[key]
 
     @torch.no_grad()
-    def answer(self, requests: list) -> list[tuple]:
-        answers: list[tuple | None] = [None] * len(requests)
+    def answer(self, requests: list) -> list:
+        answers: list = [None] * len(requests)
         groups: dict[tuple, list[int]] = defaultdict(list)
-        inner = []
-        for i, r in enumerate(requests):
-            use_past = isinstance(r, PastReq)
-            req = r.req if use_past else r
-            inner.append(req)
+        for i, req in enumerate(requests):
+            if isinstance(req, KyokuReq):
+                continue  # 局の区切り：答えは要らない
             if isinstance(req, OutcomeReq):
-                key = (False, "outcome", "")
+                key = (None, "outcome", "")
             else:
-                key = (use_past, "push", req.cand) if isinstance(req, PushReq) else (use_past, "choice", req.kind)
+                key = (req.weights, "push", req.cand) if isinstance(req, PushReq) else (req.weights, "choice", req.kind)
             groups[key].append(i)
-        for (use_past, what, kind), indices in groups.items():
-            models = self.past if use_past else self.models
+        for (weights, what, kind), indices in groups.items():
             if what == "outcome":
                 if self.outcome is None:
                     raise RuntimeError("最終的なポイントの予測のモデルがない")
-                x = torch.from_numpy(np.stack([inner[i].features for i in indices])).to(self.device)
-                for i, row in zip(indices, self.outcome.predict(x).cpu().tolist()):
-                    answers[i] = row
-            elif what == "push":
-                inp = collate_push([inner[i].rec for i in indices], kind, self.device)
+                x = torch.from_numpy(np.concatenate([requests[i].features for i in indices])).to(self.device)
+                rows = self.outcome.predict(x)[:, 0].cpu().tolist()  # 各席の「自分の最終的なポイント」
+                at = 0
+                for i in indices:
+                    n = len(requests[i].features)
+                    answers[i] = rows[at : at + n]
+                    at += n
+                continue
+            models = self._weights(weights)
+            if what == "push":
+                inp = collate_push([requests[i].rec for i in indices], kind, self.device)
                 args = (inp.round, inp.players, kind, inp.cand, inp.cand_mask)
                 push = models.push.push(*args).cpu().tolist()
                 value = models.push.value(*args).cpu().tolist()
                 for i, p, v in zip(indices, push, value):
                     answers[i] = (p, v)
             else:
-                items = [(inner[i].rec, inner[i].sub) for i in indices]
+                items = [(requests[i].rec, requests[i].sub) for i in indices]
                 inp = collate_choice(kind, items, self.device)
-                push = torch.tensor([inner[i].push for i in indices], dtype=torch.float32, device=self.device)
+                push = torch.tensor([requests[i].push for i in indices], dtype=torch.float32, device=self.device)
                 scores = decision_scores(models, kind, inp, push)
                 choice, logp = choose(kind, scores, self.generator, self.greedy)
                 for i, c, lp in zip(indices, choice.tolist(), logp.tolist()):
                     answers[i] = (c, lp)
-        return answers  # type: ignore[return-value]
+        return answers
 
 
 class Runner:
@@ -84,21 +100,22 @@ class Runner:
     `next_game(index)` は、index 番目の対局（seed と学ぶ側の席が決まったもの）を返す。None を返すと、
     もう対局を始めない（評価で、決まった数だけ打つとき）。
 
-    `pump` が返す「終わったもの」は、1局だけの対局では終わった Game、東風戦・半荘戦では終わった局
-    （`Segment`）である。
+    `pump` が返す「終わったもの」は、終わった局の最新の重みの席ごとの `Segment`（1局だけの対局も同じ）である。
 
     メモリ（長く回しても増えないように）：
-    - 終わった東風戦・半荘戦の Game は、`release()` で手番の記録などへの参照を切り、要る結果だけを残す。
-    - `keep_ended` が True なら、終わった東風戦・半荘戦の Game を `ended` に集める。学習では貯め続けないよう
-      False にする。評価などで1対局ずつ集計するときは、`on_game` に関数を渡す（終わった対局ごとに呼ばれ、
-      この関数が受け取るので、`ended` にも `pump` の返り値にも入らない）。`on_game` があるとき `keep_ended`
-      の既定は False。
+    - 終わった Game は、`release()` で席などへの参照を切り、要る結果だけを残す。
+    - `keep_ended` が True なら、終わった Game を `ended` に集める。学習では貯め続けないよう False にする。
+      評価などで1対局ずつ集計するときは、`on_game` に関数を渡す（終わった対局ごとに呼ばれる。`ended` には
+      入らない）。`on_game` があるとき `keep_ended` の既定は False。
 
-    学習の集め方（`pump(learn_decisions=…)`。設計メモ版158）：
-    - この回に学ぶ側が答えた判断（`ChoiceReq`）の数が目安に届いたら、新しい局を始めず、打ちかけの局を打ち終える。
-      1回の更新で使う局は、すべて同じ重みで、最初から最後まで打たれる。
-    - 東風戦・半荘戦の対局は、局の区切り（今の局でまだ1つも答えていない状態。`OutcomeReq` に答えた直後）に
-      来たら、枠から外して `parked`（止めた対局）に移し、次の `pump` の始めに枠へ戻す。
+    学習の集め方（`pump(learn_decisions=…)`。設計メモ版158・160）：
+    - この回に最新の重みの席が答えた判断（`ChoiceReq`。過去の世代の席の判断は数えない）の数が目安に届いたら、新しい
+      局を始めず、打ちかけの局を打ち終える。1回の更新で使う局は、すべて同じ重み（最新の重みと、その更新の世代）で、
+      最初から最後まで打たれる。
+    - 東風戦・半荘戦の対局は、局の区切り（今の局でまだ1つも答えていない状態。`OutcomeReq` に答えた後の
+      `KyokuReq`。席は、この区切りを過ぎてから決まる）に来たら、枠から外して `parked`（止めた対局）に移し、次の
+      `pump` の始めに枠へ戻す。戻した後に席が決まるので、止めていた局の席は、その局を打つ更新の世代で決まる
+      （前の更新の世代の席は、持ち越されない）。
     """
 
     def __init__(
@@ -121,7 +138,7 @@ class Runner:
         self.slots: list[tuple[Game, object, object, bool]] = []
         self.parked: list[tuple[Game, object, object, bool]] = []  # 局の区切りで止めた東風戦・半荘戦の対局
         self.last_pump: dict = {"finish_sec": 0.0, "parked": 0, "chosen": 0}  # 直前の学習の pump の記録
-        self.ended: list[Game] = []  # 終わった東風戦・半荘戦の Game（1局だけの対局は pump の返り値に入る）
+        self.ended: list[Game] = []  # 終わった Game（`keep_ended` のとき）
         self.stats = {"decisions": 0, "turns": 0, "games": 0, "seconds": 0.0}
 
     def _start(self, done: list) -> None:
@@ -132,8 +149,8 @@ class Runner:
             self.index += 1
             gen = game.play()
             ended = self._advance(game, gen, None, done, first=True, fresh=True)
-            if ended is not None:  # 学ぶ側の判断がないまま終わった対局
-                self._finished(ended, done)
+            if ended is not None:  # 判断がないまま終わった対局
+                self._finished(ended)
 
     def _advance(self, game: Game, gen, answer, done: list, first: bool = False, fresh: bool = False) -> Game | None:
         """対局を次のお願いまで進める。終わったら対局を返し、続くなら slots に戻す。"""
@@ -147,25 +164,19 @@ class Runner:
         return None
 
     def _drain(self, game: Game, done: list) -> None:
-        """東風戦・半荘戦で、終わった局を受け取る。"""
+        """終わった局の `Segment` を受け取る。"""
         for segment in game.outbox:
             done.append(segment)
             self.stats["decisions"] += segment.n_decisions()
             self.stats["turns"] += len(segment.turns)
         game.outbox.clear()
 
-    def _finished(self, game: Game, done: list) -> None:
+    def _finished(self, game: Game) -> None:
         if self.on_game is not None:
             self.on_game(game)
-        if game.multi:
-            game.release()
-            if self.keep_ended:
-                self.ended.append(game)
-        else:
-            if self.on_game is None:
-                done.append(game)
-            self.stats["decisions"] += game.n_decisions()
-            self.stats["turns"] += len(game.turns)
+        game.release()
+        if self.keep_ended:
+            self.ended.append(game)
         self.stats["games"] += 1
 
     def pump(
@@ -176,7 +187,7 @@ class Runner:
     ) -> list:
         """お願いを1回ずつまとめて答えるのを繰り返し、終わった対局を集める。
 
-        `decisions_target` に達する（終わった対局の判断の合計）か、対局がなくなったら返す。
+        `decisions_target` に達する（終わった局の判断の合計）か、対局がなくなったら返す。
         `learn_decisions` を渡すと学習の集め方になる（`_pump_learn`。ほかの2つの引数は使わない）。"""
         if learn_decisions is not None:
             return self._pump_learn(learn_decisions)
@@ -189,7 +200,7 @@ class Runner:
             for (game, gen, req, _), answer in zip(slots, answers):
                 ended = self._advance(game, gen, answer, done, fresh=isinstance(req, OutcomeReq))
                 if ended is not None:
-                    self._finished(ended, done)
+                    self._finished(ended)
             if decisions_target is not None and sum(g.n_decisions() for g in done) >= decisions_target:
                 break
             if finished_target is not None and len(done) >= finished_target:
@@ -201,13 +212,13 @@ class Runner:
     def _park(self) -> int:
         """打ち終える段階で、局の区切りにいる東風戦・半荘戦の対局を枠から外す。外した数を返す。
 
-        条件：今の局でまだ何にも答えていない（印が True）、かつ、待っているお願いが `OutcomeReq` ではない
-        （`OutcomeReq` は答えてから止める。答えると、前の局の `Segment` が出る）。1局だけの対局は止めない。
+        条件：今の局でまだ何にも答えていない（印が True）、かつ、待っているお願いが局の区切り（`KyokuReq`）。
+        `OutcomeReq` は答えてから止める（答えると、前の局の `Segment` が出る）。1局だけの対局は止めない。
         """
         keep = []
         for slot in self.slots:
             game, _, req, fresh = slot
-            if game.multi and fresh and not isinstance(req, OutcomeReq):
+            if game.multi and fresh and isinstance(req, KyokuReq):
                 self.parked.append(slot)
             else:
                 keep.append(slot)
@@ -216,10 +227,10 @@ class Runner:
         return moved
 
     def _pump_learn(self, learn_decisions: int) -> list:
-        """学習用：この回に答えた学ぶ側の判断（`ChoiceReq`。`PastReq` は数えない）が目安に届いたら、新しい局を
-        始めず、打ちかけの局を打ち終える。東風戦・半荘戦は、局の区切りで止める（`parked`）。
+        """学習用：この回に答えた最新の重みの席の判断（`ChoiceReq`。過去の世代の席は数えない）が目安に届いたら、
+        新しい局を始めず、打ちかけの局を打ち終える。東風戦・半荘戦は、局の区切りで止める（`parked`）。
 
-        返り値は、この回に終わった Game（1局だけ）と Segment（東風戦・半荘戦）。返った後、枠は空。"""
+        返り値は、この回に終わった局の Segment。返った後、枠は空。"""
         start = time.time()
         done: list = []
         assert not self.slots, "学習の pump の前に、枠は空のはず"
@@ -232,11 +243,11 @@ class Runner:
             slots, self.slots = self.slots, []
             answers = self.actor.answer([r for _, _, r, _ in slots])
             for (game, gen, req, _), answer in zip(slots, answers):
-                if isinstance(req, ChoiceReq):
+                if isinstance(req, ChoiceReq) and req.weights == LATEST:
                     chosen += 1
                 ended = self._advance(game, gen, answer, done, fresh=isinstance(req, OutcomeReq))
                 if ended is not None:
-                    self._finished(ended, done)
+                    self._finished(ended)
             if not finishing and chosen >= learn_decisions:
                 finishing = True
                 finish_start = time.time()
@@ -267,21 +278,26 @@ def make_game_factory(
     total: int | None = None,
     weights: tuple[float, float, float] | None = None,
     need_outcome: bool = False,
-    use_past: bool = False,
     keep_turns: bool = True,
     keep_samples: bool = True,
+    mixed: bool = False,
+    ctx: SeatContext | None = None,
 ):
-    """index 番目の対局：seed は `seed_base + index`、学ぶ側の席は index を4で割った余り。
+    """index 番目の対局：seed は `seed_base + index`、学ぶ側（必ず最新）の席は index を4で割った余り。
 
     対局の長さ：`weights`（1局だけ・東風戦・半荘戦の割合）があれば、index ごとに決まった乱数でその割合で選ぶ。
-    なければ、設定の `game_mode` の1つの長さ（段階1）。`use_past` なら、相手の席ごとに確率
-    `cfg.past_self_prob` で、過去の自分が座る。
+    なければ、設定の `game_mode` の1つの長さ（段階1）。
+
+    席の決め方（`seating.decide_seats`。学習・評価・目標の判定・予測のデータ集めで同じ関数）：`mixed` が False
+    （評価・目標の判定）なら、学ぶ側が最新・残りの3席が機械。True（学習・予測のデータ集め）なら、残りの3席に
+    最新と過去の世代を混ぜる。更新の番号と、その更新の世代は `ctx`（学習では更新のたびに入れ替わる）から読む。
     """
     modes = ("4p-single", "4p-east", "4p-half")
     probs = None
     if weights is not None:
         probs = np.array(weights, dtype=np.float64)
         probs = probs / probs.sum()
+    ctx = ctx if ctx is not None else SeatContext()
 
     def factory(index: int) -> Game | None:
         if total is not None and index >= total:
@@ -289,9 +305,12 @@ def make_game_factory(
         rng = np.random.default_rng([seed_base, index])
         mode = modes[int(rng.choice(3, p=probs))] if probs is not None else cfg.game_mode
         learner = index % 4
-        past = tuple(s for s in range(4) if s != learner and rng.random() < cfg.past_self_prob) if use_past else ()
+
+        def seating(kyoku_no: int):
+            return decide_seats(cfg, learner, index, kyoku_no, ctx.update, ctx.gens, mixed)
+
         return Game(
-            seed_base + index, learner, normalizer, mode, cfg.rule, need_outcome, past, keep_turns, keep_samples
+            seed_base + index, learner, normalizer, mode, cfg.rule, need_outcome, seating, keep_turns, keep_samples
         )
 
     return factory

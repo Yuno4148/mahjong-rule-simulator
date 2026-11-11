@@ -129,13 +129,14 @@ def test_save_calls_to_cpu_for_every_saved_file(tmp_path, monkeypatch):
     real = ckpt_mod.to_cpu
     monkeypatch.setattr(ckpt_mod, "to_cpu", lambda o: calls.append(1) or real(o))
     run = prepare(tmp_path / "run")
-    cfg = cfg_of(past_self=True, past_snapshot_every=1)
+    cfg = cfg_of(gen_every=1)
     train_mod.train(cfg, run, max_updates=2, log=quiet)
     outcome_mod.save_outcome(
         os.path.join(run, "outcome.pt"), outcome_mod.OutcomeModel.from_config(cfg), cfg, Normalizer()
     )
-    assert len(calls) >= 4  # checkpoint・番号つきの写し・past・outcome
-    names = ["checkpoint.pt", "past.pt", "outcome.pt"] + [f"snapshots/{n}" for n in os.listdir(run + "/snapshots")]
+    assert len(calls) >= 4  # checkpoint・番号つきの写し・世代・outcome
+    names = ["checkpoint.pt", "outcome.pt"] + [f"snapshots/{n}" for n in os.listdir(run + "/snapshots")]
+    names += [f"generations/{n}" for n in os.listdir(run + "/generations")]
     for name in names:
         payload = torch.load(os.path.join(run, name), map_location="cpu", weights_only=False)
         tensors = list(all_tensors(payload))

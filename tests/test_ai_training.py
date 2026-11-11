@@ -36,11 +36,13 @@ def small_models():
     return AiModels(CFG)
 
 
-def play(models, n=6, greedy=False, seed=0):
+def play(models, n=6, greedy=False, seed=0, with_games=False):
+    """`n` 局の対局を打つ。返り値は、終わった局の `Segment`（`with_games` なら、終わった Game も）。"""
     runner = Runner(
         Actor(models, "cpu", torch.Generator().manual_seed(seed), greedy), 4, make_game_factory(CFG, NORM, seed, n)
     )
-    return runner.pump()
+    units = runner.pump()
+    return (units, runner.ended) if with_games else units
 
 
 def test_tokens_shapes_and_riichi_flag():
@@ -106,13 +108,14 @@ def test_sampling_and_kan_none_is_zero():
 
 
 def test_games_are_legal_and_decisions_are_recorded():
-    games = play(small_models(), n=6)
-    assert len(games) == 6
-    assert sorted(g.learner for g in games) == [0, 0, 1, 1, 2, 3] or len({g.learner for g in games}) > 1
+    segments, games = play(small_models(), n=6, with_games=True)
+    assert len(games) == 6 and len(segments) == 6  # 1局だけの対局：学ぶ側1席の Segment が1つずつ
+    assert len({g.learner for g in games}) > 1
     kinds = set()
     for g in games:
         assert g.result is not None
-        for t in g.turns:
+    for s in segments:
+        for t in s.turns:
             assert t.decisions  # 判断のない手番は記録に入れない
             kinds |= {d.kind for d in t.decisions}
             assert 0.0 <= t.push <= 1.0
@@ -132,12 +135,12 @@ def test_push_is_asked_once_per_turn_and_forced_discard():
 
     Actor.answer = spy
     try:
-        games = play(models, n=10, seed=3)
+        segments, games = play(models, n=10, seed=3, with_games=True)
     finally:
         Actor.answer = orig
-    turns = sum(len(g.turns) for g in games)
+    turns = sum(len(s.turns) for s in segments)
     assert counts["push"] == turns  # 押し度のお願いは手番ごとに1回
-    assert counts["choice"] == sum(g.n_decisions() for g in games)
+    assert counts["choice"] == sum(s.n_decisions() for s in segments)
     # 鳴いた後の打牌は判断に入らない：鳴いた回数だけ、打牌の判断が少ない。
     for g in games:
         assert g.result.calls >= 0
@@ -146,7 +149,7 @@ def test_push_is_asked_once_per_turn_and_forced_discard():
 
 
 def test_forced_discard_after_call():
-    g = ai_game.Game(0, 0, NORM)
+    g = ai_game.Seat(0, NORM)
     g._pending_discard = 42
 
     class A:

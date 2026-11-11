@@ -108,6 +108,7 @@ def play_games(preset):
     return seen
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("preset", GameRule.preset_names())
 def test_tokens_at_every_decision_of_a_game(preset):
     seen = play_games(preset)

@@ -74,6 +74,7 @@ def test_mixed_training_updates_run():
     assert {u.scale_key for u in seen} == {"reward_scale", "final_reward_scale"}
 
 
+@pytest.mark.slow
 def test_goal_evaluation_small():
     models = small_models(CFG)
     result = run_goal_evaluation(models, CFG, NORM, "cpu", games=4, seed_base=10, log=lambda *_: None)

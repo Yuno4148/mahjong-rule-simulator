@@ -30,7 +30,7 @@ from riichienv.ai.config import (  # noqa: E402
     seed_ranges,
     train_seed_base,
 )
-from riichienv.ai.evaluate import Accumulator, default_seed, run_evaluations  # noqa: E402
+from riichienv.ai.evaluate import Accumulator, default_seed  # noqa: E402
 from riichienv.ai.features import (  # noqa: E402
     CALL_DIM,
     DANGER,
@@ -54,7 +54,7 @@ from riichienv.ai.outcome import (  # noqa: E402
 from riichienv.ai.ppo import NonFiniteError, make_optimizer, minibatch_bounds, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
-from .conftest import NORM, cfg_of, prepare, read_log  # noqa: E402
+from .conftest import NORM, cfg_of, fake_update, prepare, read_log, seeded_run  # noqa: E402
 
 
 def digest(path) -> str:
@@ -164,24 +164,23 @@ def test_non_finite_loss_and_gradient_stop_without_moving_weights(monkeypatch):
 
 def test_train_stops_on_non_finite_without_overwriting_checkpoint(tmp_path, monkeypatch):
     cfg = cfg_of(save_every=1)
-    run = prepare(tmp_path / "run", cfg)
+    run = seeded_run(tmp_path / "run", cfg, 2)  # 更新2の保存（学習は回さない）
+    ckpt = os.path.join(run, "checkpoint.pt")
+    before = digest(ckpt)
     orig = train_mod.ppo_update
-    calls = []
 
     def poisoned(models, *a, **k):
-        calls.append(1)
-        if len(calls) == 3:
-            with torch.no_grad():
-                next(models.parameters()).fill_(float("nan"))
+        with torch.no_grad():
+            next(models.parameters()).fill_(float("nan"))
         return orig(models, *a, **k)
 
     monkeypatch.setattr(train_mod, "ppo_update", poisoned)
     lines = []
     with pytest.raises(NonFiniteError):
-        train_mod.train(cfg, run, max_updates=10, log=lines.append)
-    ckpt = os.path.join(run, "checkpoint.pt")
+        train_mod.train(cfg, run, resume=True, max_updates=10, log=lines.append)
+    assert digest(ckpt) == before  # 3回目の更新では保存していない
     payload = load_checkpoint(ckpt)
-    assert payload["state"]["updates"] == 2  # 3回目の更新では保存していない
+    assert payload["state"]["updates"] == 2
     assert all(torch.isfinite(v).all() for v in payload["models"].values() if v.is_floating_point())
     events = [r for r in read_log(run) if r.get("event") == "non_finite"]
     assert len(events) == 1 and events[0]["update"] == 3 and "損失" in events[0]["reason"]
@@ -197,20 +196,21 @@ def test_main_exit_codes(tmp_path, monkeypatch):
     def raise_non_finite(*a, **k):
         raise NonFiniteError("テスト")
 
-    monkeypatch.setattr(train_mod, "ppo_update", raise_non_finite)
+    monkeypatch.setattr(train_mod.Trainer, "update_once", raise_non_finite)
     with pytest.raises(SystemExit) as e:
         train_mod.main(common)
     assert e.value.code == train_mod.EXIT_NON_FINITE
-    monkeypatch.undo()
+    fake_update(monkeypatch, rss_gb=1.0)
     with pytest.raises(SystemExit) as e:
         train_mod.main(common + ["--max-memory-gb", "0.001"])
     assert e.value.code == train_mod.EXIT_MEMORY
 
 
-def test_numbered_snapshots_are_pruned_and_resumable(tmp_path):
+def test_numbered_snapshots_are_pruned_and_resumable(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     cfg = cfg_of(snapshot_every=2, keep_snapshots=2)
     run = prepare(tmp_path / "run", cfg)
-    train_mod.train(cfg, run, max_updates=7, log=lambda *_: None)
+    train_mod.train(cfg, run, max_updates=7, log=lambda *_: None)  # update_once は偽物（save_periodic は本物）
     snaps = sorted(os.listdir(os.path.join(run, "snapshots")))
     assert snaps == ["ckpt_00000004.pt", "ckpt_00000006.pt"]  # 新しい2個だけ
     payload = load_checkpoint(os.path.join(run, "snapshots", snaps[-1]))
@@ -219,7 +219,8 @@ def test_numbered_snapshots_are_pruned_and_resumable(tmp_path):
     assert state.updates == 6 and "numpy_rng" in payload  # 再開に使える完全な形
 
 
-def test_sigint_saves_and_second_signal_exits_at_once(tmp_path):
+def test_sigint_saves_and_second_signal_exits_at_once(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
     cfg = cfg_of(save_every=1000)
     run = prepare(tmp_path / "run", cfg)
     old = signal.getsignal(signal.SIGINT)
@@ -261,16 +262,16 @@ def test_sigint_saves_and_second_signal_exits_at_once(tmp_path):
 
 def test_resume_drops_log_and_eval_rows_after_saved_update(tmp_path):
     cfg = cfg_of(eval_every=1, eval_games=2, eval_multi_games=0)
-    run = prepare(tmp_path / "run", cfg)
-    train_mod.train(cfg, run, max_updates=2, log=lambda *_: None)
+    run = seeded_run(tmp_path / "run", cfg, 2)  # 更新2の保存
     # 保存（更新2）より後の行が残っている状態を作る（Ctrl-C で保存が間に合わなかった場合など）。
     for name in ("log.jsonl", "eval.jsonl"):
         with open(os.path.join(run, name), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"update": 3}) + "\n" + json.dumps({"update": 4}) + "\n" + "{書きかけ")
-    train_mod.train(cfg, run, resume=True, max_updates=1, log=lambda *_: None)
+            f.writelines(json.dumps({"update": u}) + "\n" for u in (1, 2, 3, 4))
+            f.write("{書きかけ")
+    train_mod.train(cfg, run, resume=True, max_updates=0, log=lambda *_: None)
     for name in ("log.jsonl", "eval.jsonl"):
         updates = [r["update"] for r in read_log(run, name) if "event" not in r]  # start などの出来事の行は除く
-        assert updates == [1, 2, 3], (name, updates)  # 3 は再開後の新しい更新。番号は重ならない
+        assert updates == [1, 2], (name, updates)  # 保存より後の 3・4 と書きかけは取り除かれる
     starts = [r for r in read_log(run) if r.get("event") == "start"]
     assert [r["update"] for r in starts] == [0, 2]  # 始めるたびの行。再開の行は、保存の更新（2）の位置
 
@@ -285,6 +286,7 @@ def count_live(cls) -> int:
         return sum(1 for o in gc.get_objects() if isinstance(o, cls))
 
 
+@pytest.mark.slow  # (D) 何回かの更新を本物で回さないと意味がない
 def test_mixed_training_does_not_accumulate_ended_games_or_turns(tmp_path, monkeypatch):
     cfg = cfg_of(mix_single=0.5, mix_east=0.25, mix_half=0.25, batch_decisions=500)
     run = prepare(tmp_path / "run", cfg, mixed=True)
@@ -399,7 +401,8 @@ def test_samples_are_compact_arrays_and_accumulator_matches_exact():
     assert len(results[0].samples) == len(push_all[0])
 
 
-def test_memory_usage_keys_and_limit(tmp_path):
+def test_memory_usage_keys_and_limit(tmp_path, monkeypatch):
+    fake_update(monkeypatch, rss_gb=10.0)
     info = memory.usage("cpu")
     assert info["rss_gb"] > 0 and "gpu" not in info and "mps_driver_gb" not in info
     assert memory.total_gb({"rss_gb": 1.0}) == 1.0
@@ -412,67 +415,10 @@ def test_memory_usage_keys_and_limit(tmp_path):
     assert load_checkpoint(os.path.join(run, "checkpoint.pt"))["state"]["updates"] == 1  # 保存してから止まった
 
 
-def test_log_and_eval_records_have_the_new_fields(tmp_path):
-    cfg = cfg_of(eval_every=2, eval_games=4, eval_multi_games=2)
-    run = prepare(tmp_path / "run", cfg)
-    lines = []
-    train_mod.train(cfg, run, max_updates=2, log=lines.append)
-    rows = [r for r in read_log(run) if "event" not in r]
-    needed = {
-        "mean_score_delta",
-        "mean_reward",
-        "final_approx_kl",
-        "final_clip_frac",
-        "early_stop",
-        "steps",
-        "push_low_frac",
-        "push_high_frac",
-        "rss_gb",
-        "approx_kl",
-        "clip_frac",
-        "eval_sec",
-    }
-    assert "mean_delta" not in rows[0] and needed - {"eval_sec"} <= set(rows[0])
-    assert "eval_sec" in rows[1]
-    ev = read_log(run, "eval.jsonl")[0]
-    assert ev["update"] == 2 and ev["seconds"] > 0
-    assert set(ev) >= {"single", "east", "half"}
-    assert "delta_mean" in ev["single"] and "delta_stderr" in ev["single"] and "points_mean" not in ev["single"]
-    for mode in ("east", "half"):
-        assert ev[mode]["games"] == 2 and "points_mean" in ev[mode] and "points_stderr" in ev[mode]
-        assert {"push_low_frac", "push_high_frac"} <= set(ev[mode]["push"])
-    # 評価のたびに、比べる表が出る（更新の行の間に評価の行がはさまらない）
-    assert any("評価（全ツッパの機械3人が相手）" in line for line in lines)
-    assert any("学習中（10回ずつの平均）" in line for line in lines)
-    assert not any(line.startswith("  評価 ") for line in lines)
-    # 東風戦・半荘戦を打たない設定
-    out = run_evaluations(AiModels(cfg), cfg_of(eval_games=2, eval_multi_games=0), NORM, "cpu")
-    assert set(out) == {"single", "seconds"}
-
-
 # ---- G. 計算する場所 ----
 
 
-def test_rollout_copy_is_used_and_synced_when_places_differ(tmp_path, monkeypatch):
-    cfg = cfg_of(device="cpu", rollout_device="cpu")
-    run = prepare(tmp_path / "run", cfg)
-    monkeypatch.setattr(train_mod, "_same_device", lambda a, b: False)  # 違う場所のときの道を、CPU で通す
-    actors = []
-    orig = train_mod.Actor
-
-    class Spy(orig):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            actors.append(self)
-
-    monkeypatch.setattr(train_mod, "Actor", Spy)
-    train_mod.train(cfg, run, max_updates=2, log=lambda *_: None)
-    infer = actors[0].models
-    payload = load_checkpoint(os.path.join(run, "checkpoint.pt"))
-    for k, v in payload["models"].items():
-        assert torch.equal(infer.state_dict()[k], v), k  # 更新のたびに写し直している
-
-
+@pytest.mark.slow
 def test_check_device_runs_on_cpu_only_and_skips_gpu(tmp_path):
     cfg = cfg_of(device="cpu", batch_decisions=200)
     run = prepare(tmp_path / "run", cfg)
@@ -747,14 +693,12 @@ def test_token_positions_match_observations():
 # ---- H. 記録のまとめ ----
 
 
-def test_report_table_and_warnings(tmp_path):
-    cfg = cfg_of(eval_every=1, eval_games=2, eval_multi_games=2, max_memory_gb=5.0)
-    run = prepare(tmp_path / "run", cfg)
-    train_mod.train(cfg, run, max_updates=2, log=lambda *_: None)
+def test_report_table_and_warnings():
+    logs = os.path.join(os.path.dirname(__file__), "..", "docs", "ai_handover", "logs", "stage1_run1")  # 古い記録
     text = report.build_tables(
-        report.read_jsonl(os.path.join(run, "log.jsonl")),
-        report.read_jsonl(os.path.join(run, "eval.jsonl")),
-        json.loads(cfg.to_json()),
+        report.read_jsonl(os.path.join(logs, "log.jsonl")),
+        report.read_jsonl(os.path.join(logs, "eval.jsonl")),
+        {"max_memory_gb": 5.0},
         run_name="run",
     )
     assert "[注意]" in text

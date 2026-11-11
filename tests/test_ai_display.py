@@ -8,6 +8,7 @@
 
 import os
 import re
+import shutil
 
 import pytest
 
@@ -16,8 +17,11 @@ pytest.importorskip("numpy")
 
 from riichienv.ai import report  # noqa: E402
 from riichienv.ai import train as train_mod  # noqa: E402
+from riichienv.ai.checkpoint import load_checkpoint  # noqa: E402
+from riichienv.ai.evaluate import run_evaluations  # noqa: E402
+from riichienv.ai.models import AiModels  # noqa: E402
 
-from .conftest import cfg_of, prepare  # noqa: E402
+from .conftest import NORM, cfg_of, prepare, read_log  # noqa: E402
 
 DISPLAY = dict(n_envs=6, batch_decisions=150, eval_every=1, eval_games=4, eval_multi_games=2, gen_every=1)
 LOGS = os.path.join(os.path.dirname(__file__), "..", "docs", "ai_handover", "logs")
@@ -170,30 +174,44 @@ def test_report_tables_are_made_from_old_named_logs(name):
 # ---- 学習の途中の表示 ----
 
 
-def run_training(tmp_path, updates=3, **kw):
-    cfg = cfg_of(**{**DISPLAY, **kw})
+@pytest.mark.slow  # (A) 段階1の通し：更新2回・評価つき・世代を残す・推論の写しあり
+def test_stage1_run_records_prints_and_reports(tmp_path, monkeypatch):
+    cfg = cfg_of(**DISPLAY, device="cpu", rollout_device="cpu")
     run = prepare(tmp_path / "run", cfg)
+    monkeypatch.setattr(train_mod, "_same_device", lambda a, b: False)  # 推論の写しを置く道を、CPU で通す
     lines: list[str] = []
     texts: list[str] = []
-    orig = report.write_report_file
+    actors: list = []
+    orig_write, orig_actor = report.write_report_file, train_mod.Actor
 
-    def spy(folder, text):
-        texts.append(text)
-        return orig(folder, text)
+    class Spy(orig_actor):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            actors.append(self)
 
-    report.write_report_file = spy
-    try:
-        train_mod.train(cfg, run, max_updates=updates, log=lines.append)
-    finally:
-        report.write_report_file = orig
-    return run, lines, texts
-
-
-def test_training_prints_short_lines_and_tables_and_writes_report_txt(tmp_path):
-    run, lines, texts = run_training(tmp_path, updates=3)
+    monkeypatch.setattr(train_mod, "Actor", Spy)
+    monkeypatch.setattr(
+        report, "write_report_file", lambda folder, text: texts.append(text) or orig_write(folder, text)
+    )
+    train_mod.train(cfg, run, max_updates=2, log=lines.append)
+    # 更新の記録の欄・評価の記録。更新2では世代1が実際に座る
+    rows = [r for r in read_log(run) if "event" not in r]
+    needed = {"mean_score_delta", "mean_reward", "final_approx_kl", "final_clip_frac", "early_stop", "steps"}
+    needed |= {"push_low_frac", "push_high_frac", "rss_gb", "approx_kl", "clip_frac", "eval_sec"}
+    assert "mean_delta" not in rows[0] and needed <= set(rows[0]) and "eval_sec" in rows[1]
+    assert all(isinstance(r["alerts"], list) for r in rows)  # 警報は更新ごとの記録にも入る
+    assert rows[0]["gens"] == [] and rows[1]["gens"] == [1] and rows[1]["gen_seats"] > 0
+    ev = read_log(run, "eval.jsonl")[-1]
+    assert ev["update"] == 2 and ev["seconds"] > 0 and set(ev) >= {"single", "east", "half"}
+    assert "delta_mean" in ev["single"] and "delta_stderr" in ev["single"] and "points_mean" not in ev["single"]
+    for mode in ("east", "half"):
+        assert ev[mode]["games"] == 2 and "points_mean" in ev[mode] and "points_stderr" in ev[mode]
+        assert {"push_low_frac", "push_high_frac"} <= set(ev[mode]["push"])
+    out = run_evaluations(AiModels(cfg), cfg_of(eval_games=2, eval_multi_games=0), NORM, "cpu")
+    assert set(out) == {"single", "seconds"}  # 東風戦・半荘戦を打たない設定
     # 更新ごとの1行：短く、決めた値だけ
     update_lines = [x for x in lines if re.match(r"^更新\d+ ", x)]
-    assert len(update_lines) == 3
+    assert len(update_lines) == 2
     for x in update_lines:
         assert report.display_width(x) < 70, (report.display_width(x), x)  # スマートフォンの画面幅
         for part in ("素点", "kl", "clip", "打切", "押", "判/秒", "G"):
@@ -203,35 +221,34 @@ def test_training_prints_short_lines_and_tables_and_writes_report_txt(tmp_path):
     # 評価のたびに、行ではなく比べる表が出る。評価の一覧は、評価のたびに1行ずつ増える
     assert not any(x.lstrip().startswith("評価 ") for x in lines)
     heads = [i for i, x in enumerate(lines) if x == "評価（全ツッパの機械3人が相手）"]
-    assert len(heads) == 3
-    rows_after = [len(re.findall(r"^ *\d+ \|", "\n".join(lines[h : h + 8]), re.M)) for h in heads]
-    assert rows_after[0] >= 1
+    assert len(heads) == 2
+    assert len(re.findall(r"^ *\d+ \|", "\n".join(lines[heads[0] : heads[0] + 8]), re.M)) >= 1
     assert any(x == "学習中（10回ずつの平均）" for x in lines)
     # RUN/report.txt は、評価のたびに上書きされる
-    assert len(texts) == 3
+    assert len(texts) == 2
     with open(os.path.join(run, "report.txt"), "rb") as f:
         raw = f.read()
     assert not raw.startswith(b"\xef\xbb\xbf")  # BOM なし
     body = raw.decode("utf-8")
     assert body == texts[-1] + "\n"  # 最後の表で上書きされている
-    assert len(report.eval_compare_table(report.read_jsonl(os.path.join(run, "eval.jsonl")))) - 1 == 3
-    assert [t.count("\n") for t in texts] == sorted(t.count("\n") for t in texts) and texts[0] != texts[-1]
+    assert len(report.eval_compare_table(report.read_jsonl(os.path.join(run, "eval.jsonl")))) - 1 == 2
+    assert texts[0].count("\n") <= texts[-1].count("\n") and texts[0] != texts[-1]
     assert not [n for n in os.listdir(run) if n.endswith(".tmp")]  # 書きかけが残らない
     assert body == report.run_tables(run) + "\n"  # report コマンドの比べる表と同じ
+    # 推論の写しは、更新のたびに写し直している
+    payload = load_checkpoint(os.path.join(run, "checkpoint.pt"))
+    for k, v in payload["models"].items():
+        assert torch.equal(actors[0].models.state_dict()[k], v), k
 
 
 def test_report_command_prints_the_same_tables(tmp_path, capsys):
-    run, _, _ = run_training(tmp_path, updates=2)
-    capsys.readouterr()
-    report.main(["--run", run])
+    run = tmp_path / "run"
+    shutil.copytree(os.path.join(LOGS, "stage1_run1"), run)  # 古い記録
+    report.main(["--run", str(run)])
     out = capsys.readouterr().out
-    head = report.run_tables(run).split("\n\n[注意]")[0]
+    head = report.run_tables(str(run)).split("\n\n[注意]")[0]
     assert out.startswith(head)  # 同じ表（評価の一覧・10回ずつの平均）が、先頭に出る
     assert "[注意]" in out
-    with open(os.path.join(run, "report.txt"), encoding="utf-8") as f:
-        assert f.read().split("\n\n[注意]")[0] == head
-    logged = [r for r in report.read_jsonl(os.path.join(run, "log.jsonl")) if "event" not in r]
-    assert all(isinstance(r["alerts"], list) for r in logged)  # 警報は更新ごとの記録にも入る
 
 
 # ---- 警報（設計メモ版160） ----

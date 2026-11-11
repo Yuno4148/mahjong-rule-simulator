@@ -23,11 +23,9 @@
     python -m riichienv.ai.outcome --run RUN                 # 最終的なポイントの予測のモデル（作り直しも同じ）
     python -m riichienv.ai.train --out RUN --resume --mix-single 0.5 --mix-east 0.25 --mix-half 0.25
     # 学習の相手は自分と同じモデル：最新の重みと過去の世代（RUN/generations/）を混ぜる（設定 latest_prob など）
-    # ~~--past-self true（相手に過去の自分 RUN/past.pt を混ぜる）~~（2026-11-11 改訂：世代の仕組みに置き換えた）
     python -m riichienv.ai.goal --run RUN [--games 10000]    # 目標の判定（95%信頼区間の下の端が0超か）
 
-回す手順は docs/ai_runbook.md（最初に回す順番・止め方と再開・記録の見方・止めて報告する目安・
-メモリの見張り・段階2の手順。作業場所ごとの準備の節：Mac・Google Colab・Linux。端末の切り替えの節もある）。
+回す手順・RUN の中のファイル・止め方は docs/ai_runbook.md。
 作業場所によらず、コマンドは同じ。GPU は、その計算機にあるもの（CUDA があれば CUDA、なければ MPS。
 memory.gpu_kind）を使う。Colab は colab/ai_colab.ipynb（ドライブの job.sh を走らせる）。
 作業場所の設定（device など。config.py の WORKPLACE_FIELDS）は、保存から引き継がない。

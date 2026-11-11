@@ -11,7 +11,7 @@ GPU の種類は、その計算機にあるもの（CUDA があれば "cuda"、�
 
 記録の名前：`rss_gb`、GPU を使うときだけ `gpu`（"mps"・"cuda"）、`gpu_allocated_gb`（テンソルの確保量）、
 `gpu_reserved_gb`（ドライバ・キャッシュが確保している量）。
-~~前の名前：`mps_allocated_gb`・`mps_driver_gb`~~（2026-11-11 改訂）。前の名前の記録も、読むときは同じ意味で扱う。
+前の名前（`mps_allocated_gb`・`mps_driver_gb`）の記録も、読むときは同じ意味で扱う。
 """
 
 from __future__ import annotations

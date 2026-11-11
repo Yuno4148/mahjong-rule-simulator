@@ -388,7 +388,7 @@ class Game:
 
     - 局の始まりごとに、`seating(局の通し番号)` で4席の決め方（`LATEST`・世代の番号・`MACHINE`）を決め、機械でない席に
       `Seat` を置く。`learner` の席は必ず `LATEST`（`result` と評価の集計は、この席のもの）。`seating` を省くと、
-      `learner` が最新で残りの3席が機械。
+      `seating.decide_seats` の `mixed=False`。
     - 終わった局ごとに、最新の重みの席の `Segment` を `outbox` に入れる（`keep_turns` のとき。東風戦・半荘戦は
       `need_outcome` も要る）。手番の記録（トークンを含み、重い）は `Segment` が持ち、Game は持たない。終わった後は
       `release()` で、要る結果（`result`・`starts` など）だけを残す。

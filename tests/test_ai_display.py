@@ -120,7 +120,7 @@ def test_eval_table_makes_one_row_per_evaluation_from_the_records():
 def test_eval_table_without_multi_games_shows_dashes():
     rows = [{"update": 5, "single": eval_entry(0.5, 0.1, 0.1, 0.2, 0.1)}]
     line = report.eval_compare_table(rows)[1]
-    assert "0.500±0.100" in line and line.count("-") == 4  # 確率どおりの評価・東風戦・半荘戦は「-」
+    assert "0.500±0.100" in line and line.count("-") == 6  # リーチ・鳴き・確率どおりの評価・東風戦・半荘戦は「-」
 
 
 # ---- (b) 学習中の表 ----
@@ -298,5 +298,8 @@ def test_sampled_evaluation_and_report_columns():
     assert set(out["single_sample"]) == {"games", "delta_mean", "delta_stderr", "win_rate"}
     ev = report.eval_compare_table([{"update": 1, **out}])
     assert "確率 素点" in ev[0] and ev[1].split("|")[2].strip() != "-"
-    learn = report.learn_compare_table([{"update": 1, "value_ev": 0.25}])
-    assert "価値EV" in learn[0] and "0.25" in learn[1]
+    assert "リーチ" in ev[0] and "鳴き" in ev[0] and "riichi_rate" in out["single"]
+    row = {"update": 1, "value_ev": 0.25, "early_stop": True, "steps": 4, "value_steps": 6, "n_riichi": 12}
+    learn = report.learn_compare_table([row, {**row, "update": 2, "early_stop": False}])
+    assert "価値EV終" in learn[0] and "リーチ選" in learn[0] and "0.25" in learn[1]
+    assert "1/2" in learn[1] and "4.0" in learn[1] and "6.0" in learn[1] and " 12" in learn[1]

@@ -407,6 +407,11 @@ def test_per_kind_entropy_is_weighted_by_decisions():
     assert "discard" in kinds and kinds <= {"discard", "call", "riichi", "kan", "kyushu"}
     assert all(info[f"entropy_{k}"] > 0 for k in kinds)
     assert not [k for k in info if k.startswith(("ent_sum_", "ent_n_"))]  # 途中の集計は記録に残らない
+    n = {k: info[f"n_{k}"] for k in ("discard", "call", "riichi", "kan", "kyushu")}  # 1 epoch ぶんの判断の数
+    assert sum(n.values()) == info["decisions"] and n["discard"] > 0
+    assert all(0 <= info[k] <= 1 for k in ("call_rate", "do_rate_riichi", "do_rate_kyushu") if info[k] is not None)
+    assert (info["call_rate"] is None) == (n["call"] == 0) and (info["do_rate_riichi"] is None) == (n["riichi"] == 0)
+    assert -10 < info["value_ev_final"] <= 1
 
 
 # ---- 予測のデータ集めも、学習と同じ席の決め方 ----

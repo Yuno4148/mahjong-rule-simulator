@@ -12,7 +12,7 @@
   `1.5 × target_kl` を超えたら、そのミニバッチからその回の更新の終わりまで（残りのミニバッチと epoch すべて）、
   方策の損失とエントロピーの項を外し、価値の損失だけで重みを動かす（`early_stop`）。`steps` は方策を動かした
   回数、`value_steps` は価値だけで動かした回数。
-- エントロピーの項は、判断の種類ごとに平均してから、そのミニバッチにある種類の平均をとり、`ent_coef` をかける。
+- エントロピーの項は、そのミニバッチの全判断のエントロピーの平均（記録の `entropy`）に `ent_coef` をかける。
 - 最適化の部品は2つの組に分ける。押し度の枝（`push_net`・`push_head`）は `lr × push_lr_scale`、それ以外
   （価値の枝を含む）は `lr`。
 - 損失か勾配のノルムが有限でなくなったら、重みを動かさずに `NonFiniteError` で止める。
@@ -139,13 +139,12 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         ratios.append(ratio)
         log_ratios.append(log_ratio.detach())
     surrogate = torch.cat(surrogates)
-    entropy = torch.cat(entropies).mean()  # 記録用（全判断の平均）
-    kind_entropy = torch.stack([e.mean() for e in entropies]).mean()  # 損失に使う（種類ごとの平均の平均）
+    entropy = torch.cat(entropies).mean()  # 全判断の平均（損失にも使う）
     ratio = torch.cat(ratios)
     log_ratio = torch.cat(log_ratios)
     policy_loss = -surrogate.mean()
     value_only = cfg.vf_coef * value_loss
-    loss = value_only + policy_loss - cfg.ent_coef * kind_entropy
+    loss = value_only + policy_loss - cfg.ent_coef * entropy
     info = {
         "value_only": value_only,  # 打ち切った後に使う、価値だけの損失（`ppo_update` が取り出す）
         "loss": loss.item(),
@@ -176,11 +175,27 @@ def _averages(sums: dict[str, float], count: int) -> dict[str, float]:
     return out
 
 
-def _value_ev(turns: list[Turn]) -> float:
-    """価値の見積もりの当たり具合：1 − Var(ret − value) ÷ Var(ret)（ret の分散がなければ 0）。"""
-    rets = np.array([t.ret for t in turns], dtype=np.float64)
+def _value_ev(turns: list[Turn], rets: list[float] | None = None) -> float:
+    """価値の見積もりの当たり具合：1 − Var(結果 − value) ÷ Var(結果)（分散がなければ 0）。結果は `rets`（省略は ret）"""
+    rets = np.array([t.ret for t in turns] if rets is None else rets, dtype=np.float64)
     errs = rets - np.array([t.value for t in turns], dtype=np.float64)
     return float(1 - errs.var() / rets.var()) if rets.var() > 1e-12 else 0.0
+
+
+def _rate(decisions: list[Decision], kind: str, hit) -> float | None:
+    """`kind` の判断のうち、`hit(判断)` が真の割合（その種類の判断がなければ None）。"""
+    chosen = [hit(d) for d in decisions if d.kind == kind]
+    return sum(chosen) / len(chosen) if chosen else None
+
+
+def _choice_stats(turns: list[Turn], sums: dict[str, float], epochs: int) -> dict:
+    """種類ごとの判断の数（1 epoch ぶん）と、する・鳴くを選んだ割合（見送りは鳴きの最後の候補）。"""
+    decisions = [d for t in turns for d in t.decisions]
+    out = {f"n_{k}": round(sums[f"ent_n_{k}"] / epochs) for k in ("discard", "call", "riichi", "kan", "kyushu")}
+    out["do_rate_riichi"] = _rate(decisions, "riichi", lambda d: d.choice == 1)
+    out["do_rate_kyushu"] = _rate(decisions, "kyushu", lambda d: d.choice == 1)
+    out["call_rate"] = _rate(decisions, "call", lambda d: d.choice < len(d.sub) - 1)
+    return out
 
 
 def _normalize_advantages(turns: list[Turn]) -> list[float]:
@@ -212,6 +227,7 @@ def ppo_update(
     if not turns:
         return {}
     value_ev = _value_ev(turns)
+    final = [g.reward / g.scale(cfg) for g in games for _ in g.turns]  # 局の終わりまでの報酬の合計（γ=1）
     originals = _normalize_advantages(turns)
     sums: dict[str, float] = defaultdict(float)
     count = 0  # 測ったミニバッチの数
@@ -256,7 +272,7 @@ def ppo_update(
     out["early_stop"] = early_stop
     out["steps"] = steps
     out["value_steps"] = value_steps
-    out["value_ev"] = value_ev
+    out.update(_choice_stats(turns, sums, cfg.epochs), value_ev=value_ev, value_ev_final=_value_ev(turns, final))
     out["turns"] = len(turns)
     out["decisions"] = int(sum(len(t.decisions) for t in turns))
     return out

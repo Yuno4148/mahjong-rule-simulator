@@ -31,7 +31,7 @@ class AiConfig:
     minibatch_turns: int = 2048  # 更新1回あたりの手番（押し度を出す単位）の数
     clip: float = 0.2
     vf_coef: float = 0.5  # 価値の損失の重み
-    ent_coef: float = 0.1  # 方策のエントロピーの項の重み
+    ent_coef: float = 0.03  # 方策のエントロピーの項の重み
     max_grad_norm: float = 0.5
     # 方策の動いた量（approx_kl）が、これの 1.5 倍を超えたミニバッチからは、その回の更新の終わりまで、方策の損失と
     # エントロピーの項を外して価値の損失だけで動かす（0なら使わない）。

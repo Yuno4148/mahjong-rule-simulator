@@ -706,7 +706,7 @@ def test_report_table_and_warnings():
         run_name="run",
     )
     assert "[注意]" in text
-    assert text.count("\n") < 40 and all(len(line) < 140 for line in text.splitlines())
+    assert text.count("\n") < 40 and all(len(line) < 160 for line in text.splitlines())
     # 目安を外れた値には印が付く。
     base = {"update": 1, "games_total": 1, "rss_gb": 4.5, "push_low_frac": 0.95, "final_clip_frac": 0.5}
     rows = [{**base, "update": i, "early_stop": True, "steps": 0} for i in (1, 2, 3)]

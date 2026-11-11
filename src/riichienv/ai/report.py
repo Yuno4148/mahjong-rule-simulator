@@ -141,7 +141,7 @@ def eval_compare_table(eval_rows: list[dict]) -> list[str]:
     """(a) これまでの評価を1行ずつ並べた表。新しい行が下に増える。"""
     groups = [
         ["更新"],
-        ["1局 素点", "和了", "テンパイ", "放銃"],
+        ["1局 素点", "和了", "テンパイ", "放銃", "リーチ", "鳴き"],
         ["確率 素点", "確率 和了"],
         ["東風戦", "半荘戦"],
         ["押し度"],
@@ -158,6 +158,8 @@ def eval_compare_table(eval_rows: list[dict]) -> list[str]:
                 _fmt(base.get("win_rate"), ".1f", 100, "%"),
                 _fmt(base.get("tenpai_rate"), ".1f", 100, "%"),
                 _fmt(base.get("deal_in_rate"), ".1f", 100, "%"),
+                _fmt(base.get("riichi_rate"), ".1f", 100, "%"),
+                _fmt(base.get("calls_per_game"), ".2f"),
                 _pm(sample.get("delta_mean"), sample.get("delta_stderr"), ".3f", ".3f"),
                 _fmt(sample.get("win_rate"), ".1f", 100, "%"),
                 _pm(east.get("points_mean"), east.get("points_stderr"), ".2f", ".2f"),
@@ -181,7 +183,8 @@ def learn_compare_table(updates: list[dict], step: int = WINDOW) -> list[str]:
     groups = [
         ["更新"],
         ["素点最新", "素点過去"],
-        ["kl", "clip", "押し度", "価値EV"],
+        ["kl", "clip", "押し度", "価値EV", "価値EV終"],
+        ["打切", "方策歩", "価値歩", "リーチ選", "鳴き選", "nリーチ"],
         [f"E{name}" for _, name in ent_cols],
         ["流局", "和了", "テンパイ", "放銃", "リーチ", "鳴き"],
     ]
@@ -204,6 +207,13 @@ def learn_compare_table(updates: list[dict], step: int = WINDOW) -> list[str]:
                 _fmt(_mean(rs, "final_clip_frac"), ".2f"),
                 _fmt(_mean(rs, "push_mean"), ".3f"),
                 _fmt(_mean(rs, "value_ev"), ".2f"),
+                _fmt(_mean(rs, "value_ev_final"), ".2f"),
+                f"{sum(bool(r.get('early_stop')) for r in rs)}/{len(rs)}",
+                _fmt(_mean(rs, "steps"), ".1f"),
+                _fmt(_mean(rs, "value_steps"), ".1f"),
+                _fmt(_mean(rs, "do_rate_riichi"), ".2f"),
+                _fmt(_mean(rs, "call_rate"), ".2f"),
+                _fmt(_mean(rs, "n_riichi"), ".0f"),
                 *ents,
                 _fmt(_mean(rs, "draw_rate"), ".1f", 100, "%"),
                 _fmt(_mean(rs, "win_rate"), ".1f", 100, "%"),

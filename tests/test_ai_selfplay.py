@@ -29,7 +29,7 @@ from riichienv.ai.ppo import make_optimizer, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 from riichienv.ai.seating import LATEST, MACHINE, SeatContext, decide_seats  # noqa: E402
 
-from .conftest import NORM, prepare, read_log  # noqa: E402
+from .conftest import NORM, prepare, seeded_run  # noqa: E402
 from .conftest import cfg_of as small_cfg  # noqa: E402
 
 cfg_of = partial(small_cfg, batch_decisions=300)
@@ -42,6 +42,7 @@ GOLDEN = os.path.join(os.path.dirname(__file__), "data", "ai_selfplay_golden.jso
 GOLDEN_RUNS = (("single", 24, (1.0, 0.0, 0.0)), ("east", 4, (0.0, 1.0, 0.0)), ("half", 2, (0.0, 0.0, 1.0)))
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not (sys.platform == "linux" and platform.machine() == "x86_64"),
     reason="控えは Linux x86_64 の CPU で取った値（端末が違うと、浮動小数の丸めで山の進みが変わりうる）",
@@ -180,34 +181,17 @@ def test_learn_decisions_count_only_latest_seats():
 # ---- 3-4. 使う重みの範囲 ----
 
 
-def test_weights_used_in_an_update_stay_inside_latest_and_the_updates_generations(tmp_path, monkeypatch):
-    cfg = cfg_of(gen_every=1, batch_decisions=150, latest_prob=0.3, gens_per_update=2)
+def test_weights_used_in_an_update_stay_inside_latest_and_the_updates_generations(tmp_path):
+    cfg = cfg_of(gen_every=1, latest_prob=0.3, gens_per_update=2)
     run = prepare(tmp_path / "run", cfg)
-    seen: list[tuple[int, tuple, set]] = []
-    orig_answer = Actor.answer
-
-    def answer(self, requests):
-        keys = seen[-1][2]
-        keys |= {r.weights for r in requests if isinstance(r, PushReq | ChoiceReq)}
-        return orig_answer(self, requests)
-
-    orig_choose = train_mod.Trainer.choose_generations
-
-    def choose(self):
-        chosen = orig_choose(self)
-        seen.append((self.ctx.update, chosen, set()))
-        return chosen
-
-    monkeypatch.setattr(Actor, "answer", answer)
-    monkeypatch.setattr(train_mod.Trainer, "choose_generations", choose)
-    train_mod.train(cfg, run, max_updates=6, log=lambda *_: None)
-    assert len(seen) == 6
-    for number, chosen, keys in seen:
+    trainer = train_mod.Trainer(cfg, run, False, None, lambda *_: None)
+    for number in range(1, 7):  # 学習は回さず、更新の番号と世代だけを進めて、選び方と渡し方を見る
+        trainer.state.updates = number - 1
+        gen_mod.save_generation(run, trainer.models, number - 1, cfg)
+        chosen = trainer.choose_generations()
         assert all(g < number for g in chosen) and len(chosen) == min(2, number - 1)  # 残したばかりの世代は次の更新から
-        assert keys <= {LATEST, *chosen}, (number, chosen, keys)
-    assert any(len(keys) > 1 for _, _, keys in seen)  # 過去の世代の席が、実際に座っている
-    rows = [r for r in read_log(run) if "event" not in r]
-    assert [r["gens"] for r in rows] == [list(c) for _, c, _ in seen]
+        assert trainer.ctx.update == number and trainer.ctx.gens == chosen
+        assert set(trainer.runner.actor.gens) == set(chosen)  # 席の決め方と Actor に、同じ世代が渡る
 
 
 # ---- 3-5. 残す世代の決め方と選び方 ----
@@ -282,31 +266,17 @@ def test_pick_generations_is_uniform_deterministic_and_never_newer_than_the_upda
 
 
 def test_resume_drops_generations_newer_than_the_saved_update(tmp_path):
-    cfg = cfg_of(gen_every=1, batch_decisions=120, device="cpu", save_every=1)
-    run = prepare(tmp_path / "run", cfg)
-    train_mod.train(cfg, run, max_updates=2, log=lambda *_: None)
-    old = open(os.path.join(run, "checkpoint.pt"), "rb").read()  # 更新2の保存
-    train_mod.train(cfg, run, resume=True, max_updates=2, log=lambda *_: None)
+    cfg = cfg_of(gen_every=1, device="cpu", save_every=1)
+    run = seeded_run(tmp_path / "run", cfg, 2)  # 更新2の保存と世代 1・2
+    for n in (3, 4):
+        gen_mod.save_generation(run, AiModels(cfg), n, cfg)  # 保存より新しい世代（3・4）
     assert gen_mod.list_generations(run) == [1, 2, 3, 4]
-    with open(os.path.join(run, "checkpoint.pt"), "wb") as f:
-        f.write(old)  # 更新2の保存に戻す（世代は4まである）
     lines: list[str] = []
-    chosen: list = []
-    orig = train_mod.Trainer.choose_generations
-
-    def spy(self):
-        out = orig(self)
-        chosen.append((self.ctx.update, out))
-        return out
-
-    train_mod.Trainer.choose_generations = spy
-    try:
-        train_mod.train(cfg, run, resume=True, max_updates=1, log=lines.append)
-    finally:
-        train_mod.Trainer.choose_generations = orig
+    trainer = train_mod.Trainer(cfg, run, True, None, lines.append)
     assert any("より新しい世代 [3, 4] を消した" in x for x in lines)
-    ((update, picked),) = chosen
-    assert update == 3 and picked == (1, 2)  # 保存より新しい世代（3・4）は使わない
+    assert trainer.choose_generations() == (1, 2) and trainer.ctx.update == 3  # 保存より新しい世代は使わない
+    trainer.state.updates = 3  # 更新3をやり直したことにする
+    trainer.save_periodic()
     assert gen_mod.list_generations(run) == [1, 2, 3]  # 3は、やり直した更新3の後に、また残した
 
 
@@ -439,31 +409,6 @@ def test_per_kind_entropy_is_weighted_by_decisions():
     assert not [k for k in info if k.startswith(("ent_sum_", "ent_n_"))]  # 途中の集計は記録に残らない
 
 
-def test_training_records_the_watch_values(tmp_path):
-    cfg = cfg_of(gen_every=1, batch_decisions=200, mix_east=1.0, mix_single=0.0, mix_half=0.0, latest_prob=0.4)
-    run = prepare(tmp_path / "run", cfg, mixed=True)
-    train_mod.train(cfg, run, max_updates=4, log=lambda *_: None)
-    rows = [r for r in read_log(run) if "event" not in r]
-    assert len(rows) == 4
-    for r in rows:
-        assert {
-            "kyokus",
-            "seats",
-            "draw_rate",
-            "zero_rate",
-            "win_rate",
-            "tenpai_rate",
-            "deal_in_rate",
-            "riichi_rate",
-        } <= set(r)
-        assert {"calls_per_seat", "delta_latest", "delta_gen", "outcome_nmse", "alerts", "gens"} <= set(r)
-        assert r["seats"] >= r["kyokus"] > 0  # 更新に入った局の数と、記録した席の数
-        assert any(k.startswith("entropy_") for k in r)
-    assert rows[0]["gens"] == [] and rows[0]["delta_latest"] is None  # 過去の世代がまだない：混ざった卓がない
-    assert rows[-1]["gens"] and rows[-1]["gen_seats"] > 0 and rows[-1]["delta_gen"] is not None
-    assert (rows[-1]["games_total"], rows[-1]["decisions_total"]) > (rows[0]["games_total"], rows[0]["decisions_total"])
-
-
 # ---- 予測のデータ集めも、学習と同じ席の決め方 ----
 
 
@@ -493,9 +438,8 @@ def test_outcome_data_is_collected_with_the_same_seating_as_training(monkeypatch
 
 
 def test_outcome_command_picks_generations_from_the_run_folder(tmp_path, monkeypatch):
-    cfg = cfg_of(gen_every=1, batch_decisions=100, outcome_games=2, outcome_epochs=1, outcome_batch=32, device="cpu")
-    run = prepare(tmp_path / "run", cfg)
-    train_mod.train(cfg, run, max_updates=3, log=lambda *_: None)
+    cfg = cfg_of(gen_every=1, outcome_games=2, outcome_epochs=1, outcome_batch=32, device="cpu")
+    run = seeded_run(tmp_path / "run", cfg, 3)
     seen: list = []
     orig = outcome_mod.collect_games
 

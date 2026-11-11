@@ -11,6 +11,7 @@ import os
 try:
     import torch
 
+    from riichienv.ai import generations, train
     from riichienv.ai.config import AiConfig
     from riichienv.ai.features import Normalizer
     from riichienv.ai.models import AiModels
@@ -63,8 +64,6 @@ def small_models(cfg: AiConfig | None = None):
 
 def seeded_run(folder, cfg: AiConfig, updates: int, mixed: bool = False) -> str:
     """学習を回さずに、更新 `updates` 回まで進んだ保存と、世代 1〜`updates` を置く。"""
-    from riichienv.ai import generations, train
-
     run = prepare(folder, cfg, mixed)
     trainer = train.Trainer(cfg, run, False, None, lambda *_: None)
     trainer.state.updates = updates
@@ -76,8 +75,6 @@ def seeded_run(folder, cfg: AiConfig, updates: int, mixed: bool = False) -> str:
 
 def fake_update(monkeypatch, **fields) -> None:
     """`Trainer.update_once` を偽物にする（対局も PPO も打たず、更新を1つ進め、log.jsonl に1行書いて返す）。"""
-    from riichienv.ai import train
-
     def update_once(self, stop):
         self.state.updates += 1
         record = {"update": self.state.updates, "alerts": [], **fields}

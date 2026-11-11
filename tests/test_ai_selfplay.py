@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import sys
+from functools import partial
 
 import pytest
 
@@ -19,50 +20,21 @@ from riichienv.ai import outcome as outcome_mod  # noqa: E402
 from riichienv.ai import train as train_mod  # noqa: E402
 from riichienv.ai.checkpoint import load_checkpoint  # noqa: E402
 from riichienv.ai.config import AiConfig  # noqa: E402
-from riichienv.ai.features import Normalizer, outcome_features  # noqa: E402
+from riichienv.ai.features import outcome_features  # noqa: E402
 from riichienv.ai.game import ChoiceReq, Game, PushReq, Seat, Segment  # noqa: E402
 from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.monitor import summarize_segments  # noqa: E402
-from riichienv.ai.outcome import OutcomeModel, save_outcome  # noqa: E402
+from riichienv.ai.outcome import OutcomeModel  # noqa: E402
 from riichienv.ai.ppo import make_optimizer, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 from riichienv.ai.seating import LATEST, MACHINE, SeatContext, decide_seats  # noqa: E402
 
-CFG = AiConfig(
-    width=32,
-    layers=1,
-    heads=2,
-    ff=64,
-    n_envs=8,
-    minibatch_turns=64,
-    epochs=1,
-    batch_decisions=300,
-    eval_every=0,
-    save_every=1000,
-    snapshot_every=0,
-    outcome_hidden=16,
-    outcome_layers=2,
-)
-NORM = Normalizer(riichi_sticks=1.0, honba=1.0, score=10000.0)
+from .conftest import NORM, prepare, read_log  # noqa: E402
+from .conftest import cfg_of as small_cfg  # noqa: E402
+
+cfg_of = partial(small_cfg, batch_decisions=300)
+CFG = cfg_of()
 GOLDEN = os.path.join(os.path.dirname(__file__), "data", "ai_selfplay_golden.json")
-
-
-def cfg_of(**kw) -> AiConfig:
-    return AiConfig(**{**CFG.__dict__, **kw})
-
-
-def prepare(folder, cfg: AiConfig, mixed: bool = False) -> str:
-    os.makedirs(folder, exist_ok=True)
-    NORM.save(os.path.join(folder, "normalization.json"))
-    if mixed:
-        torch.manual_seed(0)
-        save_outcome(os.path.join(folder, "outcome.pt"), OutcomeModel.from_config(cfg), cfg, NORM)
-    return str(folder)
-
-
-def read_log(folder, name="log.jsonl"):
-    with open(os.path.join(folder, name), encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
 
 
 # ---- 3-1. 直す前と同じ結果になること（1席が最新、3席が機械） ----
@@ -392,6 +364,10 @@ def test_segment_reward_is_the_prediction_difference_seen_from_that_seat(mode):
                 after - pred[s.kyoku][s.seat], abs=1e-4
             )  # 最後の局は、実際の最終的なポイント
             assert s.scale_key == "final_reward_scale"
+        # 学ぶ側の局の結果の合計は、実際の最終的なポイント − 最初の予測。
+        total = sum(s.reward for s in mine if s.seat == g.learner)
+        assert total == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
+        assert g.result.final_points == pytest.approx(g.final_abs[g.learner]) and len(g.result.kyokus) == len(g.starts)
         kyokus_of = {seat: {s.kyoku for s in mine if s.seat == seat} for seat in range(4)}
         swapped += sum(
             len(ks) != len(g.starts) for ks in kyokus_of.values()

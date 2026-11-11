@@ -27,13 +27,9 @@ from riichienv.ai.normalize import measure  # noqa: E402
 from riichienv.ai.ppo import assign_advantages, make_optimizer, minibatch_loss, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
-CFG = AiConfig(width=32, layers=1, heads=2, ff=64, n_envs=8, minibatch_turns=64, epochs=1)
-NORM = Normalizer()
+from .conftest import NORM, cfg_of, small_models  # noqa: E402
 
-
-def small_models():
-    torch.manual_seed(0)
-    return AiModels(CFG)
+CFG = cfg_of()
 
 
 def play(models, n=6, greedy=False, seed=0, with_games=False):
@@ -72,7 +68,7 @@ def test_tokens_shapes_and_riichi_flag():
 
 
 def test_model_output_shapes():
-    m = small_models()
+    m = small_models(CFG)
     b = 3
     r, p = torch.zeros(b, ROUND_DIM), torch.zeros(b, 4, PLAYER_DIM)
     d, dm = torch.randn(b, 5, DISCARD_DIM), torch.ones(b, 5, dtype=torch.bool)
@@ -112,7 +108,7 @@ def test_sampling_and_kan_none_is_zero():
 
 
 def test_games_are_legal_and_decisions_are_recorded():
-    segments, games = play(small_models(), n=6, with_games=True)
+    segments, games = play(small_models(CFG), n=6, with_games=True)
     assert len(games) == 6 and len(segments) == 6  # 1局だけの対局：学ぶ側1席の Segment が1つずつ
     assert len({g.learner for g in games}) > 1
     kinds = set()
@@ -127,7 +123,7 @@ def test_games_are_legal_and_decisions_are_recorded():
 
 
 def test_push_is_asked_once_per_turn_and_forced_discard():
-    models = small_models()
+    models = small_models(CFG)
     counts = {"push": 0, "choice": 0}
     forced = []
     orig = Actor.answer
@@ -165,7 +161,7 @@ def test_forced_discard_after_call():
 
 
 def test_ppo_update_runs_and_gradients_flow():
-    models = small_models()
+    models = small_models(CFG)
     games = play(models, n=8)
     for g in games:
         assign_advantages(g, CFG)
@@ -207,7 +203,7 @@ def test_ppo_update_runs_and_gradients_flow():
 
 
 def test_save_and_resume(tmp_path):
-    models = small_models()
+    models = small_models(CFG)
     opt = make_optimizer(models, CFG)
     games = play(models, n=6)
     gen, rng = torch.Generator().manual_seed(5), np.random.default_rng(5)

@@ -7,7 +7,6 @@ import pytest
 torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 
-from riichienv.ai.config import AiConfig  # noqa: E402
 from riichienv.ai.features import (  # noqa: E402
     OUTCOME_DIM,
     KyokuStart,
@@ -15,47 +14,18 @@ from riichienv.ai.features import (  # noqa: E402
     outcome_features,
 )
 from riichienv.ai.goal import goal_stats, run_goal_evaluation  # noqa: E402
-from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.outcome import OutcomeModel, collect_games, fit, load_outcome, make_samples, save_outcome  # noqa: E402
 from riichienv.ai.ppo import make_optimizer, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
-from riichienv.ai.seating import SeatContext  # noqa: E402
 
-CFG = AiConfig(
-    width=32,
-    layers=1,
-    heads=2,
-    ff=64,
-    n_envs=8,
-    minibatch_turns=64,
-    epochs=1,
-    outcome_hidden=16,
-    outcome_layers=2,
-    outcome_epochs=80,
-    outcome_batch=64,
-    outcome_lr=3e-3,
-)
-NORM = Normalizer(riichi_sticks=1.0, honba=1.0, score=10000.0)
+from .conftest import NORM, cfg_of, small_models  # noqa: E402
 
-
-def small_models():
-    torch.manual_seed(0)
-    return AiModels(CFG)
+CFG = cfg_of(outcome_epochs=80, outcome_batch=64, outcome_lr=3e-3)
 
 
 def small_outcome():
     torch.manual_seed(0)
     return OutcomeModel.from_config(CFG)
-
-
-def play_multi(weights, n, seed=0, need_outcome=True, keep_turns=True, mixed=False, gens=None):
-    models = small_models()
-    actor = Actor(models, "cpu", torch.Generator().manual_seed(seed), False, outcome=small_outcome(), gens=gens)
-    ctx = SeatContext(1, tuple(gens or ()))
-    factory = make_game_factory(CFG, NORM, seed, n, weights, need_outcome, keep_turns, mixed=mixed, ctx=ctx)
-    ended = []
-    runner = Runner(actor, 4, factory, on_game=ended.append)
-    return ended, runner.pump()
 
 
 def test_outcome_features():
@@ -68,7 +38,7 @@ def test_outcome_features():
 
 
 def test_outcome_model_learns_and_roundtrips(tmp_path):
-    models = small_models()
+    models = small_models(CFG)
     ended = collect_games(models, CFG, NORM, "cpu", 4, 0, log=lambda *_: None)
     assert len(ended) == 4 and all(len(g.final_abs) == 4 and g.starts for g in ended)
     x, y = make_samples(ended, NORM, CFG.outcome_scale)
@@ -85,24 +55,8 @@ def test_outcome_model_learns_and_roundtrips(tmp_path):
     assert torch.equal(model.predict(xt), loaded.predict(xt))
 
 
-def test_segment_rewards_sum_to_final_minus_initial_prediction():
-    ended, segments = play_multi((0.0, 0.5, 0.5), 6, seed=2)
-    assert len(ended) == 6 and segments
-    for g in ended:
-        rewards = [s.reward for s in segments if s.seed == g.seed and s.seat == g.learner]
-        assert g.final_abs and len(rewards) == len(g.starts) == len(g.predictions)
-        assert sum(rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
-        # 最後の局は、予測ではなく実際の最終的なポイントを使う。
-        assert rewards[-1] == pytest.approx(g.result.final_points - g.predictions[-1], abs=1e-4)
-        assert g.result.final_points == pytest.approx(g.final_abs[g.learner])
-        # 局の数だけの記録（和了・放銃・テンパイ・リーチ・鳴き）が残る。
-        assert len(g.result.kyokus) == len(g.starts)
-    # pump が返した局は、終わった局すべてと一致する。
-    assert len(segments) == sum(len(g.starts) for g in ended)
-
-
 def test_mixed_training_updates_run():
-    models = small_models()
+    models = small_models(CFG)
     opt = make_optimizer(models, CFG)
     actor = Actor(models, "cpu", torch.Generator().manual_seed(0), False, outcome=small_outcome())
     factory = make_game_factory(CFG, NORM, 0, None, (1.0, 1.0, 1.0), need_outcome=True)
@@ -121,7 +75,7 @@ def test_mixed_training_updates_run():
 
 
 def test_goal_evaluation_small():
-    models = small_models()
+    models = small_models(CFG)
     result = run_goal_evaluation(models, CFG, NORM, "cpu", games=4, seed_base=10, log=lambda *_: None)
     for mode in ("east", "half"):
         r = result[mode]

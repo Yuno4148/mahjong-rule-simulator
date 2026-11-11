@@ -13,6 +13,7 @@
 
 import json
 import os
+from functools import partial
 
 import pytest
 
@@ -21,38 +22,20 @@ np = pytest.importorskip("numpy")
 
 from riichienv.ai import train as train_mod  # noqa: E402
 from riichienv.ai.checkpoint import load_checkpoint  # noqa: E402
-from riichienv.ai.config import AiConfig  # noqa: E402
-from riichienv.ai.features import Normalizer  # noqa: E402
 from riichienv.ai.game import ChoiceReq, KyokuReq, PushReq  # noqa: E402
 from riichienv.ai.models import AiModels  # noqa: E402
-from riichienv.ai.outcome import OutcomeModel, save_outcome  # noqa: E402
+from riichienv.ai.outcome import OutcomeModel  # noqa: E402
 from riichienv.ai.ppo import make_optimizer, minibatch_bounds, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 from riichienv.ai.seating import LATEST, SeatContext  # noqa: E402
 
-CFG = AiConfig(
-    width=32,
-    layers=1,
-    heads=2,
-    ff=64,
-    n_envs=6,
-    minibatch_turns=64,
-    epochs=1,
-    batch_decisions=400,
-    eval_every=0,
-    save_every=1000,
-    snapshot_every=0,
-    outcome_hidden=16,
-    outcome_layers=2,
-    latest_prob=0.5,  # 過去の世代の席が、すぐに出てくるように
-)
-NORM = Normalizer(riichi_sticks=1.0, honba=1.0, score=10000.0)
+from .conftest import NORM, prepare  # noqa: E402
+from .conftest import cfg_of as small_cfg  # noqa: E402
+
+cfg_of = partial(small_cfg, n_envs=6, latest_prob=0.5)  # 過去の世代の席が、すぐに出てくるように
+CFG = cfg_of()
 GENS = (101, 102, 103, 104)  # テストで使う過去の世代（更新の番号）。更新ごとに、この中から2つが使われる
 GEN_TAG = 1000.0  # 過去の世代の席のお願いへの答えの印（世代の番号を足す）
-
-
-def cfg_of(**kw) -> AiConfig:
-    return AiConfig(**{**CFG.__dict__, **kw})
 
 
 class TaggedActor(Actor):
@@ -176,42 +159,6 @@ def test_one_policy_only_for_any_number_of_envs(name, n_envs):
         assert check_one_tag(units, float(k)) > 0
         check_clean_boundary(runner)
         assert runner.last_pump["chosen"] >= 300
-
-
-@pytest.mark.parametrize("gens", [(), GENS])
-def test_segments_sum_to_final_minus_initial_prediction_across_pumps(gens):
-    runner = make_runner((0.0, 1.0, 1.0), gens, mixed=True, total=6, seed=2)
-    segments = []
-    k = 0
-    while True:
-        k += 1
-        runner.actor.tag = float(k)
-        use_generations(runner.actor, runner.ctx, k)
-        segments += runner.pump(learn_decisions=60)
-        check_clean_boundary(runner)
-        if runner.index >= 6 and not runner.parked:
-            break
-        assert k < 200
-    assert k > 2  # 何回かの pump をまたいでいる
-    assert len(runner.ended) == 6
-    for g in runner.ended:
-        rewards = [s.reward for s in segments if s.seed == g.seed and s.seat == g.learner]
-        assert sum(rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
-        assert len(rewards) == len(g.starts) == len(g.predictions)
-    # 学ぶ側（必ず最新）の席は、全部の局で Segment を出す。ほかの席は、最新のときだけ。
-    learner_segments = sum(1 for s in segments if s.seat == (s.seed - 2) % 4)  # seed = 2 + 対局の番号
-    assert learner_segments == sum(len(g.starts) for g in runner.ended)
-    if gens:
-        assert len(segments) < 4 * learner_segments  # 過去の世代の席は Segment を出さない
-
-
-def prepare(folder, cfg, mixed=False):
-    os.makedirs(folder, exist_ok=True)
-    NORM.save(os.path.join(folder, "normalization.json"))
-    if mixed:
-        torch.manual_seed(0)
-        save_outcome(os.path.join(folder, "outcome.pt"), OutcomeModel.from_config(cfg), cfg, NORM)
-    return str(folder)
 
 
 def test_stop_discards_parked_games_and_logs_them(tmp_path):

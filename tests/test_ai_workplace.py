@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
@@ -15,44 +16,18 @@ from riichienv.ai import evaluate, report  # noqa: E402
 from riichienv.ai import lock as lock_mod  # noqa: E402
 from riichienv.ai import outcome as outcome_mod  # noqa: E402
 from riichienv.ai import train as train_mod  # noqa: E402
-from riichienv.ai.checkpoint import load_checkpoint, save_checkpoint, to_cpu  # noqa: E402
+from riichienv.ai.checkpoint import load_checkpoint, to_cpu  # noqa: E402
 from riichienv.ai.config import WORKPLACE_FIELDS, AiConfig, without_workplace  # noqa: E402
 from riichienv.ai.features import Normalizer  # noqa: E402
 from riichienv.ai.lock import LockedError, RunLock  # noqa: E402
 
-SMALL = {
-    "width": 32,
-    "layers": 1,
-    "heads": 2,
-    "ff": 64,
-    "n_envs": 8,
-    "batch_decisions": 200,
-    "epochs": 1,
-    "minibatch_turns": 64,
-    "eval_every": 0,
-    "save_every": 1,
-    "snapshot_every": 1,
-    "max_memory_gb": 0.0,
-    "device": "cpu",
-}
+from .conftest import cfg_of as small_cfg  # noqa: E402
+from .conftest import prepare, read_log  # noqa: E402
+
+cfg_of = partial(small_cfg, batch_decisions=200, save_every=1, snapshot_every=1, max_memory_gb=0.0, device="cpu")
 ARCH = ["--width", "32", "--layers", "1", "--heads", "2", "--ff", "64", "--batch-decisions", "200"]
 ARCH += ["--epochs", "1", "--minibatch-turns", "64", "--eval-every", "0", "--save-every", "1"]
 ARCH += ["--max-memory-gb", "0"]
-
-
-def cfg_of(**kw) -> AiConfig:
-    return AiConfig(**{**SMALL, **kw})
-
-
-def prepare(folder) -> str:
-    os.makedirs(folder, exist_ok=True)
-    Normalizer().save(os.path.join(folder, "normalization.json"))
-    return str(folder)
-
-
-def read_log(folder):
-    with open(os.path.join(folder, "log.jsonl"), encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
 
 
 def quiet(*_):
@@ -105,9 +80,10 @@ def test_resume_uses_this_terminals_workplace_settings_not_saved_ones(tmp_path):
     assert load_checkpoint(path)["state"]["updates"] == 3  # 3回の実行で、1回ずつ進んだ
 
 
-def test_start_is_recorded_on_every_process_start(tmp_path):
+def test_start_is_recorded_on_every_process_start_and_save_records_commit(tmp_path):
     run = prepare(tmp_path / "run")
     train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
+    assert load_checkpoint(os.path.join(run, "checkpoint.pt"))["commit"] == ckpt_mod.code_commit()
     train_mod.train(cfg_of(), run, resume=True, max_updates=1, log=quiet)
     starts = [r for r in read_log(run) if r.get("event") == "start"]
     assert [s["resume"] for s in starts] == [False, True]
@@ -304,22 +280,6 @@ def test_resume_warns_when_commit_differs_and_not_otherwise(tmp_path, monkeypatc
     row = [r for r in read_log(run) if r.get("event") == "commit_mismatch"][-1]
     assert row["saved_commit"] == "aaa" and row["commit"] == "bbb"
     assert load_checkpoint(os.path.join(run, "checkpoint.pt"))["state"]["updates"] == 3  # 続きは動いた
-
-
-def test_save_checkpoint_records_commit(tmp_path):
-    run = prepare(tmp_path / "run")
-    train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
-    assert load_checkpoint(os.path.join(run, "checkpoint.pt"))["commit"] == ckpt_mod.code_commit()
-    assert callable(save_checkpoint)
-
-
-def test_report_ignores_start_rows_and_shows_commit_mismatch(tmp_path, monkeypatch):
-    run = prepare(tmp_path / "run")
-    monkeypatch.setattr(train_mod, "code_commit", lambda: "aaa")
-    monkeypatch.setattr(ckpt_mod, "code_commit", lambda: "aaa")
-    train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
-    monkeypatch.setattr(train_mod, "code_commit", lambda: "bbb")
-    train_mod.train(cfg_of(), run, resume=True, max_updates=1, log=quiet)
-    rows = report.read_jsonl(os.path.join(run, "log.jsonl"))
+    rows = report.read_jsonl(os.path.join(run, "log.jsonl"))  # report は、始めた行を注意に出さず、版の違いだけ出す
     notes = report.notes([r for r in rows if "event" not in r], [], [r for r in rows if "event" in r], 5.0)
     assert len(notes) == 1 and notes[0].startswith("!V") and "aaa" in notes[0] and "bbb" in notes[0]

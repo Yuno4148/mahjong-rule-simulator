@@ -16,35 +16,11 @@ pytest.importorskip("numpy")
 
 from riichienv.ai import report  # noqa: E402
 from riichienv.ai import train as train_mod  # noqa: E402
-from riichienv.ai.config import AiConfig  # noqa: E402
-from riichienv.ai.features import Normalizer  # noqa: E402
 
-SMALL = dict(
-    width=32,
-    layers=1,
-    heads=2,
-    ff=64,
-    n_envs=6,
-    minibatch_turns=64,
-    epochs=1,
-    batch_decisions=150,
-    eval_every=1,
-    eval_games=4,
-    eval_multi_games=2,
-    save_every=1000,
-    snapshot_every=0,
-    gen_every=1,
-    outcome_hidden=16,
-    outcome_layers=2,
-)
-NORM = Normalizer(riichi_sticks=1.0, honba=1.0, score=10000.0)
+from .conftest import cfg_of, prepare  # noqa: E402
+
+DISPLAY = dict(n_envs=6, batch_decisions=150, eval_every=1, eval_games=4, eval_multi_games=2, gen_every=1)
 LOGS = os.path.join(os.path.dirname(__file__), "..", "docs", "ai_handover", "logs")
-
-
-def prepare(folder, cfg):
-    os.makedirs(folder, exist_ok=True)
-    NORM.save(os.path.join(folder, "normalization.json"))
-    return str(folder)
 
 
 def eval_entry(mean, err, win, tenpai, deal_in, push=0.25, points=False):
@@ -195,7 +171,7 @@ def test_report_tables_are_made_from_old_named_logs(name):
 
 
 def run_training(tmp_path, updates=3, **kw):
-    cfg = AiConfig(**{**SMALL, **kw})
+    cfg = cfg_of(**{**DISPLAY, **kw})
     run = prepare(tmp_path / "run", cfg)
     lines: list[str] = []
     texts: list[str] = []
@@ -213,8 +189,9 @@ def run_training(tmp_path, updates=3, **kw):
     return run, lines, texts
 
 
-def test_update_line_is_short_and_has_only_the_listed_values(tmp_path):
-    run, lines, _ = run_training(tmp_path, updates=3)
+def test_training_prints_short_lines_and_tables_and_writes_report_txt(tmp_path):
+    run, lines, texts = run_training(tmp_path, updates=3)
+    # 更新ごとの1行：短く、決めた値だけ
     update_lines = [x for x in lines if re.match(r"^更新\d+ ", x)]
     assert len(update_lines) == 3
     for x in update_lines:
@@ -223,31 +200,21 @@ def test_update_line_is_short_and_has_only_the_listed_values(tmp_path):
             assert part in x
         for gone in ("損失", "価値", "報酬", "局/秒", "止めた対局", "エントロピー"):
             assert gone not in x  # ほかの値は log.jsonl にだけ残す
-    assert os.path.exists(os.path.join(run, "log.jsonl"))
-
-
-def test_evaluation_prints_tables_not_lines_between_update_lines(tmp_path):
-    _, lines, _ = run_training(tmp_path, updates=3)
+    # 評価のたびに、行ではなく比べる表が出る。評価の一覧は、評価のたびに1行ずつ増える
     assert not any(x.lstrip().startswith("評価 ") for x in lines)
     heads = [i for i, x in enumerate(lines) if x == "評価（全ツッパの機械3人が相手）"]
-    assert len(heads) == 3  # 評価のたびに表が出る
-    # 2つの表：評価の一覧は、評価のたびに1行ずつ増える
+    assert len(heads) == 3
     rows_after = [len(re.findall(r"^ *\d+ \|", "\n".join(lines[h : h + 8]), re.M)) for h in heads]
     assert rows_after[0] >= 1
     assert any(x == "学習中（10回ずつの平均）" for x in lines)
-
-
-def test_report_txt_is_overwritten_at_every_evaluation_and_is_plain_text(tmp_path):
-    run, _, texts = run_training(tmp_path, updates=3)
+    # RUN/report.txt は、評価のたびに上書きされる
     assert len(texts) == 3
-    path = os.path.join(run, "report.txt")
-    with open(path, "rb") as f:
+    with open(os.path.join(run, "report.txt"), "rb") as f:
         raw = f.read()
     assert not raw.startswith(b"\xef\xbb\xbf")  # BOM なし
     body = raw.decode("utf-8")
     assert body == texts[-1] + "\n"  # 最後の表で上書きされている
-    counts = [len(report.eval_compare_table(report.read_jsonl(os.path.join(run, "eval.jsonl")))) - 1]
-    assert counts == [3]
+    assert len(report.eval_compare_table(report.read_jsonl(os.path.join(run, "eval.jsonl")))) - 1 == 3
     assert [t.count("\n") for t in texts] == sorted(t.count("\n") for t in texts) and texts[0] != texts[-1]
     assert not [n for n in os.listdir(run) if n.endswith(".tmp")]  # 書きかけが残らない
     assert body == report.run_tables(run) + "\n"  # report コマンドの比べる表と同じ
@@ -263,6 +230,8 @@ def test_report_command_prints_the_same_tables(tmp_path, capsys):
     assert "[注意]" in out
     with open(os.path.join(run, "report.txt"), encoding="utf-8") as f:
         assert f.read().split("\n\n[注意]")[0] == head
+    logged = [r for r in report.read_jsonl(os.path.join(run, "log.jsonl")) if "event" not in r]
+    assert all(isinstance(r["alerts"], list) for r in logged)  # 警報は更新ごとの記録にも入る
 
 
 # ---- 警報（設計メモ版160） ----
@@ -300,10 +269,7 @@ def test_trend_alert_for_prediction_error():
     assert report.notes(rows, [], [], 0.0, outcome_val=0.2) == []
 
 
-def test_alerts_are_written_to_the_note_section_and_the_log(tmp_path):
+def test_alerts_are_written_to_the_note_section():
     rows = update_rows(250, draw_rate=0.4, win_rate=0.04, entropy_discard=2.0)
     text = report.build_tables(rows, [], {}, run_name="x")
     assert "!D" in text and "!W" in text and "[注意] \n" in text + "\n"
-    run, _, _ = run_training(tmp_path, updates=2)
-    logged = [r for r in report.read_jsonl(os.path.join(run, "log.jsonl")) if "event" not in r]
-    assert all(isinstance(r["alerts"], list) for r in logged)

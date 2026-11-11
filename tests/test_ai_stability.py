@@ -44,53 +44,17 @@ from riichienv.ai.features import (  # noqa: E402
     ROUND_REMAINING,
     ROUND_STICKS,
     ROUND_WIND,
-    Normalizer,
 )
 from riichienv.ai.game import Game, GameResult, Samples, Seat, Turn  # noqa: E402
 from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.outcome import (  # noqa: E402
     OutcomeModel,
     outcome_seed_base,  # noqa: E402
-    save_outcome,
 )
 from riichienv.ai.ppo import NonFiniteError, make_optimizer, minibatch_bounds, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
-NORM = Normalizer()
-SMALL = dict(
-    width=32,
-    layers=1,
-    heads=2,
-    ff=64,
-    n_envs=8,
-    minibatch_turns=64,
-    epochs=1,
-    batch_decisions=400,
-    eval_every=0,
-    save_every=1000,
-    snapshot_every=0,
-    outcome_hidden=16,
-    outcome_layers=2,
-)
-
-
-def cfg_of(**kw) -> AiConfig:
-    return AiConfig(**{**SMALL, **kw})
-
-
-def prepare(folder, cfg: AiConfig, mixed: bool = False) -> str:
-    """学習のフォルダに、正規化の値（と、段階2なら予測のモデル）を置く。"""
-    os.makedirs(folder, exist_ok=True)
-    NORM.save(os.path.join(folder, "normalization.json"))
-    if mixed:
-        torch.manual_seed(0)
-        save_outcome(os.path.join(folder, "outcome.pt"), OutcomeModel.from_config(cfg), cfg, NORM)
-    return str(folder)
-
-
-def read_log(folder, name="log.jsonl"):
-    with open(os.path.join(folder, name), encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+from .conftest import NORM, cfg_of, prepare, read_log  # noqa: E402
 
 
 def digest(path) -> str:

@@ -351,7 +351,13 @@ def test_segment_reward_is_the_prediction_difference_seen_from_that_seat(mode):
         factory,
         on_game=ended.append,
     )
-    segments = runner.pump()
+    segments, pumps = [], 0
+    while pumps == 0 or runner.parked or runner.index < 4:
+        pumps += 1
+        segments += runner.pump(learn_decisions=60)
+        assert runner.slots == []  # 学習の pump の後、枠は空
+        assert pumps < 200
+    assert pumps > 2  # 何回かの pump をまたいでいる
     by_seed = {g.seed: g for g in ended}
     swapped = 0
     for seed, g in by_seed.items():

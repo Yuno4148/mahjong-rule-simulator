@@ -77,7 +77,7 @@ def play_units(cfg, weights, n, seed=0, models=None):
 
 def test_defaults_and_optimizer_groups():
     cfg = AiConfig()
-    assert (cfg.lr, cfg.epochs, cfg.target_kl, cfg.push_lr_scale) == (1e-4, 2, 0.02, 0.1)
+    assert (cfg.lr, cfg.epochs, cfg.target_kl, cfg.push_lr_scale) == (1e-4, 2, 0.01, 0.1)
     models = AiModels(cfg_of())
     opt = make_optimizer(models, cfg_of(lr=1e-3, push_lr_scale=0.1))
     assert len(opt.param_groups) == 2
@@ -115,17 +115,20 @@ def test_approx_kl_is_nonnegative_and_early_stop_does_not_move_weights():
                 d.logp += 0.7
     before = {k: v.clone() for k, v in models.state_dict().items()}
     info = ppo_update(models, make_optimizer(models, cfg), units, cfg, "cpu", np.random.default_rng(0))
-    assert info["early_stop"] is True and info["steps"] == 0
-    assert info["approx_kl"] > cfg.target_kl and info["final_approx_kl"] > cfg.target_kl
+    assert info["early_stop"] is True and info["steps"] == 0 and info["value_steps"] > 0
+    assert info["approx_kl"] > 1.5 * cfg.target_kl and info["final_approx_kl"] > 1.5 * cfg.target_kl
     for k, v in models.state_dict().items():
-        assert torch.equal(v, before[k]), k  # 打ち切ったミニバッチでは、重みを動かしていない
+        if not k.startswith("push."):
+            assert torch.equal(v, before[k]), k  # 打ち切った後は、方策のモデルは動かさない（価値の枝だけ動く）
+    assert any(not torch.equal(v, before[k]) for k, v in models.state_dict().items() if k.startswith("push."))
+    assert -10 < info["value_ev"] <= 1
 
     # 打ち切りを使わなければ、すべてのミニバッチで更新する。KL は負にならない。
     cfg0 = cfg_of(target_kl=0.0, minibatch_turns=16, epochs=2)
     models, units = play_units(cfg0, None, 300, seed=1)
     info = ppo_update(models, make_optimizer(models, cfg0), units, cfg0, "cpu", np.random.default_rng(0))
     n_mini = len(minibatch_bounds(info["turns"], 16)) * 2  # 最後の端数が小さければ、1つ前に混ざる
-    assert info["early_stop"] is False and info["steps"] == n_mini
+    assert info["early_stop"] is False and info["steps"] == n_mini and info["value_steps"] == 0
     assert info["approx_kl"] >= 0 and info["final_approx_kl"] >= 0 and 0 <= info["final_clip_frac"] <= 1
     assert 0 <= info["push_low_frac"] <= 1 and 0 <= info["push_high_frac"] <= 1
     assert info["grad_norm"] > 0
@@ -138,6 +141,7 @@ def test_early_stop_midway_after_some_steps():
     info = ppo_update(models, make_optimizer(models, cfg), units, cfg, "cpu", np.random.default_rng(0))
     n_mini = len(minibatch_bounds(info["turns"], 16)) * 2  # 最後の端数が小さければ、1つ前に混ざる
     assert info["early_stop"] and 1 <= info["steps"] < n_mini
+    assert info["steps"] + info["value_steps"] == n_mini  # 打ち切った後も、価値だけで最後まで動かす
 
 
 def test_non_finite_loss_and_gradient_stop_without_moving_weights(monkeypatch):

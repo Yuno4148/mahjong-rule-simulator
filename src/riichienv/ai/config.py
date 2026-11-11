@@ -26,23 +26,24 @@ class AiConfig:
     seed: int = 0
     lr: float = 1e-4
     # この回に打った判断がこれだけになったら、新しい局を始めるのをやめ、打ちかけの局を打ち終えてから更新する
-    batch_decisions: int = 8192
+    batch_decisions: int = 32768
     epochs: int = 2  # 集めたデータでの更新の回数
-    minibatch_turns: int = 512  # 更新1回あたりの手番（押し度を出す単位）の数
+    minibatch_turns: int = 2048  # 更新1回あたりの手番（押し度を出す単位）の数
     clip: float = 0.2
     vf_coef: float = 0.5  # 価値の損失の重み
-    ent_coef: float = 0.01  # 方策のエントロピーの項の重み
+    ent_coef: float = 0.1  # 方策のエントロピーの項の重み
     max_grad_norm: float = 0.5
-    # 方策の動いた量（approx_kl）が、これを超えたミニバッチでは重みを動かさず、その回の更新をやめる（0なら使わない）。
-    target_kl: float = 0.02
+    # 方策の動いた量（approx_kl）が、これの 1.5 倍を超えたミニバッチからは、その回の更新の終わりまで、方策の損失と
+    # エントロピーの項を外して価値の損失だけで動かす（0なら使わない）。
+    target_kl: float = 0.01
     push_lr_scale: float = 0.1  # 押し度の枝（push_net・push_head）の学習率は lr × この値
     gamma: float = 1.0
     lam: float = 0.95
 
     # --- 評価・保存 ---
     eval_every: int = 10  # 何回の更新ごとに評価するか（0なら評価しない）
-    eval_games: int = 512  # 1局だけの対局の評価の数（決まった山、席を回す）
-    eval_multi_games: int = 128  # 東風戦・半荘戦の評価の数（それぞれ。0なら打たない）
+    eval_games: int = 2048  # 1局だけの対局の評価の数（決まった山、席を回す）
+    eval_multi_games: int = 0  # 東風戦・半荘戦の評価の数（それぞれ。0なら打たない）
     save_every: int = 10  # 何回の更新ごとに保存するか
     snapshot_every: int = 50  # 何回の更新ごとに番号つきの写し（RUN/snapshots/）を残すか（0なら残さない）
     keep_snapshots: int = 20  # 番号つきの写しを新しい方からいくつ残すか

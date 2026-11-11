@@ -7,6 +7,8 @@
 - どちらも：和了率・テンパイ率・放銃率（局ごと）、押し度の分布（端に張り付いた割合を含む）、押し度と
   「切った牌の危険度」「リーチ者がいるか」との関係。
 
+1局だけの対局は、同じ山で確率どおりに選ぶ評価（`single_sample`。素点の増減と和了率だけ）も打つ。
+
 結果は、終わった対局から1対局ずつ集計する（`Accumulator`）。対局の記録（手番・判断ごとの記録）は貯めない。
 
     python -m riichienv.ai.evaluate --run 学習のフォルダ [--games 512] [--multi-games 128] [--checkpoint ファイル]
@@ -20,6 +22,7 @@ import os
 import time
 
 import numpy as np
+import torch
 
 from .checkpoint import load_player
 from .config import AiConfig, seed_ranges
@@ -141,10 +144,12 @@ def play_evaluation(
     games: int | None = None,
     seed_base: int | None = None,
     mode: str = "single",
+    greedy: bool = True,
 ) -> tuple[Accumulator, float]:
     """決まった山で、長さ `mode`（single / east / half）の対局を `games` 局打つ。(集計, かかった秒数) を返す。
 
-    学ぶ側の席は対局ごとに回る。`models` は `device` に置いてあるもの（推論の場所）。
+    学ぶ側の席は対局ごとに回る。`models` は `device` に置いてあるもの（推論の場所）。`greedy` が偽なら、
+    確率どおりに選ぶ（乱数は評価の seed から決める）。
     """
     if games is None:
         games = cfg.eval_games if mode == "single" else cfg.eval_multi_games
@@ -152,7 +157,7 @@ def play_evaluation(
     models.eval()
     acc = Accumulator(multi=mode != "single")
     runner = Runner(
-        Actor(models, device, None, greedy=True),
+        Actor(models, device, None if greedy else torch.Generator().manual_seed(cfg.eval_seed), greedy=greedy),
         min(cfg.n_envs, games),
         make_game_factory(cfg, normalizer, seed_base, total=games, weights=MODE_WEIGHTS[mode], keep_turns=False),
         on_game=lambda g: acc.add(g.result) if g.result is not None else None,
@@ -170,9 +175,10 @@ def run_evaluation(
     games: int | None = None,
     seed_base: int | None = None,
     mode: str = "single",
+    greedy: bool = True,
 ) -> dict:
     """`play_evaluation` を打って、数字（と、かかった秒数）を返す。"""
-    acc, seconds = play_evaluation(models, cfg, normalizer, device, games, seed_base, mode)
+    acc, seconds = play_evaluation(models, cfg, normalizer, device, games, seed_base, mode, greedy)
     out = acc.summary()
     out["seconds"] = seconds
     return out
@@ -187,6 +193,9 @@ def run_evaluations(models: AiModels, cfg: AiConfig, normalizer: Normalizer, dev
         if games <= 0:
             continue
         out[mode] = run_evaluation(models, cfg, normalizer, device, games, mode=mode)
+        if mode == "single":
+            sample = run_evaluation(models, cfg, normalizer, device, games, mode=mode, greedy=False)
+            out["single_sample"] = {k: sample[k] for k in ("games", "delta_mean", "delta_stderr", "win_rate")}
     out["seconds"] = time.time() - start
     return out
 

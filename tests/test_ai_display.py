@@ -120,7 +120,7 @@ def test_eval_table_makes_one_row_per_evaluation_from_the_records():
 def test_eval_table_without_multi_games_shows_dashes():
     rows = [{"update": 5, "single": eval_entry(0.5, 0.1, 0.1, 0.2, 0.1)}]
     line = report.eval_compare_table(rows)[1]
-    assert "0.500±0.100" in line and line.count("-") == 2  # 東風戦・半荘戦は「-」
+    assert "0.500±0.100" in line and line.count("-") == 4  # 確率どおりの評価・東風戦・半荘戦は「-」
 
 
 # ---- (b) 学習中の表 ----
@@ -290,3 +290,13 @@ def test_alerts_are_written_to_the_note_section():
     rows = update_rows(250, draw_rate=0.4, win_rate=0.04, entropy_discard=2.0)
     text = report.build_tables(rows, [], {}, run_name="x")
     assert "!D" in text and "!W" in text and "[注意] \n" in text + "\n"
+
+
+def test_sampled_evaluation_and_report_columns():
+    # 確率どおりに選ぶ評価（1局だけ）が eval に入り、評価の表と学習中の表に新しい列が出る。
+    out = run_evaluations(AiModels(cfg_of()), cfg_of(eval_games=2, eval_multi_games=0), NORM, "cpu")
+    assert set(out["single_sample"]) == {"games", "delta_mean", "delta_stderr", "win_rate"}
+    ev = report.eval_compare_table([{"update": 1, **out}])
+    assert "確率 素点" in ev[0] and ev[1].split("|")[2].strip() != "-"
+    learn = report.learn_compare_table([{"update": 1, "value_ev": 0.25}])
+    assert "価値EV" in learn[0] and "0.25" in learn[1]

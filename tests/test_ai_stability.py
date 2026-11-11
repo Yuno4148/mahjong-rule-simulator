@@ -53,7 +53,7 @@ from riichienv.ai.outcome import (  # noqa: E402
     outcome_seed_base,  # noqa: E402
     save_outcome,
 )
-from riichienv.ai.ppo import NonFiniteError, make_optimizer, ppo_update  # noqa: E402
+from riichienv.ai.ppo import NonFiniteError, make_optimizer, minibatch_bounds, ppo_update  # noqa: E402
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
 NORM = Normalizer()
@@ -160,7 +160,7 @@ def test_approx_kl_is_nonnegative_and_early_stop_does_not_move_weights():
     cfg0 = cfg_of(target_kl=0.0, minibatch_turns=16, epochs=2)
     models, units = play_units(cfg0, None, 300, seed=1)
     info = ppo_update(models, make_optimizer(models, cfg0), units, cfg0, "cpu", np.random.default_rng(0))
-    n_mini = -(-info["turns"] // 16) * 2
+    n_mini = len(minibatch_bounds(info["turns"], 16)) * 2  # 最後の端数が小さければ、1つ前に混ざる
     assert info["early_stop"] is False and info["steps"] == n_mini
     assert info["approx_kl"] >= 0 and info["final_approx_kl"] >= 0 and 0 <= info["final_clip_frac"] <= 1
     assert 0 <= info["push_low_frac"] <= 1 and 0 <= info["push_high_frac"] <= 1
@@ -172,7 +172,7 @@ def test_early_stop_midway_after_some_steps():
     cfg = cfg_of(target_kl=1e-7, minibatch_turns=16, epochs=2, lr=3e-3)
     models, units = play_units(cfg, None, 300, seed=2)
     info = ppo_update(models, make_optimizer(models, cfg), units, cfg, "cpu", np.random.default_rng(0))
-    n_mini = -(-info["turns"] // 16) * 2
+    n_mini = len(minibatch_bounds(info["turns"], 16)) * 2  # 最後の端数が小さければ、1つ前に混ざる
     assert info["early_stop"] and 1 <= info["steps"] < n_mini
 
 

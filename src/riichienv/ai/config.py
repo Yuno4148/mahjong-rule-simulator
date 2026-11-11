@@ -25,7 +25,8 @@ class AiConfig:
     # --- PPO ---
     seed: int = 0
     lr: float = 1e-4
-    batch_decisions: int = 8192  # 終わった局から、これだけの判断が集まったら更新する
+    # この回に打った判断がこれだけになったら、新しい局を始めるのをやめ、打ちかけの局を打ち終えてから更新する
+    batch_decisions: int = 8192
     epochs: int = 2  # 集めたデータでの更新の回数
     minibatch_turns: int = 512  # 更新1回あたりの手番（押し度を出す単位）の数
     clip: float = 0.2

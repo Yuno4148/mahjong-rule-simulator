@@ -11,7 +11,7 @@ import torch
 
 from .batching import choose, collate_choice, collate_push, decision_scores
 from .features import Normalizer
-from .game import Game, OutcomeReq, PastReq, PushReq
+from .game import ChoiceReq, Game, OutcomeReq, PastReq, PushReq
 from .models import AiModels
 
 
@@ -93,6 +93,12 @@ class Runner:
       False にする。評価などで1対局ずつ集計するときは、`on_game` に関数を渡す（終わった対局ごとに呼ばれ、
       この関数が受け取るので、`ended` にも `pump` の返り値にも入らない）。`on_game` があるとき `keep_ended`
       の既定は False。
+
+    学習の集め方（`pump(learn_decisions=…)`。設計メモ版158）：
+    - この回に学ぶ側が答えた判断（`ChoiceReq`）の数が目安に届いたら、新しい局を始めず、打ちかけの局を打ち終える。
+      1回の更新で使う局は、すべて同じ重みで、最初から最後まで打たれる。
+    - 東風戦・半荘戦の対局は、局の区切り（今の局でまだ1つも答えていない状態。`OutcomeReq` に答えた直後）に
+      来たら、枠から外して `parked`（止めた対局）に移し、次の `pump` の始めに枠へ戻す。
     """
 
     def __init__(
@@ -110,7 +116,11 @@ class Runner:
         self.index = start_index  # 次に始める対局の番号
         self.on_game = on_game
         self.keep_ended = (on_game is None) if keep_ended is None else keep_ended
-        self.slots: list[tuple[Game, object, object]] = []  # (対局, ジェネレーター, 待っているお願い)
+        # (対局, ジェネレーター, 待っているお願い, 今の局でまだ答えていないか)。最後の印は、直前に答えたお願いが
+        # `OutcomeReq`（局の始まり）なら True、ほかのお願いに答えたら False。
+        self.slots: list[tuple[Game, object, object, bool]] = []
+        self.parked: list[tuple[Game, object, object, bool]] = []  # 局の区切りで止めた東風戦・半荘戦の対局
+        self.last_pump: dict = {"finish_sec": 0.0, "parked": 0, "chosen": 0}  # 直前の学習の pump の記録
         self.ended: list[Game] = []  # 終わった東風戦・半荘戦の Game（1局だけの対局は pump の返り値に入る）
         self.stats = {"decisions": 0, "turns": 0, "games": 0, "seconds": 0.0}
 
@@ -121,11 +131,11 @@ class Runner:
                 return
             self.index += 1
             gen = game.play()
-            ended = self._advance(game, gen, None, done, first=True)
+            ended = self._advance(game, gen, None, done, first=True, fresh=True)
             if ended is not None:  # 学ぶ側の判断がないまま終わった対局
                 self._finished(ended, done)
 
-    def _advance(self, game: Game, gen, answer, done: list, first: bool = False) -> Game | None:
+    def _advance(self, game: Game, gen, answer, done: list, first: bool = False, fresh: bool = False) -> Game | None:
         """対局を次のお願いまで進める。終わったら対局を返し、続くなら slots に戻す。"""
         try:
             request = next(gen) if first else gen.send(answer)
@@ -133,7 +143,7 @@ class Runner:
             self._drain(game, done)
             return game
         self._drain(game, done)
-        self.slots.append((game, gen, request))
+        self.slots.append((game, gen, request, fresh))
         return None
 
     def _drain(self, game: Game, done: list) -> None:
@@ -158,18 +168,26 @@ class Runner:
             self.stats["turns"] += len(game.turns)
         self.stats["games"] += 1
 
-    def pump(self, finished_target: int | None = None, decisions_target: int | None = None) -> list:
+    def pump(
+        self,
+        finished_target: int | None = None,
+        decisions_target: int | None = None,
+        learn_decisions: int | None = None,
+    ) -> list:
         """お願いを1回ずつまとめて答えるのを繰り返し、終わった対局を集める。
 
-        `decisions_target` に達する（終わった対局の判断の合計）か、対局がなくなったら返す。"""
+        `decisions_target` に達する（終わった対局の判断の合計）か、対局がなくなったら返す。
+        `learn_decisions` を渡すと学習の集め方になる（`_pump_learn`。ほかの2つの引数は使わない）。"""
+        if learn_decisions is not None:
+            return self._pump_learn(learn_decisions)
         start = time.time()
         done: list = []
         self._start(done)
         while self.slots:
             slots, self.slots = self.slots, []
-            answers = self.actor.answer([r for _, _, r in slots])
-            for (game, gen, _), answer in zip(slots, answers):
-                ended = self._advance(game, gen, answer, done)
+            answers = self.actor.answer([r for _, _, r, _ in slots])
+            for (game, gen, req, _), answer in zip(slots, answers):
+                ended = self._advance(game, gen, answer, done, fresh=isinstance(req, OutcomeReq))
                 if ended is not None:
                     self._finished(ended, done)
             if decisions_target is not None and sum(g.n_decisions() for g in done) >= decisions_target:
@@ -179,6 +197,67 @@ class Runner:
             self._start(done)
         self.stats["seconds"] += time.time() - start
         return done
+
+    def _park(self) -> int:
+        """打ち終える段階で、局の区切りにいる東風戦・半荘戦の対局を枠から外す。外した数を返す。
+
+        条件：今の局でまだ何にも答えていない（印が True）、かつ、待っているお願いが `OutcomeReq` ではない
+        （`OutcomeReq` は答えてから止める。答えると、前の局の `Segment` が出る）。1局だけの対局は止めない。
+        """
+        keep = []
+        for slot in self.slots:
+            game, _, req, fresh = slot
+            if game.multi and fresh and not isinstance(req, OutcomeReq):
+                self.parked.append(slot)
+            else:
+                keep.append(slot)
+        moved = len(self.slots) - len(keep)
+        self.slots = keep
+        return moved
+
+    def _pump_learn(self, learn_decisions: int) -> list:
+        """学習用：この回に答えた学ぶ側の判断（`ChoiceReq`。`PastReq` は数えない）が目安に届いたら、新しい局を
+        始めず、打ちかけの局を打ち終える。東風戦・半荘戦は、局の区切りで止める（`parked`）。
+
+        返り値は、この回に終わった Game（1局だけ）と Segment（東風戦・半荘戦）。返った後、枠は空。"""
+        start = time.time()
+        done: list = []
+        assert not self.slots, "学習の pump の前に、枠は空のはず"
+        self.slots, self.parked = self.parked, []  # 止めた対局を戻す
+        self._start(done)
+        chosen = 0
+        finishing = False
+        finish_start = start
+        while self.slots:
+            slots, self.slots = self.slots, []
+            answers = self.actor.answer([r for _, _, r, _ in slots])
+            for (game, gen, req, _), answer in zip(slots, answers):
+                if isinstance(req, ChoiceReq):
+                    chosen += 1
+                ended = self._advance(game, gen, answer, done, fresh=isinstance(req, OutcomeReq))
+                if ended is not None:
+                    self._finished(ended, done)
+            if not finishing and chosen >= learn_decisions:
+                finishing = True
+                finish_start = time.time()
+            if finishing:
+                self._park()
+            else:
+                self._start(done)
+        now = time.time()
+        self.stats["seconds"] += now - start
+        self.last_pump = {
+            "finish_sec": now - finish_start if finishing else 0.0,
+            "parked": len(self.parked),
+            "chosen": chosen,
+        }
+        return done
+
+    def discard_parked(self) -> int:
+        """止めた対局を捨てる（保存せずに止めるとき）。捨てた数を返す。"""
+        n = len(self.parked)
+        self.parked = []
+        return n
 
 
 def make_game_factory(

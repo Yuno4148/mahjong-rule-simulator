@@ -6,7 +6,7 @@
 # - Rust（rustup、minimal）と maturin を入れる。
 # - `maturin build --release` で wheel を作って、pip で入れる（最適化なしの本体は約10倍遅い）。
 # - その場所にある PyTorch（Colab なら GPU 版）は入れ直さない。pyproject の Linux 向けの設定は CPU 版の PyTorch を
-#   入れるので、`uv sync` は使わない。要るのは、numpy・psutil・pyyaml・pygments だけ。
+#   入れるので、`uv sync` は使わない。要るのは、numpy・psutil・pyyaml・pygments だけ（すでに入っているものは上げない）。
 # - 済んでいれば飛ばす（印のファイル .mj_setup_done。コード一式を新しく展開すると印は消えるので、作り直す）。
 # - 最後に、`import riichienv.ai.train` ができること、GPU の種類、PyTorch の版を表示する。
 #
@@ -56,7 +56,9 @@ export RUSTUP_TOOLCHAIN="$CHANNEL"
 cargo --version
 
 # --- Python の部品（PyTorch は入れ直さない） ---
-"$PY" -m pip install -q --upgrade "maturin>=1.9.4,<2.0" numpy "psutil>=5.9" "pyyaml>=6.0.3" "pygments>=2.20.0"
+# --upgrade は付けない：すでに入っているもの（Colab の numpy など）は上げず、足りないとき（なし・下限未満）だけ入れる。
+# numpy を上げると、最初から入っている別の部品（numba など）との食い違いの警告が出る（2026-11-11 改訂）。
+"$PY" -m pip install -q "maturin>=1.9.4,<2.0" numpy "psutil>=5.9" "pyyaml>=6.0.3" "pygments>=2.20.0"
 
 # --- 本体 ---
 rm -rf dist

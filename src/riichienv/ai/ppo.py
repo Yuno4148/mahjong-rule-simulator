@@ -14,6 +14,7 @@
 - 最適化の部品は2つの組に分ける。押し度の枝（`push_net`・`push_head`）は `lr × push_lr_scale`、それ以外
   （価値の枝を含む）は `lr`。
 - 損失か勾配のノルムが有限でなくなったら、重みを動かさずに `NonFiniteError` で止める。
+- ミニバッチの最後の端数が `minibatch_turns` の半分未満なら、1つ前のミニバッチに混ぜる（`minibatch_bounds`）。
 """
 
 from __future__ import annotations
@@ -73,6 +74,20 @@ def assign_advantages(game: Game | Segment, cfg: AiConfig) -> None:
         turn.adv = adv
         turn.ret = adv + turn.value
         next_value = turn.value
+
+
+def minibatch_bounds(n: int, size: int) -> list[tuple[int, int]]:
+    """`n` 個の手番を、`size` 個ずつのミニバッチに分ける区間（始め, 終わり）。
+
+    最後の端数が `size` の半分未満なら、1つ前のミニバッチに混ぜる（端数が小さいと、そのミニバッチで測る
+    approx_kl がぶれ、`target_kl` による打ち切りの判定もぶれるため）。混ぜた最後のミニバッチは、
+    `size` 以上 1.5×`size` 未満になる。全体が `size` 未満なら、ミニバッチは1つ。
+    """
+    bounds = [(s, min(s + size, n)) for s in range(0, n, size)]
+    if len(bounds) >= 2 and bounds[-1][1] - bounds[-1][0] < size / 2:
+        last = bounds.pop()
+        bounds[-1] = (bounds[-1][0], last[1])
+    return bounds
 
 
 PUSH_LOW = 0.05  # 押し度がこれ未満・PUSH_HIGH 超の割合を記録する（端に張り付いていないかを見る）
@@ -170,8 +185,8 @@ def ppo_update(
     try:
         for _ in range(cfg.epochs):
             order = rng.permutation(len(turns))
-            for start in range(0, len(turns), cfg.minibatch_turns):
-                batch = [turns[i] for i in order[start : start + cfg.minibatch_turns]]
+            for start, end in minibatch_bounds(len(turns), cfg.minibatch_turns):
+                batch = [turns[i] for i in order[start:end]]
                 loss, info = minibatch_loss(models, batch, cfg, device)
                 count += 1
                 last = info

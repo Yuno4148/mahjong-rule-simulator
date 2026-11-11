@@ -295,7 +295,7 @@ def test_resume_warns_when_commit_differs_and_not_otherwise(tmp_path, monkeypatc
     train_mod.train(cfg_of(), run, max_updates=1, log=quiet)
     lines = []
     train_mod.train(cfg_of(), run, resume=True, max_updates=1, log=lines.append)  # 同じ版：警告なし
-    assert not any("警告" in s for s in lines)
+    assert not any("警告：保存のコード" in s for s in lines)  # 同時に進める対局の数の警告とは別
     assert not [r for r in read_log(run) if r.get("event") == "commit_mismatch"]
     monkeypatch.setattr(train_mod, "code_commit", lambda: "bbb")  # 版が違う：警告するが、止めない
     train_mod.train(cfg_of(), run, resume=True, max_updates=1, log=lines.append)

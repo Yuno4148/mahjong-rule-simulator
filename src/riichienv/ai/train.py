@@ -1,7 +1,9 @@
 """学習（段階1：本体の1局だけの対局。段階2：東風戦・半荘戦を混ぜる）。
 
 学ぶ側は1席、残りの3席は全ツッパの機械。席は対局ごとに回る。1つのプロセスで多くの対局を同時に進め、
-終わった局のデータが一定の量たまるごとに PPO で更新して、そのデータを捨てる（終わった対局は貯めない）。
+この回に打った判断が一定の量（`batch_decisions`）に届いたら、新しい局を始めず、打ちかけの局を今の重みで打ち終えて
+から PPO で更新し、そのデータを捨てる（終わった対局は貯めない）。1回の更新で使う局は、すべて同じ重みで打つ。
+東風戦・半荘戦の対局は、局の区切りで止めて、更新の後に次の局から続ける（止めた対局は、止めるとき保存せずに捨てる）。
 
 段階2は、設定の `mix_east`・`mix_half`（と `mix_single`）で対局の長さの割合を決める（既定は1局だけが100%で
 段階1）。東風戦・半荘戦は対局の終わりまで続くが、学習のデータは終わった局の単位で集める。局の結果は、
@@ -25,6 +27,8 @@ RUN（リポジトリの外のフォルダ）に、次のファイルができ�
 - `--time-limit` の秒数・`--max-updates` の回数に達したら、保存して止まる。
 - Ctrl-C（SIGINT）か SIGTERM：印を立て、今の更新が終わったところで保存して止まる。2回目は、すぐに終わる。
 - 損失か勾配のノルムが有限でなくなったら、重みを動かさずに止まる（保存は上書きしない。終了コード 2）。
+- 局の区切りで止めていた東風戦・半荘戦の対局は、止めるとき保存せずに捨てる（捨てた数は log.jsonl の
+  event: parked_discarded）。
 - メモリが `max_memory_gb` を超えたら、保存して止まる（終了コード 3）。比べる量は、MPS ならプロセスのメモリ +
   GPU の確保量、CUDA ならプロセスのメモリだけ（memory.py）。
 - `--resume` のとき、log.jsonl と eval.jsonl から、保存の更新の番号より後の行は取り除く。
@@ -80,6 +84,8 @@ from .outcome import load_outcome
 from .ppo import NonFiniteError, make_optimizer, ppo_update, set_learning_rates
 from .runner import Actor, Runner, make_game_factory
 
+ENV_DECISIONS = 7.5  # 打ち終える段階で、1局あたり平均してこれだけ判断が増える（設計メモ版158の見積もり）
+WARN_ENV_RATIO = 0.15  # n_envs × ENV_DECISIONS が目安のこの割合を超えたら警告する
 EXIT_NON_FINITE = 2
 EXIT_MEMORY = 3
 
@@ -134,6 +140,7 @@ def _describe(record: dict, games: int) -> str:
         f"{record.get('push_high_frac', nan):.2f}） "
         f"素点増減 {record['mean_score_delta']:.2f} 報酬 {record['mean_reward']:.3f} "
         f"[{record['decisions_per_sec']:.0f} 判断/秒 {record['games_per_sec']:.1f} 局/秒 "
+        f"打ち終え {record.get('finish_sec', 0.0):.1f} 秒 止めた対局 {record.get('parked', 0)} "
         f"更新 {record['update_sec']:.0f} 秒 {mem}]"
     )
 
@@ -242,6 +249,12 @@ def _stage2(cfg: AiConfig, out: str, models: AiModels, device, infer_models: AiM
     予測のモデルと過去の自分は、推論の場所（`infer_device`）に置く。
     """
     weights = _weights(cfg)
+    if weights is None and ("east" in cfg.game_mode or "half" in cfg.game_mode):
+        # 東風戦・半荘戦の割合が両方0のままだと、局の結果（Segment）が出ず、学習のデータが集まらない。
+        raise SystemExit(
+            f"game_mode が {cfg.game_mode} のときは、対局の長さの割合（--mix-east か --mix-half）も指定する"
+            "（東風戦・半荘戦の学習は、局の結果に最終的なポイントの予測を使う）"
+        )
     outcome = None
     if weights is not None:
         outcome_path = os.path.join(out, "outcome.pt")
@@ -316,6 +329,12 @@ class Trainer:
         )
         where = f"更新 {self.device}、推論 {self.infer_device}" if self.split else f"{self.device}"
         log(f"計算する場所：{where}、対局を同時に {cfg.n_envs} 局")
+        if cfg.n_envs * ENV_DECISIONS > WARN_ENV_RATIO * cfg.batch_decisions:
+            log(
+                f"警告：同時に進める対局が多い（{cfg.n_envs} 局。1回の更新が目安の約 {ENV_DECISIONS} 判断×この数だけ"
+                f"超える見込み）。目安（batch_decisions {cfg.batch_decisions}）の {WARN_ENV_RATIO:.0%} を超えるので、"
+                f"--n-envs を {int(WARN_ENV_RATIO * cfg.batch_decisions / ENV_DECISIONS)} 以下にするとよい"
+            )
         self._record_start(resume, saved_commit)
 
     def _record_start(self, resume: bool, saved_commit: str | None) -> None:
@@ -369,8 +388,10 @@ class Trainer:
         cfg, state, runner = self.cfg, self.state, self.runner
         t0 = time.time()
         before = dict(runner.stats)
-        games = runner.pump(decisions_target=cfg.batch_decisions)
+        games = runner.pump(learn_decisions=cfg.batch_decisions)  # 打ちかけの局は、今の重みで打ち終える
         t1 = time.time()
+        finish_sec = runner.last_pump["finish_sec"]
+        parked = runner.last_pump["parked"]
         try:
             metrics = ppo_update(self.models, self.optimizer, games, cfg, self.device, self.rng)
         except NonFiniteError as e:
@@ -399,6 +420,8 @@ class Trainer:
             "decisions_per_sec": (runner.stats["decisions"] - before["decisions"]) / collect,
             "games_per_sec": (runner.stats["games"] - before["games"]) / collect,
             "collect_sec": collect,
+            "finish_sec": finish_sec,  # 打ち終える段階（新しい局を始めず、打ちかけの局を打ち終える）の秒数
+            "parked": parked,  # 局の区切りで止めて、次の更新に回した東風戦・半荘戦の対局の数
             "update_sec": t2 - t1,
             **metrics,
             **memory.usage(self.device, self.infer_device),
@@ -472,6 +495,10 @@ class Trainer:
                         detail += f" + MPS {memory.gpu_reserved_of(record):.2f} GB"
                     stop_reason = f"メモリの上限 {cfg.max_memory_gb} GB を超えた（{detail}）"
                     break
+        dropped = self.runner.discard_parked()  # 局の区切りで止めた対局は、保存せずに捨てる
+        _append(self.log_path, {"update": state.updates, "event": "parked_discarded", "count": dropped})
+        if dropped:
+            self.log(f"局の区切りで止めていた東風戦・半荘戦の対局 {dropped} 局は、保存せずに捨てた")
         self.save()
         self.log(f"保存した：{self.ckpt_path}（更新 {state.updates} 回）")
         if stop_reason.startswith("メモリ"):

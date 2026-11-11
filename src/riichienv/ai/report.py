@@ -141,6 +141,8 @@ def _notes(updates: list[dict], eval_rows: list[dict], events: list[dict], max_m
     for r in events:
         if r["event"] == "start":
             continue  # 始めるたびの記録（端末の名前・作業場所の設定）。注意ではない
+        if r["event"] == "parked_discarded":
+            continue  # 止めるとき、局の区切りで止めていた対局を捨てた数。注意ではない（2026-11-11 追加）
         if r["event"] == "commit_mismatch":
             notes.append(
                 f"!V コードの版が保存と違う（更新 {r['update']}）：保存 {r.get('saved_commit')}、今 {r.get('commit')}"

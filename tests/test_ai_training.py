@@ -38,11 +38,15 @@ def small_models():
 
 def play(models, n=6, greedy=False, seed=0, with_games=False):
     """`n` 局の対局を打つ。返り値は、終わった局の `Segment`（`with_games` なら、終わった Game も）。"""
+    ended = []
     runner = Runner(
-        Actor(models, "cpu", torch.Generator().manual_seed(seed), greedy), 4, make_game_factory(CFG, NORM, seed, n)
+        Actor(models, "cpu", torch.Generator().manual_seed(seed), greedy),
+        4,
+        make_game_factory(CFG, NORM, seed, n),
+        on_game=ended.append,
     )
     units = runner.pump()
-    return (units, runner.ended) if with_games else units
+    return (units, ended) if with_games else units
 
 
 def test_tokens_shapes_and_riichi_flag():

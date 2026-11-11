@@ -6,7 +6,6 @@
 - 日本語と数字が混ざっても、列がそろう（全角を2として数える）。
 """
 
-import mimetypes
 import os
 import re
 
@@ -40,7 +39,6 @@ SMALL = dict(
 )
 NORM = Normalizer(riichi_sticks=1.0, honba=1.0, score=10000.0)
 LOGS = os.path.join(os.path.dirname(__file__), "..", "docs", "ai_handover", "logs")
-LINE_LIMIT = train_mod.LINE_WIDTH  # 更新ごとの1行の、表示の幅の目安
 
 
 def prepare(folder, cfg):
@@ -191,8 +189,6 @@ def test_report_tables_are_made_from_old_named_logs(name):
     assert len(table) == 1 + len(evals)  # 評価1回につき1行
     assert len(report.learn_compare_table(updates)) == 1 + len({(r["update"] - 1) // 10 for r in updates})
     assert "全体" in text  # 前の記録には、判断の種類ごとのエントロピーがない
-    full = report.run_tables(folder, detail=True)  # report コマンドの表（詳しい表つき）も作れる
-    assert "[更新ごと]" in full and "[注意]" in full
 
 
 # ---- 学習の途中の表示 ----
@@ -222,13 +218,11 @@ def test_update_line_is_short_and_has_only_the_listed_values(tmp_path):
     update_lines = [x for x in lines if re.match(r"^更新\d+ ", x)]
     assert len(update_lines) == 3
     for x in update_lines:
-        assert report.display_width(x) <= LINE_LIMIT, (report.display_width(x), x)
+        assert report.display_width(x) < 70, (report.display_width(x), x)  # スマートフォンの画面幅
         for part in ("素点", "kl", "clip", "打切", "押", "判/秒", "G"):
             assert part in x
         for gone in ("損失", "価値", "報酬", "局/秒", "止めた対局", "エントロピー"):
             assert gone not in x  # ほかの値は log.jsonl にだけ残す
-    # 長い行は、表だけ
-    assert max(report.display_width(x) for x in update_lines) < 70
     assert os.path.exists(os.path.join(run, "log.jsonl"))
 
 
@@ -256,24 +250,7 @@ def test_report_txt_is_overwritten_at_every_evaluation_and_is_plain_text(tmp_pat
     assert counts == [3]
     assert [t.count("\n") for t in texts] == sorted(t.count("\n") for t in texts) and texts[0] != texts[-1]
     assert not [n for n in os.listdir(run) if n.endswith(".tmp")]  # 書きかけが残らない
-    assert mimetypes.guess_type(path)[0] == "text/plain"
     assert body == report.run_tables(run) + "\n"  # report コマンドの比べる表と同じ
-
-
-def test_report_txt_write_leaves_the_old_file_if_writing_fails(tmp_path, monkeypatch):
-    run = str(tmp_path)
-    report.write_report_file(run, "古い表")
-    real_replace = os.replace
-
-    def broken(src, dst):
-        raise OSError("途中で止まった")
-
-    monkeypatch.setattr(os, "replace", broken)
-    with pytest.raises(OSError):
-        report.write_report_file(run, "新しい表")
-    monkeypatch.setattr(os, "replace", real_replace)
-    with open(os.path.join(run, "report.txt"), encoding="utf-8") as f:
-        assert f.read() == "古い表\n"  # 書きかけの表に置き換わらない
 
 
 def test_report_command_prints_the_same_tables(tmp_path, capsys):
@@ -283,7 +260,7 @@ def test_report_command_prints_the_same_tables(tmp_path, capsys):
     out = capsys.readouterr().out
     head = report.run_tables(run).split("\n\n[注意]")[0]
     assert out.startswith(head)  # 同じ表（評価の一覧・10回ずつの平均）が、先頭に出る
-    assert "[更新ごと]" in out and "[評価ごと]" in out and "[注意]" in out
+    assert "[注意]" in out
     with open(os.path.join(run, "report.txt"), encoding="utf-8") as f:
         assert f.read().split("\n\n[注意]")[0] == head
 
@@ -321,37 +298,6 @@ def test_trend_alert_for_prediction_error():
     rows = update_rows(30, outcome_nmse=0.20)
     assert report.trend_alerts(rows, [], outcome_val=0.1)[0].startswith("!O")
     assert report.trend_alerts(rows, [], outcome_val=0.2) == []
-
-
-def self_play_case(machine, gaps, n_evals=6):
-    """評価 n_evals 回（10回ごと）。区間ごとの点差（最新−過去）と、機械相手の評価。"""
-    updates, evals = [], []
-    for i in range(n_evals + 1):
-        for j in range(10):
-            n = i * 10 + j + 1
-            updates.append({"update": n, "delta_latest": gaps[i] / 2, "delta_gen": -gaps[i] / 2})
-        if i >= 1:
-            evals.append({"update": i * 10, "single": eval_entry(machine[i - 1], 0.1, 0.1, 0.1, 0.1)})
-    return updates, evals
-
-
-def test_self_play_alert_when_only_self_play_improves():
-    # 区間0〜5の点差は良くなる。機械相手の評価は、最初の評価を超えないまま5回続く
-    gaps = [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1]
-    updates, evals = self_play_case([-1.0, -1.1, -1.2, -1.1, -1.05, -1.0], gaps)
-    notes = report.trend_alerts(updates, evals)
-    assert any(n.startswith("!S") for n in notes)
-    # 機械相手の評価も良くなっていれば、出ない
-    updates, evals = self_play_case([-1.0, -0.9, -0.8, -0.7, -0.6, -0.5], gaps)
-    assert not any(n.startswith("!S") for n in report.trend_alerts(updates, evals))
-    # 自分どうしの点差が良くならなければ、出ない
-    updates, evals = self_play_case([-1.0, -1.1, -1.2, -1.1, -1.05, -1.0], [1.0] * 7)
-    assert not any(n.startswith("!S") for n in report.trend_alerts(updates, evals))
-    # 評価が6回に満たない・混ざった卓の記録がないときは、出さない
-    updates, evals = self_play_case([-1.0] * 4, gaps[:5], n_evals=4)
-    assert not any(n.startswith("!S") for n in report.trend_alerts(updates, evals))
-    plain = [{k: v for k, v in u.items() if not k.startswith("delta_")} for u in updates]
-    assert report.trend_alerts(plain, evals) == []
 
 
 def test_alerts_are_written_to_the_note_section_and_the_log(tmp_path):

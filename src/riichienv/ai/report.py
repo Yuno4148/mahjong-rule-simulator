@@ -1,11 +1,10 @@
 """記録のまとめ。RUN の log.jsonl（更新ごと）と eval.jsonl（評価ごと）から、表を作って出す。
 
-    python -m riichienv.ai.report --run RUN [--last 10]
+    python -m riichienv.ai.report --run RUN
 
 最初の2つが、学習の途中の評価のたびにも出る「比べる表」（設計メモ版161）。同じ表を RUN/report.txt にも書く：
 (a) 評価を1行ずつ並べた表（新しい行が下に増える）、(b) 学習中の値と見張りの値の、10回ずつの平均の表。
-日本語と数字が混ざっても列がそろうよう、全角の幅を2として数える（`display_width`）。続けて、最近の更新・評価の
-詳しい表と、注意の欄が出る。
+日本語と数字が混ざっても列がそろうよう、全角の幅を2として数える（`display_width`）。続けて、注意の欄が出る。
 
 出力は文字だけの表で、そのまま貼り付けて報告できる（docs/ai_runbook.md）。目安を外れた値には
 `!` で始まる注意の印が付く（表の右端と、最後の「注意」の欄）：
@@ -25,9 +24,6 @@
 - `!D`：更新 200 を過ぎても、流局率が下がらない（直近 10 回の平均が、最初の 10 回の平均以上）。
 - `!O`：（段階2）対局の最初の局の予測と実際の最終的なポイントの差の二乗の平均が、予測のモデルを作ったときの
   検証の損失の 1.5 倍を超えた（直近 10 回の平均）。
-- `!S`：自分どうしの指標（混ざった卓での、最新の席が過去の世代の席に勝つ点差）は良くなるのに、全ツッパの機械を
-  相手の評価（1局の素点の増減）が5回続けて良くならない。直近6回の評価で見る：最後の評価までの区間の点差が、
-  6回前の区間より大きく、かつ、直近5回の評価のどれも、6回前の評価を超えない。
 """
 
 from __future__ import annotations
@@ -50,7 +46,6 @@ ENTROPY_FLOOR = 0.05  # 判断の種類のエントロピーがこれを下回�
 ALERT_AFTER = 200  # 和了率・流局率の警報は、この更新を過ぎてから
 WIN_FLOOR = 0.05  # 1席あたりの和了率の目安
 OUTCOME_RATIO = 1.5  # 予測の誤差が、検証の損失のこの倍を超えたら警報
-SELF_RUN = 5  # 機械相手の評価が、これだけ続けて良くならなければ警報
 WINDOW = 10  # 「10回ずつの平均」の幅（更新の回数）
 REPORT_FILE = "report.txt"  # RUN の中の、比べる表のテキスト
 
@@ -83,19 +78,6 @@ def memory_total(row: dict) -> float:
     return _num(row, "rss_gb", 0.0) + (reserved if gpu == "mps" else 0.0)
 
 
-def update_flags(row: dict, max_memory_gb: float) -> list[str]:
-    flags = []
-    if max(_num(row, "push_low_frac", 0.0), _num(row, "push_high_frac", 0.0)) >= EDGE_FRAC:
-        flags.append("!P")
-    if _num(row, "final_clip_frac", 0.0) > CLIP_LIMIT:
-        flags.append("!C")
-    if max_memory_gb > 0 and memory_total(row) > MEMORY_FRAC * max_memory_gb:
-        flags.append("!M")
-    if row.get("early_stop") and row.get("steps", 1) == 0:
-        flags.append("!K")
-    return flags
-
-
 def eval_edge(entry: dict) -> float:
     """評価の押し度の分布で、両端の区画のうち大きい方の割合。押し度の記録がなければ 0。"""
     hist = entry.get("push", {}).get("histogram")
@@ -106,61 +88,6 @@ def eval_edge(entry: dict) -> float:
 
 def _ends_with_run(flags_per_row: list[bool], length: int = RUN_LENGTH) -> bool:
     return len(flags_per_row) >= length and all(flags_per_row[-length:])
-
-
-def _update_table(updates: list[dict], max_mem: float, last: int) -> list[str]:
-    recent = updates[-last:]
-    lines = [
-        "",
-        f"[更新ごと] 最近 {len(recent)} 回"
-        "（kl・clip は最後に測った値。push の low/high は押し度が 0.05 未満/0.95 超の割合）",
-        "upd   score reward   ent     kl  clip stop steps push  low  high  dec/s  upd_s mem_GB flag",
-    ]
-    for r in recent:
-        flags = update_flags(r, max_mem)
-        lines.append(
-            f"{r['update']:>4} {_num(r, 'mean_score_delta'):>7.2f} {_num(r, 'mean_reward'):>6.3f} "
-            f"{_num(r, 'entropy'):>5.2f} {_num(r, 'final_approx_kl'):>6.4f} {_num(r, 'final_clip_frac'):>5.2f} "
-            f"{'Y' if r.get('early_stop') else '-':>4} {r.get('steps', 0):>5} "
-            f"{_num(r, 'push_mean'):>4.2f} {_num(r, 'push_low_frac'):>4.2f} {_num(r, 'push_high_frac'):>5.2f} "
-            f"{_num(r, 'decisions_per_sec'):>6.0f} {_num(r, 'update_sec'):>6.1f} {memory_total(r):>6.2f} "
-            f"{' '.join(flags)}"
-        )
-    if not recent:
-        lines.append("（記録がまだない）")
-    return lines
-
-
-def _eval_table(eval_rows: list[dict], last: int) -> list[str]:
-    shown = eval_rows[-last:]
-    lines = [
-        "",
-        f"[評価ごと] 最近 {len(shown)} 回"
-        "（1局＝素点の増減÷1000、東風・半荘＝最終的なポイント。edge＝押し度が両端の区画に入る割合）",
-        "upd  len        score       win tenpai dealin  push  edge   sec flag",
-    ]
-    for r in shown:
-        for mode in ("single", "east", "half"):
-            e = r.get(mode)
-            if e is None:
-                continue
-            if mode == "single":
-                score = f"{e['delta_mean']:>7.3f}+-{e['delta_stderr']:.3f}"
-            else:
-                score = f"{e['points_mean']:>7.2f}+-{e['points_stderr']:.2f}"
-            edge = eval_edge(e)
-            push = e.get("push", {}).get("mean", float("nan"))
-            lines.append(
-                f"{r['update']:>4} {MODE_NAMES[mode]:<4} {score:>16} {e['win_rate']:>6.3f} {e['tenpai_rate']:>6.3f} "
-                f"{e['deal_in_rate']:>6.3f} {push:>5.2f} {edge:>5.2f} {e['seconds']:>5.0f} "
-                f"{'!P' if edge >= EDGE_FRAC else ''}"
-            )
-    if not shown:
-        lines.append("（評価の記録がまだない）")
-    singles = [r["single"]["delta_mean"] for r in eval_rows if "single" in r]
-    if len(singles) >= 2:
-        lines.append(f"1局の素点の増減：最初の評価 {singles[0]:.3f} → 最新 {singles[-1]:.3f}（評価 {len(singles)} 回）")
-    return lines
 
 
 def _notes(updates: list[dict], eval_rows: list[dict], events: list[dict], max_mem: float) -> list[str]:
@@ -362,49 +289,20 @@ def trend_alerts(updates: list[dict], eval_rows: list[dict], outcome_val: float 
         notes.append(
             f"!O 予測の誤差 {mse:.3f}（{recent}）が、検証の損失 {outcome_val:.3f} の {OUTCOME_RATIO} 倍を超えた"
         )
-    notes += _self_play_alert(updates, eval_rows)
     return notes
-
-
-def _self_play_alert(updates: list[dict], eval_rows: list[dict]) -> list[str]:
-    """自分どうしの指標は良くなるのに、機械相手の評価が `SELF_RUN` 回続けて良くならないか（直近の評価で見る）。"""
-    evals = [r for r in eval_rows if isinstance(r.get("single", {}).get("delta_mean"), (int, float))]
-    if len(evals) < SELF_RUN + 1:
-        return []
-    recent = evals[-(SELF_RUN + 1) :]
-    # 各評価までの区間（前の評価の後〜その評価）の、最新の席と過去の世代の席の点差。区間の始まりは1つ前の評価。
-    start = int(evals[-(SELF_RUN + 2)]["update"]) if len(evals) > SELF_RUN + 1 else 0
-    edges = [start] + [int(r["update"]) for r in recent]
-    gaps = []
-    for a, b in zip(edges[:-1], edges[1:]):
-        rows = [u for u in updates if a < int(u["update"]) <= b]
-        latest, gen = _mean(rows, "delta_latest"), _mean(rows, "delta_gen")
-        if latest is None or gen is None:
-            return []  # 混ざった卓の記録がない区間がある（過去の世代がまだない）
-        gaps.append(latest - gen)
-    machine = [r["single"]["delta_mean"] for r in recent]
-    if gaps[-1] > gaps[0] and max(machine[1:]) <= machine[0]:
-        return [
-            f"!S 自分どうしの点差は良くなった（{gaps[0]:+.2f} → {gaps[-1]:+.2f}）のに、全ツッパの機械を相手の評価が"
-            f"{SELF_RUN} 回続けて良くならない（{machine[0]:.3f} → {machine[-1]:.3f}）"
-        ]
-    return []
 
 
 def build_tables(
     log_rows: list[dict],
     eval_rows: list[dict],
     config: dict,
-    last: int = 10,
     run_name: str = "RUN",
     outcome_val: float | None = None,
-    detail: bool = False,
 ) -> str:
     """表の文字列を作る。`config` は設定の辞書（max_memory_gb などを読む。なくてもよい）。
 
-    比べる表（(a) 評価、(b) 学習中の10回ずつの平均）と注意の欄。`detail` なら、最近の更新・評価の詳しい表も付ける
-    （`report` コマンド）。学習の途中と RUN/report.txt は、`detail=False`。`outcome_val` は予測のモデルを作った
-    ときの検証の損失（段階2の警報に使う。なくてもよい）。
+    比べる表（(a) 評価、(b) 学習中の10回ずつの平均）と注意の欄。`outcome_val` は予測のモデルを作ったときの
+    検証の損失（段階2の警報に使う。なくてもよい）。
     """
     max_mem = float(config.get("max_memory_gb", 0.0))
     updates = [r for r in log_rows if "event" not in r]
@@ -421,25 +319,10 @@ def build_tables(
         f"学習中（{WINDOW}回ずつの平均）",
         *learn_compare_table(updates),
     ]
-    if detail:
-        lines += _update_table(updates, max_mem, last)
-        lines += _eval_table(eval_rows, last)
     notes = _notes(updates, eval_rows, events, max_mem) + trend_alerts(updates, eval_rows, outcome_val)
     lines += ["", "[注意] " + ("なし" if not notes else "")]
     lines += [f"  {n}" for n in notes]
     return "\n".join(lines)
-
-
-def build_report(
-    log_rows: list[dict],
-    eval_rows: list[dict],
-    config: dict,
-    last: int = 10,
-    run_name: str = "RUN",
-    outcome_val: float | None = None,
-) -> str:
-    """`report` コマンドの出力：比べる表に、最近の更新・評価の詳しい表を付ける。"""
-    return build_tables(log_rows, eval_rows, config, last, run_name, outcome_val, detail=True)
 
 
 def outcome_validation(run: str) -> float | None:
@@ -452,7 +335,7 @@ def outcome_validation(run: str) -> float | None:
     return float(val[-1]) if val else None
 
 
-def run_tables(run: str, last: int = 10, detail: bool = False) -> str:
+def run_tables(run: str) -> str:
     """RUN の記録（log.jsonl・eval.jsonl・config.json・outcome.json）から表を作る。`report` コマンドと学習が使う。"""
     config_path = os.path.join(run, "config.json")
     config = AiConfig.load(config_path).__dict__ if os.path.exists(config_path) else {}
@@ -460,10 +343,8 @@ def run_tables(run: str, last: int = 10, detail: bool = False) -> str:
         read_jsonl(os.path.join(run, "log.jsonl")),
         read_jsonl(os.path.join(run, "eval.jsonl")),
         config,
-        last,
         os.path.basename(os.path.abspath(run)),
         outcome_validation(run),
-        detail,
     )
 
 
@@ -483,9 +364,8 @@ def write_report_file(run: str, text: str) -> str:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", required=True, help="学習のフォルダ（log.jsonl・eval.jsonl がある）")
-    parser.add_argument("--last", type=int, default=10, help="詳しい表に出す最近の行の数（既定 10）")
     args = parser.parse_args(argv)
-    print(run_tables(args.run, args.last, detail=True))
+    print(run_tables(args.run))
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ class TaggedActor(Actor):
         return out
 
 
-def make_runner(weights, gens=(), mixed=False, total=None, seed=0, n_envs=6, keep_ended=True, cfg=CFG):
+def make_runner(weights, gens=(), mixed=False, total=None, seed=0, n_envs=6, cfg=CFG):
     torch.manual_seed(0)
     models = AiModels(cfg)
     gen_models = {g: AiModels(cfg).eval() for g in gens}
@@ -90,8 +90,9 @@ def make_runner(weights, gens=(), mixed=False, total=None, seed=0, n_envs=6, kee
     factory = make_game_factory(
         cfg, NORM, seed, total, weights, need_outcome=weights is not None, keep_samples=False, mixed=mixed, ctx=ctx
     )
-    runner = Runner(actor, n_envs, factory, keep_ended=keep_ended)
-    runner.ctx = ctx
+    ended = []
+    runner = Runner(actor, n_envs, factory, on_game=ended.append)
+    runner.ctx, runner.ended = ctx, ended
     return runner
 
 
@@ -177,24 +178,6 @@ def test_one_policy_only_for_any_number_of_envs(name, n_envs):
         assert runner.last_pump["chosen"] >= 300
 
 
-def test_old_collection_mixes_policies_in_a_turn():
-    """（確かめの確かめ）従来の集め方（decisions_target）では、局に複数の番号が混ざる。"""
-    runner = make_runner((0.0, 1.0, 1.0), ())
-    mixed = False
-    for k in range(1, 7):
-        runner.actor.tag = float(k)
-        for u in runner.pump(decisions_target=150):
-            tags = {t.value for t in u.turns} | {d.logp for t in u.turns for d in t.decisions}
-            mixed |= len(tags) > 1
-    assert mixed
-
-
-def test_pump_without_new_argument_keeps_old_behaviour():
-    runner = make_runner(None, (), total=5)
-    units = runner.pump()
-    assert len(units) == 5 and runner.slots == [] and runner.parked == []
-
-
 @pytest.mark.parametrize("gens", [(), GENS])
 def test_segments_sum_to_final_minus_initial_prediction_across_pumps(gens):
     runner = make_runner((0.0, 1.0, 1.0), gens, mixed=True, total=6, seed=2)
@@ -212,11 +195,12 @@ def test_segments_sum_to_final_minus_initial_prediction_across_pumps(gens):
     assert k > 2  # 何回かの pump をまたいでいる
     assert len(runner.ended) == 6
     for g in runner.ended:
-        assert sum(g.rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
-        assert len(g.rewards) == len(g.starts) == len(g.predictions)
+        rewards = [s.reward for s in segments if s.seed == g.seed and s.seat == g.learner]
+        assert sum(rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
+        assert len(rewards) == len(g.starts) == len(g.predictions)
     # 学ぶ側（必ず最新）の席は、全部の局で Segment を出す。ほかの席は、最新のときだけ。
     learner_segments = sum(1 for s in segments if s.seat == (s.seed - 2) % 4)  # seed = 2 + 対局の番号
-    assert learner_segments == sum(len(g.rewards) for g in runner.ended)
+    assert learner_segments == sum(len(g.starts) for g in runner.ended)
     if gens:
         assert len(segments) < 4 * learner_segments  # 過去の世代の席は Segment を出さない
 
@@ -280,10 +264,11 @@ def test_per_game_results_do_not_depend_on_n_envs():
         torch.manual_seed(0)
         models = AiModels(CFG)
         factory = make_game_factory(CFG, NORM, 7, 24, None, mixed=False)
-        runner = Runner(Actor(models, "cpu", None, True), n_envs, factory, keep_ended=True)
+        ended = []
+        runner = Runner(Actor(models, "cpu", None, True), n_envs, factory, on_game=ended.append)
         segments = runner.pump()
         got.append(sorted((s.seed, s.seat, s.kyoku, round(s.reward, 6), s.n_decisions()) for s in segments))
-        assert len(runner.ended) == 24
+        assert len(ended) == 24
     assert got[0] == got[1]
 
 
@@ -298,7 +283,7 @@ def test_minibatch_remainder_is_merged_when_small():
 
 
 def test_ppo_update_uses_merged_minibatches():
-    runner = make_runner(None, (), total=12, keep_ended=False)
+    runner = make_runner(None, (), total=12)
     games = runner.pump()
     n_turns = sum(len(g.turns) for g in games)
     size = max((n_turns - 3) // 2, 4)  # n_turns = 2×size + 3 以上：最後の端数は半分未満

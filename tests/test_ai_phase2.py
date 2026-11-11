@@ -53,8 +53,9 @@ def play_multi(weights, n, seed=0, need_outcome=True, keep_turns=True, mixed=Fal
     actor = Actor(models, "cpu", torch.Generator().manual_seed(seed), False, outcome=small_outcome(), gens=gens)
     ctx = SeatContext(1, tuple(gens or ()))
     factory = make_game_factory(CFG, NORM, seed, n, weights, need_outcome, keep_turns, mixed=mixed, ctx=ctx)
-    runner = Runner(actor, 4, factory)
-    return runner, runner.pump()
+    ended = []
+    runner = Runner(actor, 4, factory, on_game=ended.append)
+    return ended, runner.pump()
 
 
 def test_outcome_features():
@@ -85,18 +86,19 @@ def test_outcome_model_learns_and_roundtrips(tmp_path):
 
 
 def test_segment_rewards_sum_to_final_minus_initial_prediction():
-    runner, segments = play_multi((0.0, 0.5, 0.5), 6, seed=2)
-    assert len(runner.ended) == 6 and segments
-    for g in runner.ended:
-        assert g.final_abs and len(g.rewards) == len(g.starts) == len(g.predictions)
-        assert sum(g.rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
+    ended, segments = play_multi((0.0, 0.5, 0.5), 6, seed=2)
+    assert len(ended) == 6 and segments
+    for g in ended:
+        rewards = [s.reward for s in segments if s.seed == g.seed and s.seat == g.learner]
+        assert g.final_abs and len(rewards) == len(g.starts) == len(g.predictions)
+        assert sum(rewards) == pytest.approx(g.result.final_points - g.predictions[0], abs=1e-4)
         # 最後の局は、予測ではなく実際の最終的なポイントを使う。
-        assert g.rewards[-1] == pytest.approx(g.result.final_points - g.predictions[-1], abs=1e-4)
+        assert rewards[-1] == pytest.approx(g.result.final_points - g.predictions[-1], abs=1e-4)
         assert g.result.final_points == pytest.approx(g.final_abs[g.learner])
         # 局の数だけの記録（和了・放銃・テンパイ・リーチ・鳴き）が残る。
         assert len(g.result.kyokus) == len(g.starts)
     # pump が返した局は、終わった局すべてと一致する。
-    assert len(segments) == sum(len(g.rewards) for g in runner.ended)
+    assert len(segments) == sum(len(g.starts) for g in ended)
 
 
 def test_mixed_training_updates_run():
@@ -108,7 +110,7 @@ def test_mixed_training_updates_run():
     rng = np.random.default_rng(0)
     seen = []
     for _ in range(2):
-        units = runner.pump(decisions_target=300)
+        units = runner.pump(learn_decisions=300)
         assert units
         seen += units
         info = ppo_update(models, opt, units, CFG, "cpu", rng)

@@ -104,8 +104,8 @@ def play_units(cfg, weights, n, seed=0, models=None):
     outcome = OutcomeModel.from_config(cfg)
     actor = Actor(models, "cpu", torch.Generator().manual_seed(seed), False, outcome=outcome)
     factory = make_game_factory(cfg, NORM, seed, None, weights, need_outcome=weights is not None)
-    runner = Runner(actor, cfg.n_envs, factory, keep_ended=False)
-    return models, runner.pump(decisions_target=n)
+    runner = Runner(actor, cfg.n_envs, factory)
+    return models, runner.pump(learn_decisions=n)
 
 
 # ---- A. 学習の安定 ----
@@ -341,7 +341,6 @@ def test_mixed_training_does_not_accumulate_ended_games_or_turns(tmp_path, monke
     monkeypatch.setattr(train_mod, "ppo_update", spy_ppo)
     train_mod.train(cfg, run, max_updates=6, log=lambda *_: None)
     (runner,) = runners
-    assert runner.ended == []  # 終わった東風戦・半荘戦を貯めない
     assert runner.stats["games"] > 0
     games = [g for g, _, _ in live]
     turns = [t - b for _, t, b in live]  # 今の更新のデータ以外に生きている手番（進行中の対局の分）
@@ -357,8 +356,8 @@ def test_multi_game_drops_turns_after_segment_and_releases():
     torch.manual_seed(0)
     actor = Actor(AiModels(cfg), "cpu", torch.Generator().manual_seed(0), False, outcome=OutcomeModel.from_config(cfg))
     game = Game(3, 3, NORM, "4p-half", "tenhou", need_outcome=True)
-    pumped = []
-    runner = Runner(actor, 1, lambda i: game if i == 0 else None, keep_ended=True)
+    pumped, ended = [], []
+    runner = Runner(actor, 1, lambda i: game if i == 0 else None, on_game=ended.append)
     # 1つの局が終わるたびに、席の手番の記録は空になっている（Segment が持つ）。
     orig = Runner._drain
 
@@ -374,10 +373,9 @@ def test_multi_game_drops_turns_after_segment_and_releases():
     finally:
         Runner._drain = orig
     assert pumped and sum(len(s.turns) for s in pumped) > 0
-    (ended,) = runner.ended
-    assert ended.seats == {} and ended.outbox == []
-    assert ended.result is not None and ended.final_abs and ended.starts  # 要る結果だけ残る
-    assert len(ended.rewards) == len(ended.starts)
+    (done,) = ended
+    assert done.seats == {} and done.outbox == []
+    assert done.result is not None and done.final_abs and done.starts  # 要る結果だけ残る
 
 
 def test_runner_on_game_callback_consumes_games():
@@ -387,7 +385,7 @@ def test_runner_on_game_callback_consumes_games():
     factory = make_game_factory(cfg, NORM, 0, 6, (0.0, 0.0, 1.0), keep_turns=False)
     runner = Runner(Actor(models, "cpu", None, True), 4, factory, on_game=lambda g: seen.append(g.result))
     done = runner.pump()
-    assert done == [] and runner.ended == [] and len(seen) == 6 and runner.stats["games"] == 6
+    assert done == [] and len(seen) == 6 and runner.stats["games"] == 6
 
 
 def test_samples_are_compact_arrays_and_accumulator_matches_exact():
@@ -410,10 +408,6 @@ def test_samples_are_compact_arrays_and_accumulator_matches_exact():
                 seed,
                 seed % 4,
                 float(seed),
-                seed % 2 == 0,
-                False,
-                True,
-                False,
                 1,
                 s,
                 10.0 * seed,
@@ -624,8 +618,6 @@ def test_report_reads_old_and_new_memory_names():
     new_cuda = {"update": 1, "rss_gb": 1.0, "gpu": "cuda", "gpu_reserved_gb": 30.0}
     assert report.memory_total(old) == pytest.approx(4.5) == report.memory_total(new_mps)
     assert report.memory_total(new_cuda) == pytest.approx(1.0)
-    assert "!M" in report.update_flags(old, 5.0) and "!M" in report.update_flags(new_mps, 5.0)
-    assert "!M" not in report.update_flags(new_cuda, 5.0)  # CUDA は GPU のメモリを上限と比べない
 
 
 # ---- F. 山の番号 ----
@@ -795,29 +787,28 @@ def test_report_table_and_warnings(tmp_path):
     cfg = cfg_of(eval_every=1, eval_games=2, eval_multi_games=2, max_memory_gb=5.0)
     run = prepare(tmp_path / "run", cfg)
     train_mod.train(cfg, run, max_updates=2, log=lambda *_: None)
-    text = report.build_report(
+    text = report.build_tables(
         report.read_jsonl(os.path.join(run, "log.jsonl")),
         report.read_jsonl(os.path.join(run, "eval.jsonl")),
         json.loads(cfg.to_json()),
-        last=5,
         run_name="run",
     )
-    assert "[更新ごと]" in text and "[評価ごと]" in text and "[注意]" in text
+    assert "[注意]" in text
     assert text.count("\n") < 40 and all(len(line) < 140 for line in text.splitlines())
     # 目安を外れた値には印が付く。
     base = {"update": 1, "games_total": 1, "rss_gb": 4.5, "push_low_frac": 0.95, "final_clip_frac": 0.5}
     rows = [{**base, "update": i, "early_stop": True, "steps": 0} for i in (1, 2, 3)]
     ev_rows = [{"update": u, "single": _eval_entry([95, 0, 0, 0, 0, 0, 0, 0, 0, 5])} for u in (1, 2, 3)]
-    bad = report.build_report(rows, ev_rows, {"max_memory_gb": 5.0}, last=3)
+    bad = report.build_tables(rows, ev_rows, {"max_memory_gb": 5.0})
     for mark in ("!P", "!C", "!M", "!K"):
         assert mark in bad, mark
     assert "評価（1局）で、押し度の9割以上が端" in bad
-    ok = report.build_report(
+    ok = report.build_tables(
         [{**base, "push_low_frac": 0.1, "final_clip_frac": 0.1, "rss_gb": 1.0}], [], {"max_memory_gb": 5.0}
     )
     assert "[注意] なし" in ok
     ev = [{"update": 1, "event": "non_finite", "reason": "損失"}]
-    assert "止まった記録" in report.build_report(ev, [], {})
+    assert "止まった記録" in report.build_tables(ev, [], {})
 
 
 def _eval_entry(hist):

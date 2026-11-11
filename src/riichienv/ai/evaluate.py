@@ -59,7 +59,7 @@ class Accumulator:
         self.by_seed[r.seed] = r.delta
         if self.multi:
             self.points.append(r.final_points)
-        for k in r.kyokus or [(r.win, r.deal_in, r.tenpai, r.riichi, r.calls)]:
+        for k in r.kyokus:
             self.kyokus += (1, k[0], k[1], k[2], k[3])
         self.calls += r.calls
         if len(r.samples) == 0:
@@ -130,14 +130,6 @@ class Accumulator:
         return out
 
 
-def summarize(results: list[GameResult], multi: bool = False) -> dict:
-    """対局の結果の並びから、評価の数字を作る。"""
-    acc = Accumulator(multi)
-    for r in results:
-        acc.add(r)
-    return acc.summary()
-
-
 def default_seed(cfg: AiConfig, mode: str) -> int:
     """対局の長さごとの、評価の山の始まり。東風戦・半荘戦は同じ山（1局だけの山とは離す）。"""
     return cfg.eval_seed if mode == "single" else cfg.eval_seed + EVAL_MULTI_OFFSET
@@ -188,21 +180,15 @@ def run_evaluation(
     return out
 
 
-def run_evaluations(models: AiModels, cfg: AiConfig, normalizer: Normalizer, device, log=None) -> dict:
-    """学習中の評価：1局だけの対局と、東風戦・半荘戦を打つ。長さごとに分けた記録と、かかった秒数を返す。
-
-    `log` があれば、長さごとに1つ終わるたびに、その長さの結果（名前, 結果）を渡す。
-    """
+def run_evaluations(models: AiModels, cfg: AiConfig, normalizer: Normalizer, device) -> dict:
+    """学習中の評価：1局だけの対局と、東風戦・半荘戦を打つ。長さごとに分けた記録と、かかった秒数を返す。"""
     start = time.time()
     out: dict = {}
     plan = [("single", cfg.eval_games)] + [(m, cfg.eval_multi_games) for m in ("east", "half")]
     for mode, games in plan:
         if games <= 0:
             continue
-        result = run_evaluation(models, cfg, normalizer, device, games, mode=mode)
-        out[mode] = result
-        if log is not None:
-            log(mode, result)
+        out[mode] = run_evaluation(models, cfg, normalizer, device, games, mode=mode)
     out["seconds"] = time.time() - start
     return out
 

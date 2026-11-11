@@ -15,7 +15,7 @@
     python -m riichienv.ai.normalize --out RUN              # 正規化の値を測る（全ツッパ4人の天鳳の東風戦・半荘戦）
     python -m riichienv.ai.check_device --run RUN           # 計算する場所（CPU と、あれば GPU）の確かめ。要点を短く出す
     python -m riichienv.ai.train --out RUN --time-limit 600  # 学習（段階1：1局だけの対局）。--resume で再開
-    python -m riichienv.ai.report --run RUN [--last 10]      # 比べる表と注意の印（同じ表が RUN/report.txt にも）
+    python -m riichienv.ai.report --run RUN      # 比べる表と注意の印（同じ表が RUN/report.txt にも）
     python -m riichienv.ai.evaluate --run RUN                # 保存した重みの評価（1局だけ・東風戦・半荘戦）
 
 段階2（東風戦・半荘戦。設定の mix_east / mix_half で対局の長さの割合を決める）：

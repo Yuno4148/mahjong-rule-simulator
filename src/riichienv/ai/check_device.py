@@ -84,8 +84,8 @@ def check_zero_lr(run: str, cfg: AiConfig, log=print) -> dict:
 
 def _load_models(run: str, cfg: AiConfig) -> tuple[AiModels, Normalizer]:
     ckpt = os.path.join(run, "checkpoint.pt")
-    models = AiModels(cfg)
     if os.path.exists(ckpt):
+        models = AiModels(cfg)
         payload = load_checkpoint(ckpt)
         models.load_state_dict(payload["models"])
         return models.eval(), Normalizer.from_dict(payload["normalizer"])

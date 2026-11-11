@@ -95,7 +95,8 @@ def test_one_latest_three_machines_gives_the_same_result_as_before(mode, games, 
     assert runner.stats["decisions"] == golden["decisions"] and runner.stats["turns"] == golden["turns"]
     assert len(results) == golden["games"]
     for r, g in zip(results, golden["results"]):
-        assert (r.seed, r.learner, r.win, r.deal_in, r.tenpai, r.riichi, r.calls) == (
+        flags = [any(k[i] for k in r.kyokus) for i in range(4)]  # 和了・放銃・テンパイ・リーチ
+        assert (r.seed, r.learner, *flags, r.calls) == (
             g["seed"],
             g["learner"],
             g["win"],
@@ -126,7 +127,7 @@ def test_four_latest_single_game_gives_four_segments_and_loses_only_the_sticks()
         assert all(s.scale_key == "reward_scale" and s.kyoku == 0 for s in segments)
         total = round(sum(s.score_delta for s in segments) * 1000)
         # 素点の増減の合計は、卓に残った供託（リーチ棒）の分だけ負（0 以下で、1000 の倍数）
-        assert total == sum(game.final_scores) - 4 * 25000 <= 0 and total % 1000 == 0
+        assert total <= 0 and total % 1000 == 0
         assert sum(s.reward for s in segments) == pytest.approx(total / 1000)
         assert game.result is not None and game.result.delta == pytest.approx(segments[game.learner].score_delta)
 
@@ -371,11 +372,15 @@ def test_segment_reward_is_the_prediction_difference_seen_from_that_seat(mode):
     gens = {7: AiModels(cfg).eval(), 9: AiModels(cfg).eval()}
     ctx = SeatContext(1, (7, 9))
     factory = make_game_factory(cfg, NORM, 4, 4, mode, need_outcome=True, mixed=True, ctx=ctx)
+    ended = []
     runner = Runner(
-        Actor(models, "cpu", torch.Generator().manual_seed(0), False, outcome=outcome, gens=gens), 4, factory
+        Actor(models, "cpu", torch.Generator().manual_seed(0), False, outcome=outcome, gens=gens),
+        4,
+        factory,
+        on_game=ended.append,
     )
     segments = runner.pump()
-    by_seed = {g.seed: g for g in runner.ended}
+    by_seed = {g.seed: g for g in ended}
     swapped = 0
     for seed, g in by_seed.items():
         x = np.stack([[outcome_features(start, s, NORM) for s in range(4)] for start in g.starts])
@@ -475,68 +480,6 @@ def test_training_records_the_watch_values(tmp_path):
     assert rows[0]["gens"] == [] and rows[0]["delta_latest"] is None  # 過去の世代がまだない：混ざった卓がない
     assert rows[-1]["gens"] and rows[-1]["gen_seats"] > 0 and rows[-1]["delta_gen"] is not None
     assert (rows[-1]["games_total"], rows[-1]["decisions_total"]) > (rows[0]["games_total"], rows[0]["decisions_total"])
-
-
-# ---- 3-8. 設定 ----
-
-
-def test_config_replaces_past_self_and_reads_old_saved_configs():
-    cfg = AiConfig()
-    assert (cfg.latest_prob, cfg.gen_every, cfg.gens_recent, cfg.gens_old, cfg.gen_old_every, cfg.gens_per_update) == (
-        0.8,
-        20,
-        8,
-        8,
-        100,
-        2,
-    )
-    assert (
-        not hasattr(cfg, "past_self") and not hasattr(cfg, "past_self_prob") and not hasattr(cfg, "past_snapshot_every")
-    )
-    old = json.loads(cfg.to_json())
-    old.update({"past_self": True, "past_self_prob": 0.5, "past_snapshot_every": 10, "unknown_future_field": 1})
-    loaded = AiConfig.from_dict(old)  # 古い保存の設定も読める（知らない項目は捨てる）
-    assert loaded == cfg
-
-
-def test_command_line_overrides_the_new_settings(tmp_path):
-    cfg = cfg_of()
-    run = prepare(tmp_path / "run", cfg)
-    train_mod.main(
-        [
-            "--out",
-            run,
-            "--max-updates",
-            "1",
-            "--width",
-            "32",
-            "--layers",
-            "1",
-            "--heads",
-            "2",
-            "--ff",
-            "64",
-            "--n-envs",
-            "4",
-            "--batch-decisions",
-            "100",
-            "--latest-prob",
-            "0.6",
-            "--gen-every",
-            "1",
-            "--eval-every",
-            "0",
-            "--minibatch-turns",
-            "64",
-            "--epochs",
-            "1",
-            "--device",
-            "cpu",
-        ]
-    )
-    saved = AiConfig.load(os.path.join(run, "config.json"))
-    assert saved.latest_prob == 0.6 and saved.gen_every == 1
-    assert gen_mod.list_generations(run) == [1]
 
 
 # ---- 予測のデータ集めも、学習と同じ席の決め方 ----

@@ -166,10 +166,6 @@ class GameResult:
     seed: int
     learner: int
     delta: float  # 学ぶ側の素点の増減÷1000
-    win: bool
-    deal_in: bool
-    tenpai: bool  # 局の終わりにテンパイしていた（アガった場合も含む）
-    riichi: bool  # 学ぶ側がリーチした
     calls: int  # 学ぶ側が鳴いた回数（チー・ポン・大明槓）
     # 押し度を使った打牌・鳴きの判断ごとの記録（押し度・切った牌の危険度・他家のリーチがあるか）
     samples: Samples = field(default_factory=Samples)
@@ -426,10 +422,8 @@ class Game:
         self.seats: dict[int, Seat] = {}  # 今の局の、機械でない席
         self.kinds: tuple[SeatKind, ...] = (MACHINE,) * 4  # 今の局の、4席の決め方
         self.outbox: list[Segment] = []  # 終わった局のうち、まだ `Runner` が受け取っていないもの
-        self.rewards: list[float] = []  # `learner` の各局の結果（`need_outcome` のとき）
         self.starts: list[KyokuStart] = []  # 各局の始まりの場の状況
         self.final_abs: list[float] = []  # 4人の実際の最終的なポイント（絶対の席の順）。終わった後に入る
-        self.final_scores: list[int] = []  # 4人の最終的な持ち点（供託を除く）。終わった後に入る
         self.predictions: list[float] = []  # `learner` の各局の始まりの、最終的なポイントの予測
         self._preds = [0.0] * 4  # 今の局の始まりの、4席の最終的なポイントの予測
         self._key: tuple = ()
@@ -572,12 +566,9 @@ class Game:
         if done:
             target = [float(p) for p in env.points()]
             self.final_abs = list(target)
-            self.final_scores = [int(x) for x in scores]
         else:
             yield from self._observe_kyoku(env)  # 次の局の始まりを記録し、その予測をもらう（席はまだ決めない）
             target = list(self._preds)
-        if self.need_outcome:
-            self.rewards.append(target[self.learner] - old[self.learner])
         self._emit(seats, kinds, kyoku_no, stats, deltas, old, target, done, drawn)
         del seats  # この局の席（手番の記録を含む）への参照を、止まる前に切る
         if not done:
@@ -638,10 +629,6 @@ class Game:
             seed=self.seed,
             learner=me,
             delta=(env.scores()[me] - start) / 1000.0,
-            win=any(x[0] for x in k),
-            deal_in=any(x[1] for x in k),
-            tenpai=any(x[2] for x in k),
-            riichi=any(x[3] for x in k),
             calls=sum(x[4] for x in k),
             samples=self._samples,
             final_points=float(env.points()[me]) if self.multi else 0.0,

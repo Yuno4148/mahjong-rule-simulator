@@ -104,9 +104,8 @@ class Runner:
 
     メモリ（長く回しても増えないように）：
     - 終わった Game は、`release()` で席などへの参照を切り、要る結果だけを残す。
-    - `keep_ended` が True なら、終わった Game を `ended` に集める。学習では貯め続けないよう False にする。
-      評価などで1対局ずつ集計するときは、`on_game` に関数を渡す（終わった対局ごとに呼ばれる。`ended` には
-      入らない）。`on_game` があるとき `keep_ended` の既定は False。
+    - 評価などで1対局ずつ集計するときは、`on_game` に関数を渡す（終わった対局ごとに呼ばれる）。終わった Game は
+      貯めない。
 
     学習の集め方（`pump(learn_decisions=…)`。設計メモ版158・160）：
     - この回に最新の重みの席が答えた判断（`ChoiceReq`。過去の世代の席の判断は数えない）の数が目安に届いたら、新しい
@@ -124,7 +123,6 @@ class Runner:
         n_envs: int,
         next_game: Callable[[int], Game | None],
         start_index: int = 0,
-        keep_ended: bool | None = None,
         on_game: Callable[[Game], None] | None = None,
     ):
         self.actor = actor
@@ -132,13 +130,11 @@ class Runner:
         self.next_game = next_game
         self.index = start_index  # 次に始める対局の番号
         self.on_game = on_game
-        self.keep_ended = (on_game is None) if keep_ended is None else keep_ended
         # (対局, ジェネレーター, 待っているお願い, 今の局でまだ答えていないか)。最後の印は、直前に答えたお願いが
         # `OutcomeReq`（局の始まり）なら True、ほかのお願いに答えたら False。
         self.slots: list[tuple[Game, object, object, bool]] = []
         self.parked: list[tuple[Game, object, object, bool]] = []  # 局の区切りで止めた東風戦・半荘戦の対局
         self.last_pump: dict = {"finish_sec": 0.0, "parked": 0, "chosen": 0}  # 直前の学習の pump の記録
-        self.ended: list[Game] = []  # 終わった Game（`keep_ended` のとき）
         self.stats = {"decisions": 0, "turns": 0, "games": 0, "seconds": 0.0}
 
     def _start(self, done: list) -> None:
@@ -175,20 +171,12 @@ class Runner:
         if self.on_game is not None:
             self.on_game(game)
         game.release()
-        if self.keep_ended:
-            self.ended.append(game)
         self.stats["games"] += 1
 
-    def pump(
-        self,
-        finished_target: int | None = None,
-        decisions_target: int | None = None,
-        learn_decisions: int | None = None,
-    ) -> list:
-        """お願いを1回ずつまとめて答えるのを繰り返し、終わった対局を集める。
+    def pump(self, learn_decisions: int | None = None) -> list:
+        """お願いを1回ずつまとめて答えるのを繰り返し、終わった対局を集める。対局がなくなったら返す。
 
-        `decisions_target` に達する（終わった局の判断の合計）か、対局がなくなったら返す。
-        `learn_decisions` を渡すと学習の集め方になる（`_pump_learn`。ほかの2つの引数は使わない）。"""
+        `learn_decisions` を渡すと学習の集め方になる（`_pump_learn`）。"""
         if learn_decisions is not None:
             return self._pump_learn(learn_decisions)
         start = time.time()
@@ -201,10 +189,6 @@ class Runner:
                 ended = self._advance(game, gen, answer, done, fresh=isinstance(req, OutcomeReq))
                 if ended is not None:
                     self._finished(ended)
-            if decisions_target is not None and sum(g.n_decisions() for g in done) >= decisions_target:
-                break
-            if finished_target is not None and len(done) >= finished_target:
-                break
             self._start(done)
         self.stats["seconds"] += time.time() - start
         return done

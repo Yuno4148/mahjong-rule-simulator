@@ -139,9 +139,6 @@ def truncate_jsonl(path: str, max_update: int) -> int:
     return dropped
 
 
-LINE_WIDTH = 68  # 更新ごとの1行の、表示の幅の上限の目安（全角を2として数える。以前の約 230 字に比べて短い）
-
-
 def _describe(record: dict) -> str:
     """更新ごとの1行：更新の番号・学習中の素点・kl・clip・打ち切り・押し度・判断/秒・メモリ。
     ほかの値は log.jsonl にだけ残す。
@@ -320,7 +317,6 @@ class Trainer:
                 ctx=self.ctx,
             ),
             start_index=self.state.games_started,
-            keep_ended=False,  # 終わった東風戦・半荘戦の Game は貯めない
         )
         where = f"更新 {self.device}、推論 {self.infer_device}" if self.split else f"{self.device}"
         log(f"計算する場所：{where}、対局を同時に {cfg.n_envs} 局")

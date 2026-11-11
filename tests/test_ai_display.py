@@ -208,7 +208,7 @@ def test_stage1_run_records_prints_and_reports(tmp_path, monkeypatch):
         assert ev[mode]["games"] == 2 and "points_mean" in ev[mode] and "points_stderr" in ev[mode]
         assert {"push_low_frac", "push_high_frac"} <= set(ev[mode]["push"])
     out = run_evaluations(AiModels(cfg), cfg_of(eval_games=2, eval_multi_games=0), NORM, "cpu")
-    assert set(out) == {"single", "seconds"}  # 東風戦・半荘戦を打たない設定
+    assert set(out) == {"single", "single_sample", "seconds"}  # 東風戦・半荘戦を打たない設定
     # 更新ごとの1行：短く、決めた値だけ
     update_lines = [x for x in lines if re.match(r"^更新\d+ ", x)]
     assert len(update_lines) == 2

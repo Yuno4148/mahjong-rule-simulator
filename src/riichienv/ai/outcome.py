@@ -30,10 +30,10 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device, save_cpu
-from .config import OUTCOME_SEED_STRIDE, AiConfig, add_config_arguments, config_from_args, without_workplace
+from .checkpoint import build_models, load_checkpoint, resolve_device, resolve_rollout_device, save_cpu
+from .config import AiConfig, add_config_arguments, config_from_args, seed_ranges, without_workplace
 from .features import OUTCOME_DIM, KyokuStart, Normalizer, outcome_features
-from .generations import GenerationPool, list_generations, pick_generations
+from .generations import select_generations
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .models import AiModels
 from .runner import Actor, Runner, make_game_factory
@@ -220,7 +220,7 @@ def load_outcome(path: str, device="cpu") -> tuple[OutcomeModel, Normalizer, dic
 
 def outcome_seed_base(cfg: AiConfig) -> int:
     """データ集めの山の seed の始まり（学習・評価・目標の判定とは離れた範囲）。"""
-    return cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE
+    return seed_ranges(cfg)["outcome"][0]
 
 
 def build_outcome(
@@ -299,17 +299,16 @@ def _build_and_save(args, cfg: AiConfig, payload, normalizer: Normalizer, ckpt: 
     device = resolve_device(cfg.device)
     infer_device = resolve_rollout_device(cfg, device)
     torch.manual_seed(cfg.seed)
-    models = AiModels(cfg).to(infer_device)
+    models = build_models(cfg, payload, infer_device)
     update, gens = 0, {}
     if payload:
-        models.load_state_dict(payload["models"])
         update = payload["state"]["updates"]
         print(f"打ち手の重み：{ckpt}（更新 {update} 回）")
         # 学習と同じ決め方で、残してある世代（保存の更新より新しいものは使わない）から選んで混ぜる
-        chosen = pick_generations(cfg, update + 1, list_generations(args.run))
+        chosen, gens = select_generations(
+            args.run, cfg, update + 1, make_models=lambda: AiModels(cfg).to(infer_device).eval()
+        )
         if chosen:
-            pool = GenerationPool(args.run, lambda: AiModels(cfg).to(infer_device).eval(), len(chosen))
-            gens = pool.load(chosen)
             print(f"相手に混ぜる過去の世代：{list(chosen)}")
     else:
         print("打ち手の重み：学んでいない重み")

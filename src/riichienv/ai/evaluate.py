@@ -20,20 +20,18 @@ import os
 import time
 
 import numpy as np
-import torch
 
-from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
-from .config import EVAL_MULTI_OFFSET, AiConfig, without_workplace
+from .checkpoint import load_player
+from .config import AiConfig, seed_ranges
 from .features import Normalizer
 from .game import GameResult
 from .models import AiModels
+from .ppo import PUSH_HIGH, PUSH_LOW
 from .runner import Actor, Runner, make_game_factory
 
 # 対局の長さごとの、1局だけ・東風戦・半荘戦の割合（1つの長さだけ打つ）。
 MODE_WEIGHTS = {"single": (1.0, 0.0, 0.0), "east": (0.0, 1.0, 0.0), "half": (0.0, 0.0, 1.0)}
 HIST_BINS = 1000  # 押し度の分布を持つ細かさ（分位数は、この細かさの近似）
-PUSH_LOW = 0.05  # 押し度がこれ未満・PUSH_HIGH 超の割合を記録する（端に張り付いていないかを見る）
-PUSH_HIGH = 0.95
 
 
 class Accumulator:
@@ -132,7 +130,7 @@ class Accumulator:
 
 def default_seed(cfg: AiConfig, mode: str) -> int:
     """対局の長さごとの、評価の山の始まり。東風戦・半荘戦は同じ山（1局だけの山とは離す）。"""
-    return cfg.eval_seed if mode == "single" else cfg.eval_seed + EVAL_MULTI_OFFSET
+    return seed_ranges(cfg)["eval_single" if mode == "single" else "eval_multi"][0]
 
 
 def play_evaluation(
@@ -204,20 +202,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=None, help="1局だけの対局の評価の山の seed の始まり")
     parser.add_argument("--device", default=None, help="推論の場所（auto / mps / cpu / cuda。省略すると設定のとおり）")
     args = parser.parse_args(argv)
-    payload = load_checkpoint(args.checkpoint or os.path.join(args.run, "checkpoint.pt"))
-    cfg = without_workplace(payload["config"])  # 作業場所の設定は、保存の値を使わない
+    cfg, models, normalizer, device, payload = load_player(
+        args.checkpoint or os.path.join(args.run, "checkpoint.pt"), args.device
+    )
     if args.games is not None:
         cfg.eval_games = args.games
     if args.multi_games is not None:
         cfg.eval_multi_games = args.multi_games
     if args.seed is not None:
         cfg.eval_seed = args.seed
-    device = resolve_device(args.device) if args.device else resolve_rollout_device(cfg)
-    models = AiModels(cfg).to(device)
-    models.load_state_dict(payload["models"])
-    if cfg.torch_threads > 0:
-        torch.set_num_threads(cfg.torch_threads)
-    result = run_evaluations(models, cfg, Normalizer.from_dict(payload["normalizer"]), device)
+    result = run_evaluations(models, cfg, normalizer, device)
     result["updates"] = payload["state"]["updates"]
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

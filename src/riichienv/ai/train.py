@@ -61,7 +61,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import sys
 import threading
 import time
@@ -90,7 +89,7 @@ from .config import (
 )
 from .evaluate import run_evaluations
 from .features import Normalizer
-from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
+from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument, hostname
 from .models import AiModels
 from .monitor import summarize_segments
 from .outcome import load_outcome
@@ -336,7 +335,7 @@ class Trainer:
             {
                 "update": self.state.updates,
                 "event": "start",
-                "host": socket.gethostname(),
+                "host": hostname(),
                 "pid": os.getpid(),
                 "resume": resume,
                 "workplace": self.cfg.workplace(),
@@ -377,8 +376,8 @@ class Trainer:
     def choose_generations(self) -> tuple[int, ...]:
         """この更新で使う世代を選び（更新の番号と seed だけで決まる）、重みを読んで、席の決め方と Actor に渡す。"""
         number = self.state.updates + 1
-        chosen = generations.pick_generations(self.cfg, number, generations.list_generations(self.out))
-        self.runner.actor.set_gens(self.pool.load(chosen))
+        chosen, gens = generations.select_generations(self.out, self.cfg, number, self.pool)
+        self.runner.actor.set_gens(gens)
         self.ctx.update, self.ctx.gens = number, chosen
         return chosen
 

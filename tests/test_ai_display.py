@@ -282,22 +282,22 @@ def test_row_alerts():
 
 def test_trend_alerts_draw_rate_win_rate_and_entropy():
     flat = update_rows(250, draw_rate=0.40, win_rate=0.04, entropy_discard=2.0, entropy_call=0.01)
-    notes = report.trend_alerts(flat, [])
+    notes = report.notes(flat, [], [], 0.0)
     assert any(n.startswith("!D") for n in notes)  # 更新200を過ぎても、流局率が下がらない
     assert any(n.startswith("!W") for n in notes)  # 和了率が5%に届かない
     assert any(n.startswith("!E 鳴き") for n in notes)
     falling = update_rows(250, win_rate=0.08, entropy_discard=2.0)
     for r in falling:
         r["draw_rate"] = 0.5 - r["update"] * 0.0006
-    assert report.trend_alerts(falling, []) == []
+    assert report.notes(falling, [], [], 0.0) == []
     early = update_rows(150, draw_rate=0.4, win_rate=0.01)
-    assert report.trend_alerts(early, []) == []  # 更新200までは出さない
+    assert report.notes(early, [], [], 0.0) == []  # 更新200までは出さない
 
 
 def test_trend_alert_for_prediction_error():
     rows = update_rows(30, outcome_nmse=0.20)
-    assert report.trend_alerts(rows, [], outcome_val=0.1)[0].startswith("!O")
-    assert report.trend_alerts(rows, [], outcome_val=0.2) == []
+    assert report.notes(rows, [], [], 0.0, outcome_val=0.1)[0].startswith("!O")
+    assert report.notes(rows, [], [], 0.0, outcome_val=0.2) == []
 
 
 def test_alerts_are_written_to_the_note_section_and_the_log(tmp_path):

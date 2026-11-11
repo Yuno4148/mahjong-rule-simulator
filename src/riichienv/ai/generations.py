@@ -109,3 +109,14 @@ class GenerationPool:
         by_model = {id(m): gid for gid, m in out.items()}
         self.slots = [(by_model.get(id(m)), m) for _, m in self.slots]
         return out
+
+
+def select_generations(
+    run: str, cfg, update: int, pool: GenerationPool | None = None, make_models: Callable[[], AiModels] | None = None
+) -> tuple[tuple[int, ...], dict[int, AiModels]]:
+    """更新 `update` で使う世代を、残してあるものから選び（更新の番号と seed だけで決まる）、重みを読む。
+
+    (選んだ世代の番号, {番号: モデル}) を返す。`pool` がなければ、選んだ数の枠を `make_models` で作る。"""
+    chosen = pick_generations(cfg, update, list_generations(run))
+    pool = pool or GenerationPool(run, make_models, len(chosen))
+    return chosen, pool.load(chosen)

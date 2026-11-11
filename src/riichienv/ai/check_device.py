@@ -30,7 +30,7 @@ import numpy as np
 import torch
 
 from . import memory
-from .checkpoint import load_checkpoint
+from .checkpoint import build_models, load_checkpoint
 from .config import AiConfig, add_config_arguments, config_from_args, without_workplace
 from .evaluate import play_evaluation
 from .features import Normalizer
@@ -85,12 +85,10 @@ def check_zero_lr(run: str, cfg: AiConfig, log=print) -> dict:
 def _load_models(run: str, cfg: AiConfig) -> tuple[AiModels, Normalizer]:
     ckpt = os.path.join(run, "checkpoint.pt")
     if os.path.exists(ckpt):
-        models = AiModels(cfg)
         payload = load_checkpoint(ckpt)
-        models.load_state_dict(payload["models"])
-        return models.eval(), Normalizer.from_dict(payload["normalizer"])
+        return build_models(cfg, payload, "cpu").eval(), Normalizer.from_dict(payload["normalizer"])
     torch.manual_seed(cfg.seed)
-    return AiModels(cfg).eval(), Normalizer.load(os.path.join(run, "normalization.json"))
+    return build_models(cfg, None, "cpu").eval(), Normalizer.load(os.path.join(run, "normalization.json"))
 
 
 def check_evaluation(run: str, cfg: AiConfig, games: int, log=print) -> dict:

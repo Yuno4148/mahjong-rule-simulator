@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from . import memory
-from .config import AiConfig
+from .config import AiConfig, without_workplace
 from .features import Normalizer
 from .models import AiModels
 
@@ -123,6 +123,26 @@ def prune_snapshots(folder: str, keep: int) -> list[str]:
 def load_checkpoint(path: str) -> dict:
     """保存を読む。テンソルは CPU に読む（今の端末の場所への移しは、`restore` の load_state_dict が行う）。"""
     return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def build_models(cfg: AiConfig, payload: dict | None, device) -> AiModels:
+    """モデルを作って `device` に置く。保存の内容（`payload`）があれば、その重みを読む。"""
+    models = AiModels(cfg).to(device)
+    if payload:
+        models.load_state_dict(payload["models"])
+    return models
+
+
+def load_player(path: str, device_name: str | None = None) -> tuple[AiConfig, AiModels, Normalizer, torch.device, dict]:
+    """保存を読み、(設定, 推論の場所に置いた重み, 正規化の値, 推論の場所, 保存の内容) を返す。
+
+    設定は、作業場所の設定（保存の値）を除いたもの。`device_name` がなければ、設定の推論の場所。"""
+    payload = load_checkpoint(path)
+    cfg = without_workplace(payload["config"])
+    device = resolve_device(device_name) if device_name else resolve_rollout_device(cfg)
+    if cfg.torch_threads > 0:
+        torch.set_num_threads(cfg.torch_threads)
+    return cfg, build_models(cfg, payload, device), Normalizer.from_dict(payload["normalizer"]), device, payload
 
 
 def restore(

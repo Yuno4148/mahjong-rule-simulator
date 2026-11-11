@@ -90,39 +90,6 @@ def _ends_with_run(flags_per_row: list[bool], length: int = RUN_LENGTH) -> bool:
     return len(flags_per_row) >= length and all(flags_per_row[-length:])
 
 
-def _notes(updates: list[dict], eval_rows: list[dict], events: list[dict], max_mem: float) -> list[str]:
-    notes = []
-    for r in events:
-        if r["event"] == "start":
-            continue  # 始めるたびの記録（端末の名前・作業場所の設定）。注意ではない
-        if r["event"] == "parked_discarded":
-            continue  # 止めるとき、局の区切りで止めていた対局を捨てた数。注意ではない（2026-11-11 追加）
-        if r["event"] == "commit_mismatch":
-            notes.append(
-                f"!V コードの版が保存と違う（更新 {r['update']}）：保存 {r.get('saved_commit')}、今 {r.get('commit')}"
-            )
-        else:
-            notes.append(f"止まった記録（更新 {r['update']}）：{r['event']} {r.get('reason', '')}")
-    edge_updates = [max(_num(r, "push_low_frac", 0.0), _num(r, "push_high_frac", 0.0)) >= EDGE_FRAC for r in updates]
-    if _ends_with_run(edge_updates):
-        notes.append(f"!P 押し度の9割以上が端にある状態が、直近 {RUN_LENGTH} 回の更新で続いている")
-    for mode in ("single", "east", "half"):
-        flags = [eval_edge(r[mode]) >= EDGE_FRAC for r in eval_rows if mode in r]
-        if _ends_with_run(flags):
-            notes.append(
-                f"!P 評価（{MODE_NAMES[mode]}）で、押し度の9割以上が端の区画にある状態が、"
-                f"{RUN_LENGTH} 回の評価で続いている"
-            )
-    if _ends_with_run([_num(r, "final_clip_frac", 0.0) > CLIP_LIMIT for r in updates]):
-        notes.append(f"!C clip_frac が {CLIP_LIMIT} を超える状態が、直近 {RUN_LENGTH} 回の更新で続いている")
-    if _ends_with_run([bool(r.get("early_stop")) and r.get("steps", 1) == 0 for r in updates]):
-        notes.append(f"!K 打ち切りが毎回1回目（重みを動かす前）に起きている（直近 {RUN_LENGTH} 回）")
-    if updates and max_mem > 0 and memory_total(updates[-1]) > MEMORY_FRAC * max_mem:
-        percent = int(MEMORY_FRAC * 100)
-        notes.append(f"!M メモリ {memory_total(updates[-1]):.2f}GB が、上限 {max_mem}GB の {percent}% を超えている")
-    return notes
-
-
 # ---- 表を作る部品 ----
 
 
@@ -260,31 +227,57 @@ def row_alerts(row: dict, outcome_val: float | None = None) -> list[str]:
     return alerts
 
 
-def _recent(updates: list[dict], key: str, n: int = WINDOW) -> float | None:
-    return _mean(updates[-n:], key)
-
-
-def trend_alerts(updates: list[dict], eval_rows: list[dict], outcome_val: float | None = None) -> list[str]:
-    """記録の並びから分かる警報（直近 10 回の平均などで見る。注意の欄に出す）。"""
-    notes: list[str] = []
+def notes(
+    updates: list[dict], eval_rows: list[dict], events: list[dict], max_mem: float, outcome_val: float | None = None
+) -> list[str]:
+    """注意の欄：止まった記録・目安を外れた状態の続き（直近 3 回）・直近 10 回の平均で見る警報。"""
+    notes = []
+    for r in events:
+        if r["event"] == "start":
+            continue  # 始めるたびの記録（端末の名前・作業場所の設定）。注意ではない
+        if r["event"] == "parked_discarded":
+            continue  # 止めるとき、局の区切りで止めていた対局を捨てた数。注意ではない（2026-11-11 追加）
+        if r["event"] == "commit_mismatch":
+            notes.append(
+                f"!V コードの版が保存と違う（更新 {r['update']}）：保存 {r.get('saved_commit')}、今 {r.get('commit')}"
+            )
+        else:
+            notes.append(f"止まった記録（更新 {r['update']}）：{r['event']} {r.get('reason', '')}")
+    edge_updates = [max(_num(r, "push_low_frac", 0.0), _num(r, "push_high_frac", 0.0)) >= EDGE_FRAC for r in updates]
+    if _ends_with_run(edge_updates):
+        notes.append(f"!P 押し度の9割以上が端にある状態が、直近 {RUN_LENGTH} 回の更新で続いている")
+    for mode in ("single", "east", "half"):
+        flags = [eval_edge(r[mode]) >= EDGE_FRAC for r in eval_rows if mode in r]
+        if _ends_with_run(flags):
+            notes.append(
+                f"!P 評価（{MODE_NAMES[mode]}）で、押し度の9割以上が端の区画にある状態が、"
+                f"{RUN_LENGTH} 回の評価で続いている"
+            )
+    if _ends_with_run([_num(r, "final_clip_frac", 0.0) > CLIP_LIMIT for r in updates]):
+        notes.append(f"!C clip_frac が {CLIP_LIMIT} を超える状態が、直近 {RUN_LENGTH} 回の更新で続いている")
+    if _ends_with_run([bool(r.get("early_stop")) and r.get("steps", 1) == 0 for r in updates]):
+        notes.append(f"!K 打ち切りが毎回1回目（重みを動かす前）に起きている（直近 {RUN_LENGTH} 回）")
+    if updates and max_mem > 0 and memory_total(updates[-1]) > MEMORY_FRAC * max_mem:
+        percent = int(MEMORY_FRAC * 100)
+        notes.append(f"!M メモリ {memory_total(updates[-1]):.2f}GB が、上限 {max_mem}GB の {percent}% を超えている")
     if not updates:
         return notes
     recent = f"直近 {WINDOW} 回"
     for kind, name in ENTROPY_KINDS:
-        value = _recent(updates, f"entropy_{kind}")
+        value = _mean(updates[-WINDOW:], f"entropy_{kind}")
         if value is not None and value < ENTROPY_FLOOR:
             notes.append(f"!E {name}のエントロピーが {ENTROPY_FLOOR} を下回っている（{recent}の平均 {value:.3f}）")
     if int(updates[-1]["update"]) > ALERT_AFTER:
-        win = _recent(updates, "win_rate")
+        win = _mean(updates[-WINDOW:], "win_rate")
         if win is not None and win < WIN_FLOOR:
             notes.append(f"!W 更新 {ALERT_AFTER} を過ぎても、和了率が {WIN_FLOOR:.0%} に届かない（{recent} {win:.1%}）")
-        first, last = _mean(updates[:WINDOW], "draw_rate"), _recent(updates, "draw_rate")
+        first, last = _mean(updates[:WINDOW], "draw_rate"), _mean(updates[-WINDOW:], "draw_rate")
         if first is not None and last is not None and last >= first:
             notes.append(
                 f"!D 更新 {ALERT_AFTER} を過ぎても、流局率が下がらない（最初の {WINDOW} 回 {first:.1%}"
                 f" → {recent} {last:.1%}）"
             )
-    mse = _recent(updates, "outcome_nmse")
+    mse = _mean(updates[-WINDOW:], "outcome_nmse")
     if outcome_val and mse is not None and mse > OUTCOME_RATIO * outcome_val:
         notes.append(
             f"!O 予測の誤差 {mse:.3f}（{recent}）が、検証の損失 {outcome_val:.3f} の {OUTCOME_RATIO} 倍を超えた"
@@ -319,9 +312,9 @@ def build_tables(
         f"学習中（{WINDOW}回ずつの平均）",
         *learn_compare_table(updates),
     ]
-    notes = _notes(updates, eval_rows, events, max_mem) + trend_alerts(updates, eval_rows, outcome_val)
-    lines += ["", "[注意] " + ("なし" if not notes else "")]
-    lines += [f"  {n}" for n in notes]
+    found = notes(updates, eval_rows, events, max_mem, outcome_val)
+    lines += ["", "[注意] " + ("なし" if not found else "")]
+    lines += [f"  {n}" for n in found]
     return "\n".join(lines)
 
 

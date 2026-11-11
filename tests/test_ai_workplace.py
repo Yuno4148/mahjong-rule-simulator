@@ -321,5 +321,5 @@ def test_report_ignores_start_rows_and_shows_commit_mismatch(tmp_path, monkeypat
     monkeypatch.setattr(train_mod, "code_commit", lambda: "bbb")
     train_mod.train(cfg_of(), run, resume=True, max_updates=1, log=quiet)
     rows = report.read_jsonl(os.path.join(run, "log.jsonl"))
-    notes = report._notes([r for r in rows if "event" not in r], [], [r for r in rows if "event" in r], 5.0)
+    notes = report.notes([r for r in rows if "event" not in r], [], [r for r in rows if "event" in r], 5.0)
     assert len(notes) == 1 and notes[0].startswith("!V") and "aaa" in notes[0] and "bbb" in notes[0]

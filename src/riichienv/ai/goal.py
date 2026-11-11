@@ -21,10 +21,9 @@ import json
 import os
 
 import numpy as np
-import torch
 
-from .checkpoint import load_checkpoint, resolve_device, resolve_rollout_device
-from .config import AiConfig, without_workplace
+from .checkpoint import load_player
+from .config import AiConfig
 from .evaluate import MODE_WEIGHTS, play_evaluation
 from .features import Normalizer
 from .models import AiModels
@@ -90,17 +89,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--modes", default="east,half", help="評価する長さ（east, half をコンマで区切る）")
     parser.add_argument("--device", default=None, help="推論の場所（auto / mps / cpu / cuda。省略すると設定のとおり）")
     args = parser.parse_args(argv)
-    payload = load_checkpoint(args.checkpoint or os.path.join(args.run, "checkpoint.pt"))
-    cfg = without_workplace(payload["config"])  # 作業場所の設定は、保存の値を使わない
-    device = resolve_device(args.device) if args.device else resolve_rollout_device(cfg)
-    if cfg.torch_threads > 0:
-        torch.set_num_threads(cfg.torch_threads)
-    models = AiModels(cfg).to(device)
-    models.load_state_dict(payload["models"])
-    modes = tuple(m for m in args.modes.split(",") if m)
-    result = run_goal_evaluation(
-        models, cfg, Normalizer.from_dict(payload["normalizer"]), device, args.games, args.seed, modes
+    cfg, models, normalizer, device, payload = load_player(
+        args.checkpoint or os.path.join(args.run, "checkpoint.pt"), args.device
     )
+    modes = tuple(m for m in args.modes.split(",") if m)
+    result = run_goal_evaluation(models, cfg, normalizer, device, args.games, args.seed, modes)
     result["updates"] = payload["state"]["updates"]
     print(json.dumps(result, ensure_ascii=False, indent=2))
     with open(os.path.join(args.run, "goal.jsonl"), "a", encoding="utf-8") as f:

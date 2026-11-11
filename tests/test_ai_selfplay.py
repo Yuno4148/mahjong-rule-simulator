@@ -42,7 +42,6 @@ GOLDEN = os.path.join(os.path.dirname(__file__), "data", "ai_selfplay_golden.jso
 GOLDEN_RUNS = (("single", 24, (1.0, 0.0, 0.0)), ("east", 4, (0.0, 1.0, 0.0)), ("half", 2, (0.0, 0.0, 1.0)))
 
 
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (sys.platform == "linux" and platform.machine() == "x86_64"),
     reason="控えは Linux x86_64 の CPU で取った値（端末が違うと、浮動小数の丸めで山の進みが変わりうる）",
@@ -305,6 +304,7 @@ def test_generation_pool_loads_weights_and_reuses_slots(tmp_path):
 # ---- 3-6. 東風戦・半荘戦での局の結果（席が入れ替わっても、その席から見た予測の差） ----
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mode", [(0.0, 1.0, 0.0), (0.0, 0.0, 1.0)])
 def test_segment_reward_is_the_prediction_difference_seen_from_that_seat(mode):
     cfg = cfg_of(latest_prob=0.5)
@@ -412,6 +412,7 @@ def test_per_kind_entropy_is_weighted_by_decisions():
 # ---- 予測のデータ集めも、学習と同じ席の決め方 ----
 
 
+@pytest.mark.slow
 def test_outcome_data_is_collected_with_the_same_seating_as_training(monkeypatch):
     cfg = cfg_of(latest_prob=0.4)
     spies: list = []
@@ -437,6 +438,7 @@ def test_outcome_data_is_collected_with_the_same_seating_as_training(monkeypatch
     assert spies[-1].keys == {LATEST}  # 世代がなければ、4席とも最新
 
 
+@pytest.mark.slow
 def test_outcome_command_picks_generations_from_the_run_folder(tmp_path, monkeypatch):
     cfg = cfg_of(gen_every=1, outcome_games=2, outcome_epochs=1, outcome_batch=32, device="cpu")
     run = seeded_run(tmp_path / "run", cfg, 3)

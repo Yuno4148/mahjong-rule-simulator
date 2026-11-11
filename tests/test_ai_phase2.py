@@ -37,6 +37,7 @@ def test_outcome_features():
     assert f[15] == 0.0 and f[19] == 1.0
 
 
+@pytest.mark.slow
 def test_outcome_model_learns_and_roundtrips(tmp_path):
     models = small_models(CFG)
     ended = collect_games(models, CFG, NORM, "cpu", 4, 0, log=lambda *_: None)

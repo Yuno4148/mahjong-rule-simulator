@@ -75,6 +75,7 @@ def seeded_run(folder, cfg: AiConfig, updates: int, mixed: bool = False) -> str:
 
 def fake_update(monkeypatch, **fields) -> None:
     """`Trainer.update_once` を偽物にする（対局も PPO も打たず、更新を1つ進め、log.jsonl に1行書いて返す）。"""
+
     def update_once(self, stop):
         self.state.updates += 1
         record = {"update": self.state.updates, "alerts": [], **fields}

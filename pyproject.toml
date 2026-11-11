@@ -98,6 +98,8 @@ line-ending = "auto"
 minversion = "9.0"
 testpaths = ["tests"]
 norecursedirs = ["trunk"]
+markers = ["slow: 学習をまるごと回すなど、時間がかかるテスト"]
+addopts = ["-m", "not slow"]
 
 [tool.ty.src]
 exclude = ["scripts", "tests", "demos", "riichienv-ml", "riichienv-ml-xt", "riichienv-validation", "riichienv-ui/demos"]

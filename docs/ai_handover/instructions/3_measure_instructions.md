@@ -147,3 +147,13 @@ measure/results.md に、次の表を書く。
 4. results.md と各フォルダの場所を書く。
 
 原因の判断はしないこと。見えた事実（例：「後半の増え方は 0.05GB だった」）だけを書く。
+
+## 追記（2026-11-11、司令役）：コードの版と読み替え
+
+- 測定に使うコードは **dbd4d3d**（作業用のブランチ claude/ai-phase1-wip の最新）に変える。0 の「`git checkout --detach 99472d1`」は「`git checkout --detach dbd4d3d`」に読み替える。
+- dbd4d3d では、メモリの記録の名前が変わった（`gpu`・`gpu_allocated_gb`・`gpu_reserved_gb`）。このクラウドには GPU がないので、RSS（`rss_gb`）を使う点は同じ。
+- 再開（`--resume`）のとき、作業場所の設定（device・rollout_device・torch_threads・n_envs）は保存から引き継がれない。M7 の再開でも `--torch-threads 2` を毎回付ける。
+- 学習のフォルダに使用中の印（lock.json）が置かれる。測定ごとに別のフォルダを使うので、ふつうは気にしなくてよい。M7・M8 で同じフォルダを使うときは、学習が終わってから次を走らせる。
+- 手順書は docs/ai_runbook.md に変わった。
+- M10（check_device）は、このクラウドでは GPU の部分が飛ばされる。それでよい。GPU の確かめは、Colab で別に行う。
+- 前に途中で止めた測定の出力は、scratchpad/measure_stopped_20261110/ に移した。使わない。新しく scratchpad/measure/ に作る。

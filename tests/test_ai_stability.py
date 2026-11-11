@@ -260,11 +260,19 @@ def test_sigint_saves_and_second_signal_exits_at_once(tmp_path):
     run = prepare(tmp_path / "run", cfg)
     old = signal.getsignal(signal.SIGINT)
 
-    def log_then_signal(line):
-        if line.startswith("更新1 "):
-            os.kill(os.getpid(), signal.SIGINT)
+    def signal_after(run_dir, n, sigs):
+        sent = []
 
-    state = train_mod.train(cfg, run, max_updates=50, log=log_then_signal)
+        def log(_line):  # 表示の文字は見ない。log.jsonl に更新 n 回ぶんが書かれたら、1度だけ送る
+            path = os.path.join(run_dir, "log.jsonl")
+            if not sent and os.path.exists(path) and max(r.get("update", 0) for r in read_log(run_dir)) >= n:
+                sent.append(1)
+                for s in sigs:
+                    os.kill(os.getpid(), s)
+
+        return log
+
+    state = train_mod.train(cfg, run, max_updates=50, log=signal_after(run, 1, [signal.SIGINT]))
     assert state.updates == 1  # 今の更新が終わったところで止まった
     assert load_checkpoint(os.path.join(run, "checkpoint.pt"))["state"]["updates"] == 1  # 保存した
     assert any(r.get("event") == "stop_signal" for r in read_log(run))
@@ -273,24 +281,15 @@ def test_sigint_saves_and_second_signal_exits_at_once(tmp_path):
     # SIGTERM でも同じ
     run2 = prepare(tmp_path / "run2", cfg)
 
-    def log_then_term(line):
-        if line.startswith("更新 2:"):
-            os.kill(os.getpid(), signal.SIGTERM)
-
-    state = train_mod.train(cfg, run2, max_updates=50, log=log_then_term)
+    state = train_mod.train(cfg, run2, max_updates=50, log=signal_after(run2, 2, [signal.SIGTERM]))
     assert state.updates == 2
     assert load_checkpoint(os.path.join(run2, "checkpoint.pt"))["state"]["updates"] == 2
 
     # 2回目の合図では、保存を待たずにすぐ終わる。
     run3 = prepare(tmp_path / "run3", cfg)
 
-    def log_twice(line):
-        if line.startswith("更新1 "):
-            os.kill(os.getpid(), signal.SIGINT)
-            os.kill(os.getpid(), signal.SIGINT)
-
     with pytest.raises(SystemExit) as e:
-        train_mod.train(cfg, run3, max_updates=50, log=log_twice)
+        train_mod.train(cfg, run3, max_updates=50, log=signal_after(run3, 1, [signal.SIGINT] * 2))
     assert e.value.code == 130
     assert not os.path.exists(os.path.join(run3, "checkpoint.pt"))
     assert signal.getsignal(signal.SIGINT) is old

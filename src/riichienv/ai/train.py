@@ -65,7 +65,7 @@ from .config import (
     train_seed_base,
     without_workplace,
 )
-from .evaluate import run_evaluations
+from .evaluate import rank_growth, run_evaluation, run_evaluations
 from .features import Normalizer
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument, hostname
 from .models import AiModels
@@ -251,6 +251,9 @@ class Trainer:
         self.ckpt_path = os.path.join(out, "checkpoint.pt")
         self.log_path = os.path.join(out, "log.jsonl")
         self.eval_path = os.path.join(out, "eval.jsonl")
+        self.significant: str | None = None  # 平均着順が有意に良いと確かめられたときの理由（止める）
+        if cfg.train_opponents not in ("self", "machine"):
+            raise SystemExit(f"train_opponents は self か machine（{cfg.train_opponents}）")
         self.snap_dir = os.path.join(out, "snapshots")
         (
             self.normalizer,
@@ -278,7 +281,7 @@ class Trainer:
         )
         self.base = train_seed_base(cfg)
         ranges = seed_ranges(cfg)
-        self.seed_limit = min(ranges[k][0] for k in ("eval_single", "eval_multi", "goal", "outcome"))
+        self.seed_limit = min(ranges[k][0] for k in ("eval_single", "eval_multi", "eval_confirm", "goal", "outcome"))
         self.runner = Runner(
             Actor(self.infer_models, self.infer_device, self.generator, greedy=False, outcome=outcome),
             cfg.n_envs,
@@ -290,7 +293,7 @@ class Trainer:
                 weights,
                 need_outcome=weights is not None,
                 keep_samples=False,
-                mixed=True,
+                mixed=cfg.train_opponents == "self",  # machine：学ぶ側1人と全ツッパの機械3人
                 ctx=self.ctx,
             ),
             start_index=self.state.games_started,
@@ -414,6 +417,10 @@ class Trainer:
             te = time.time()
             result = run_evaluations(self.infer_models, cfg, self.normalizer, self.infer_device)
             result["update"] = state.updates
+            result["confirm"] = self.confirm_if_significant(result)
+            if "half" in result:
+                means = [r["half"]["rank_mean"] for r in report.read_jsonl(self.eval_path) if "half" in r]
+                result["growth"] = rank_growth([*means, result["half"]["rank_mean"]], cfg.eval_multi_games)
             _append(self.eval_path, result)
             record["eval_sec"] = time.time() - te
             evaluated = True
@@ -424,6 +431,23 @@ class Trainer:
         if evaluated:
             self.show_tables()
         return record
+
+    def confirm_if_significant(self, result: dict) -> dict | None:
+        """半荘戦の評価の平均着順が水準を下回ったら、使っていない山で確かめ直す。k 回目は水準÷2^k で判定する。
+        確かめ直しで下回ったら `self.significant` に理由を入れる（`run` が保存して止める）。"""
+        cfg, half = self.cfg, result.get("half")
+        if cfg.stop_alpha <= 0 or not half or half["rank_p"] >= cfg.stop_alpha:
+            return None
+        k = 1 + sum(1 for r in report.read_jsonl(self.eval_path) if r.get("confirm"))
+        seed = seed_ranges(cfg)["eval_confirm"][0] + (k - 1) * cfg.confirm_games
+        games = cfg.confirm_games
+        out = run_evaluation(self.infer_models, cfg, self.normalizer, self.infer_device, games, seed, "half")
+        level = cfg.stop_alpha / 2**k
+        out.update(k=k, seed=seed, level=level, significant=out["rank_p"] < level)
+        if out["significant"]:
+            mean, p = out["rank_mean"], out["rank_p"]
+            self.significant = f"半荘戦の平均着順 {mean:.3f}（p={p:.2g} < {level:.2g}、確かめ直し {k} 回目）"
+        return out
 
     def show_tables(self) -> None:
         """評価のたびに、比べる表（report.py と同じ表）を出し、RUN/report.txt に書く（上書き）。"""
@@ -466,6 +490,9 @@ class Trainer:
                 if stop.requested:
                     stop_reason = "止める合図"
                     break
+                if self.significant:
+                    stop_reason = self.significant
+                    break
                 if (time_limit is not None and time.time() - began >= time_limit) or (
                     max_updates is not None and done_updates >= max_updates
                 ):
@@ -492,7 +519,10 @@ class Trainer:
             _append(self.log_path, {"update": state.updates, "event": "memory_limit", "reason": stop_reason})
             self.log(f"止めた：{stop_reason}。保存してある。メモリを空けるか、--n-envs を減らして --resume で再開する")
             raise MemoryLimitError(stop_reason)
-        if stop_reason:
+        if stop_reason == self.significant:
+            _append(self.log_path, {"update": state.updates, "event": "significant", "reason": stop_reason})
+            self.log(f"止めた：{stop_reason}")
+        elif stop_reason:
             _append(self.log_path, {"update": state.updates, "event": "stop_signal", "reason": stop_reason})
         return state
 

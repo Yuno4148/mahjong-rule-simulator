@@ -171,6 +171,7 @@ class GameResult:
     samples: Samples = field(default_factory=Samples)
     # 段階2：実際の最終的なポイント（1局だけの対局では 0）と、局ごとの (和了, 放銃, テンパイ, リーチ, 鳴いた回数)。
     final_points: float = 0.0
+    rank: int = 0  # 東風戦・半荘戦の学ぶ側の着順（1〜4。本体の ranks()。1局だけの対局では 0）
     kyokus: list[tuple[bool, bool, bool, bool, int]] = field(default_factory=list)
 
 
@@ -632,5 +633,6 @@ class Game:
             calls=sum(x[4] for x in k),
             samples=self._samples,
             final_points=float(env.points()[me]) if self.multi else 0.0,
+            rank=int(env.ranks()[me]) if self.multi else 0,
             kyokus=k,
         )

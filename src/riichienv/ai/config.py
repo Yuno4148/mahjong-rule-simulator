@@ -44,6 +44,11 @@ class AiConfig:
     eval_every: int = 10  # 何回の更新ごとに評価するか（0なら評価しない）
     eval_games: int = 2048  # 1局だけの対局の評価の数（決まった山、席を回す）
     eval_multi_games: int = 0  # 東風戦・半荘戦の評価の数（それぞれ。0なら打たない）
+    eval_multi_modes: str = "east,half"  # 学習中の評価で打つ長さ（east, half をコンマで区切る）
+    # 半荘戦の評価の平均着順が 2.5 より有意に良ければ止める（片側の水準。0なら止めない）。評価で下回ったら、
+    # 使っていない山で confirm_games 回の確かめ直しをし、k 回目は水準÷2^k で判定する
+    stop_alpha: float = 0.0
+    confirm_games: int = 4000
     save_every: int = 10  # 何回の更新ごとに保存するか
     snapshot_every: int = 50  # 何回の更新ごとに番号つきの写し（RUN/snapshots/）を残すか（0なら残さない）
     keep_snapshots: int = 20  # 番号つきの写しを新しい方からいくつ残すか
@@ -80,6 +85,7 @@ class AiConfig:
 
     # --- 学習の相手（設計メモ版160）：4席とも自分と同じモデル。最新の重みと過去の世代の重みを混ぜる ---
     # 席の決め方は seating.py。`from_dict` は、知らない項目（古い保存の設定の項目）を捨てる。
+    train_opponents: str = "self"  # 学習の相手：self（自分と同じモデル）か machine（全ツッパの機械3人）
     latest_prob: float = 0.8
     gen_every: int = 20  # 何回の更新ごとに、重みを世代（RUN/generations/gen_<更新の番号>.pt）に残すか（0なら残さない）
     gens_recent: int = 8  # 残す世代のうち、新しい方からいくつを残すか
@@ -152,6 +158,7 @@ def seed_ranges(cfg: AiConfig, train_games: int = 0) -> dict[str, tuple[int, int
             cfg.eval_seed + EVAL_MULTI_OFFSET,
             cfg.eval_seed + EVAL_MULTI_OFFSET + max(cfg.eval_multi_games, 1),
         ),
+        "eval_confirm": (cfg.eval_seed + 2 * EVAL_MULTI_OFFSET, cfg.eval_seed + 3 * EVAL_MULTI_OFFSET),
         "goal": (cfg.goal_seed, cfg.goal_seed + max(cfg.goal_games, 1)),
         "outcome": (
             cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE,

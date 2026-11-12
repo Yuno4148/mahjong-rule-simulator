@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 
@@ -37,6 +38,23 @@ MODE_WEIGHTS = {"single": (1.0, 0.0, 0.0), "east": (0.0, 1.0, 0.0), "half": (0.0
 HIST_BINS = 1000  # 押し度の分布を持つ細かさ（分位数は、この細かさの近似）
 
 
+def rank_stats(ranks) -> dict:
+    """平均着順・標準誤差と、片側の p 値（帰無仮説：平均着順は 2.5。対立仮説：2.5 より小さい。正規近似）。"""
+    r = np.asarray(ranks, dtype=np.float64)
+    se = float(r.std(ddof=1) / np.sqrt(len(r))) if len(r) > 1 else 0.0
+    z = (2.5 - float(r.mean())) / se if se > 0 else 0.0
+    return {"rank_mean": float(r.mean()), "rank_stderr": se, "rank_p": 0.5 * math.erfc(z / math.sqrt(2))}
+
+
+def rank_growth(means: list[float], games: int, m: int = 4) -> dict | None:
+    """直近 m 回の評価の平均着順と、その前の m 回の差（良くなった量）と、その片側 95% の上の端。自動では止めない。"""
+    if len(means) < 2 * m or games < 2:
+        return None
+    d = float(np.mean(means[-2 * m : -m]) - np.mean(means[-m:]))
+    se = 1.118 * math.sqrt(2 / (m * games))  # 着順の標準偏差を約1.118とした控えめな見積もり
+    return {"window": m, "gain": d, "gain_upper": d + 1.645 * se}
+
+
 class Accumulator:
     """対局の結果を1対局ずつ足して、評価の数字にする。判断の数だけの記録は貯めず、集計の値だけ持つ。"""
 
@@ -45,6 +63,7 @@ class Accumulator:
         self.n = 0
         self.by_seed: dict[int, float] = {}  # 対局ごとの素点の増減（装置どうしの比較に使う。1対局1つの数）
         self.points: list[float] = []  # 最終的なポイント（東風戦・半荘戦）
+        self.ranks: list[int] = []  # 学ぶ側の着順（東風戦・半荘戦）
         self.kyokus = np.zeros(5)  # 局の数, 和了, 放銃, テンパイ, リーチ
         self.calls = 0
         # 押し度
@@ -60,6 +79,7 @@ class Accumulator:
         self.by_seed[r.seed] = r.delta
         if self.multi:
             self.points.append(r.final_points)
+            self.ranks.append(r.rank)
         for k in r.kyokus:
             self.kyokus += (1, k[0], k[1], k[2], k[3])
         self.calls += r.calls
@@ -126,6 +146,7 @@ class Accumulator:
             p = np.array(self.points)
             out["points_mean"] = float(p.mean())
             out["points_stderr"] = float(p.std(ddof=1) / np.sqrt(n)) if n > 1 else 0.0
+            out.update(rank_stats(self.ranks))
         if self.push_n:
             out["push"] = self._push_summary()
         return out
@@ -188,7 +209,7 @@ def run_evaluations(models: AiModels, cfg: AiConfig, normalizer: Normalizer, dev
     """学習中の評価：1局だけの対局と、東風戦・半荘戦を打つ。長さごとに分けた記録と、かかった秒数を返す。"""
     start = time.time()
     out: dict = {}
-    plan = [("single", cfg.eval_games)] + [(m, cfg.eval_multi_games) for m in ("east", "half")]
+    plan = [("single", cfg.eval_games)] + [(m, cfg.eval_multi_games) for m in cfg.eval_multi_modes.split(",")]
     for mode, games in plan:
         if games <= 0:
             continue

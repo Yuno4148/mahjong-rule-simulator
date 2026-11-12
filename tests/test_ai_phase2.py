@@ -7,6 +7,7 @@ import pytest
 torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 
+from riichienv.ai.evaluate import rank_growth, rank_stats  # noqa: E402
 from riichienv.ai.features import (  # noqa: E402
     OUTCOME_DIM,
     KyokuStart,
@@ -85,7 +86,15 @@ def test_goal_evaluation_small():
         assert r["games"] == 4 and low <= r["points_mean"] <= high
         assert r["lower_above_zero"] == (low > 0)
         assert 0.0 <= r["win_rate"] <= 1.0
+        assert 1.0 <= r["rank_mean"] <= 4.0 and 0.0 <= r["rank_p"] <= 1.0  # 学ぶ側の着順が集まる
     assert result["achieved"] == (result["east"]["lower_above_zero"] and result["half"]["lower_above_zero"])
     s = goal_stats([1.0, 2.0, 3.0, 4.0])
     assert s["points_mean"] == 2.5 and s["lower_above_zero"]
     assert not goal_stats([-1.0, 1.0, -1.0, 1.0])["lower_above_zero"]
+    # 平均着順の片側の p 値（2.5 より小さい側）と、伸びの値
+    assert rank_stats([1, 2, 3, 4] * 25)["rank_p"] == pytest.approx(0.5)
+    good = rank_stats([1, 2, 2, 3] * 25)
+    assert good["rank_mean"] == 2.0 and good["rank_p"] < 1e-4
+    assert rank_growth([2.6] * 7, 1000) is None  # 窓2つ分（8回）に足りない
+    g = rank_growth([2.6] * 4 + [2.5] * 4, 1000)
+    assert g["gain"] == pytest.approx(0.1) and g["gain_upper"] > g["gain"]

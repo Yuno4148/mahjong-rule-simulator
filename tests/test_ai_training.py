@@ -1,6 +1,7 @@
 """対局AI（第1段階）の学習の仕組み。PyTorch が入っていないときは飛ばす。"""
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,7 @@ np = pytest.importorskip("numpy")
 from riichienv import ActionType, RiichiEnv  # noqa: E402
 from riichienv.ai import batching  # noqa: E402
 from riichienv.ai import game as ai_game  # noqa: E402
+from riichienv.ai import train as train_mod  # noqa: E402
 from riichienv.ai.checkpoint import TrainState, load_checkpoint, restore, save_checkpoint  # noqa: E402
 from riichienv.ai.config import AiConfig  # noqa: E402
 from riichienv.ai.features import (  # noqa: E402
@@ -33,7 +35,7 @@ from riichienv.ai.ppo import (  # noqa: E402
 )
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
-from .conftest import NORM, cfg_of, small_models  # noqa: E402
+from .conftest import NORM, cfg_of, fake_update, prepare, small_models  # noqa: E402
 
 CFG = cfg_of()
 
@@ -227,6 +229,39 @@ def test_chunked_backward_matches_unchunked():
     assert all(torch.allclose(grad0[n], grad1[n], atol=1e-5) for n in grad0)
     assert info0.keys() == info1.keys()
     assert all(info0[k] == pytest.approx(info1[k], rel=1e-4, abs=1e-6) for k in info0)
+
+
+def test_confirm_halves_the_level_each_time_and_stops(tmp_path, monkeypatch):
+    # 半荘戦の評価で水準を下回ったら、新しい山で確かめ直す。k 回目は水準÷2^k。下回れば止める理由が入る。
+    eval_path = str(tmp_path / "eval.jsonl")
+    trainer = SimpleNamespace(cfg=cfg_of(stop_alpha=0.025, confirm_games=8), eval_path=eval_path, significant=None)
+    trainer.infer_models = trainer.normalizer = trainer.infer_device = None
+    seeds = []
+
+    def fake_eval(models, cfg, norm, device, games, seed, mode):
+        seeds.append(seed)
+        return {"rank_mean": 2.3, "rank_p": 0.008}
+
+    monkeypatch.setattr(train_mod, "run_evaluation", fake_eval)
+    confirm = train_mod.Trainer.confirm_if_significant
+    assert confirm(trainer, {"half": {"rank_p": 0.03}}) is None  # 水準より大きい：確かめ直さない
+    first = confirm(trainer, {"half": {"rank_p": 0.01}})
+    assert first["k"] == 1 and first["level"] == 0.0125 and first["significant"]
+    train_mod._append(eval_path, {"confirm": first})
+    trainer.significant = None
+    second = confirm(trainer, {"half": {"rank_p": 0.01}})
+    assert second["k"] == 2 and not second["significant"] and trainer.significant is None  # 0.008 > 0.00625
+    assert seeds[1] - seeds[0] == 8  # 毎回、使っていない山
+
+
+def test_machine_opponents_use_the_evaluation_seating(tmp_path, monkeypatch):
+    fake_update(monkeypatch)
+    seen = []
+    original = train_mod.make_game_factory
+    monkeypatch.setattr(train_mod, "make_game_factory", lambda *a, **k: seen.append(k["mixed"]) or original(*a, **k))
+    for who in ("self", "machine"):
+        train_mod.train(cfg_of(train_opponents=who), prepare(tmp_path / who), max_updates=1, log=lambda *_: None)
+    assert seen == [True, False]  # machine：学ぶ側1人と全ツッパの機械3人（評価と同じ席の決め方）
 
 
 def test_save_and_resume(tmp_path):

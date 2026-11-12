@@ -382,6 +382,12 @@ python -m riichienv.ai.report --run "$RUN"
 
 ## 5. 止めて報告する目安
 
+（2026-11-13 追加）**全ツッパの機械だけを相手にして、半荘戦の平均着順で止める学習**：
+- コマンドに `--train-opponents machine --eval-multi-games 1000 --eval-multi-modes half --stop-alpha 0.025` を付ける。
+- 評価の半荘戦の平均着順の p 値（`eval.jsonl` の `half.rank_p`）が水準を下回ると、使っていない山で `--confirm-games`（既定 4000）回の確かめ直しをする（`confirm`）。k 回目は水準÷2^k で判定する。
+- 確かめ直しでも下回ると、保存して止まる。終了コードは 0 で、`log.jsonl` に `event: significant` が残る。
+- 成長しなくなったかは自動では止めない。`eval.jsonl` の `growth` を見て判断する。`gain` は直近4回と前の4回の平均着順の差で、正なら良くなっている。`gain_upper` はその片側95%の上の端。
+
 次のどれかが起きたら、学習を止めて（Ctrl-C を1回）、報告する。**そのとき送るもの：`report` の出力と、`RUN/config.json`**（可能なら、`RUN/log.jsonl` の末尾 20 行も）。
 
 1. **損失が有限でなくなって止まった**。画面に「保存せずに止める」と出て、終了コードが 2。保存は上書きされていない。`RUN/log.jsonl` の最後の行（`event: non_finite`）も送る。再開しないで、報告を待つ。

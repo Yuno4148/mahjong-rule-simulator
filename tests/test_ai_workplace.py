@@ -67,13 +67,14 @@ def test_resume_uses_this_terminals_workplace_settings_not_saved_ones(tmp_path, 
     payload["config"].update(device="cuda", rollout_device="cuda", n_envs=64, torch_threads=9)
     torch.save(payload, path)
     args = ["--out", run, "--resume", "--max-updates", "1", *ARCH]
-    # 指定なし：device は auto（このクラウドには GPU がないので cpu）、n_envs は既定値
+    # 指定なし：device は auto（その端末で選ばれる場所）、n_envs は既定値
     train_mod.main(args + ["--n-envs", "8"])
     start = [r for r in read_log(run) if r.get("event") == "start"][-1]
     assert start["resume"] is True
     assert start["workplace"]["device"] == "auto" and start["workplace"]["rollout_device"] == "same"
     assert start["workplace"]["torch_threads"] == 0 and start["workplace"]["n_envs"] == 8
-    assert start["device"] == "cpu" and start["rollout_device"] == "cpu" and start["host"] and start["pid"] > 0
+    here = ckpt_mod.resolve_device("auto").type
+    assert start["device"] == here and start["rollout_device"] == here and start["host"] and start["pid"] > 0
     # 指定あり：device を変えて、推論の場所を分けても続けられる
     train_mod.main(args + ["--n-envs", "4", "--device", "cpu", "--rollout-device", "cpu", "--torch-threads", "1"])
     start = [r for r in read_log(run) if r.get("event") == "start"][-1]

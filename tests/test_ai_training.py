@@ -24,7 +24,13 @@ from riichienv.ai.features import (  # noqa: E402
 )
 from riichienv.ai.models import AiModels  # noqa: E402
 from riichienv.ai.normalize import measure  # noqa: E402
-from riichienv.ai.ppo import assign_advantages, make_optimizer, minibatch_loss, ppo_update  # noqa: E402
+from riichienv.ai.ppo import (  # noqa: E402
+    assign_advantages,
+    backward_minibatch,
+    make_optimizer,
+    minibatch_loss,
+    ppo_update,
+)
 from riichienv.ai.runner import Actor, Runner, make_game_factory  # noqa: E402
 
 from .conftest import NORM, cfg_of, small_models  # noqa: E402
@@ -200,6 +206,27 @@ def test_ppo_update_runs_and_gradients_flow():
     push_grad, value_grad = grads(value_only)
     assert not push_grad and value_grad
     assert models.push.push_head.weight.grad is None
+
+
+def test_chunked_backward_matches_unchunked():
+    # MPS で束に分けて逆伝播しても、勾配とミニバッチ全体の値は、分けないときと同じになる。
+    models = small_models(CFG)
+    games = play(models, n=8)
+    turns = [t for g in games for t in g.turns][:64]
+    rng = np.random.default_rng(0)
+    for t in turns:
+        t.adv, t.ret = float(rng.standard_normal()), float(rng.standard_normal())
+
+    def run(chunk):
+        models.zero_grad(set_to_none=True)
+        info = backward_minibatch(models, turns, CFG, "cpu", chunk)
+        return info, {n: p.grad.clone() for n, p in models.named_parameters() if p.grad is not None}
+
+    (info0, grad0), (info1, grad1) = run(0), run(7)
+    assert grad0.keys() == grad1.keys()
+    assert all(torch.allclose(grad0[n], grad1[n], atol=1e-5) for n in grad0)
+    assert info0.keys() == info1.keys()
+    assert all(info0[k] == pytest.approx(info1[k], rel=1e-4, abs=1e-6) for k in info0)
 
 
 def test_save_and_resume(tmp_path):

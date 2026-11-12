@@ -9,11 +9,14 @@ from collections.abc import Callable
 import numpy as np
 import torch
 
+from . import memory
 from .batching import choose, collate_choice, collate_push, decision_scores
 from .features import Normalizer
 from .game import ChoiceReq, Game, KyokuReq, OutcomeReq, PushReq
 from .models import AiModels
 from .seating import LATEST, SeatContext, decide_seats
+
+MPS_EMPTY_EVERY = 50  # MPS のとき、推論の呼び出しのこの回数ごとに、GPU の貯め（計算グラフを含む）を捨てる
 
 
 class Actor:
@@ -39,6 +42,7 @@ class Actor:
         self.greedy = greedy
         self.outcome = outcome
         self.gens: dict[int, AiModels] = dict(gens or {})
+        self.calls = 0
 
     def set_gens(self, gens: dict[int, AiModels]) -> None:
         """その更新で使う過去の世代の重みに入れ替える。"""
@@ -53,6 +57,10 @@ class Actor:
 
     @torch.no_grad()
     def answer(self, requests: list) -> list:
+        # MPS は入力の形ごとに計算グラフを作って持ち続ける（形は毎回変わる）。一定の回数ごとに捨てる。
+        self.calls += 1
+        if self.calls % MPS_EMPTY_EVERY == 0 and torch.device(self.device).type == "mps":
+            memory.empty_gpu_cache("mps")
         answers: list = [None] * len(requests)
         groups: dict[tuple, list[int]] = defaultdict(list)
         for i, req in enumerate(requests):

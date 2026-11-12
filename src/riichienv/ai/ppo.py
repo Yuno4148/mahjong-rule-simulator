@@ -27,6 +27,7 @@ from collections import defaultdict
 import numpy as np
 import torch
 
+from . import memory
 from .batching import collate_choice, collate_push, decision_scores, is_flag, log_prob_entropy
 from .config import AiConfig
 from .game import Decision, Segment, Turn
@@ -165,6 +166,61 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
     return loss, info
 
 
+MPS_CHUNK_TURNS = 112  # MPS のとき、ミニバッチをこの手番の数ずつに分けて計算する（1GiB の塊の確保を避ける大きさ）
+VALUE_PARAMS = ("push.value_net.", "push.value_head.")  # 価値の見積もりの枝（押し度の枝と重みを共有しない）
+_BY_TURN = ("value_loss", "push_mean", "push_low_frac", "push_high_frac")
+_BY_DECISION = ("policy_loss", "entropy", "approx_kl", "clip_frac")
+
+
+def backward_minibatch(models: AiModels, batch: list[Turn], cfg: AiConfig, device, chunk: int) -> dict:
+    """ミニバッチの損失を、`chunk` 手番ずつの束に分けて逆伝播し（勾配は足し合わせる）、ミニバッチ全体の値を返す。
+
+    束ごとの価値の損失は手番の数、方策とエントロピーの項は判断の数の割合で重みを付けるので、勾配は分けないときと
+    数学的に同じになる。`chunk` が 0 なら分けない。"""
+    parts = [batch[i : i + chunk] for i in range(0, len(batch), chunk)] if chunk else [batch]
+    infos = []
+    total_dec = sum(len(t.decisions) for t in batch)
+    for part in parts:
+        loss, info = minibatch_loss(models, part, cfg, device)
+        value_only = info.pop("value_only")
+        if len(parts) == 1:
+            loss.backward()
+        else:
+            w_t, w_d = len(part) / len(batch), info["decisions"] / total_dec
+            (w_t * value_only + w_d * (loss - value_only)).backward()
+        infos.append((len(part), info))
+    if len(parts) == 1:
+        return infos[0][1]
+    out: dict = defaultdict(float)
+    for n, info in infos:
+        for k, v in info.items():
+            if k in _BY_TURN:
+                out[k] += v * n / len(batch)
+            elif k in _BY_DECISION:
+                out[k] += v * info["decisions"] / total_dec
+            elif k != "loss":
+                out[k] += v  # decisions・ent_sum_*・ent_n_*
+    out["loss"] = cfg.vf_coef * out["value_loss"] + out["policy_loss"] - cfg.ent_coef * out["entropy"]
+    return dict(out)
+
+
+def _step(models: AiModels, optimizer: torch.optim.Optimizer, cfg: AiConfig, value_only: bool, chunk: int) -> float:
+    """勾配を切り詰めて、重みを1回動かす。`value_only` なら価値の枝だけを動かす（方策の損失は価値の枝に
+    流れないので、価値の枝の勾配は価値の損失だけのときと同じ）。返り値は勾配のノルム。"""
+    if value_only:
+        for name, p in models.named_parameters():
+            if not name.startswith(VALUE_PARAMS):
+                p.grad = None
+    grad = float(torch.nn.utils.clip_grad_norm_(models.parameters(), cfg.max_grad_norm))
+    if not math.isfinite(grad):
+        optimizer.zero_grad()
+        raise NonFiniteError(f"勾配のノルムが有限でない（{grad}）。重みは動かしていない")
+    optimizer.step()
+    if chunk:
+        memory.empty_gpu_cache("mps")  # 束ごとに形が変わり、計算グラフが貯まるため
+    return grad
+
+
 def _averages(sums: dict[str, float], count: int) -> dict[str, float]:
     """ミニバッチごとの値の和から平均を作る。判断の種類ごとのエントロピーは、その種類の判断の数で重みを付ける。"""
     out = {k: v / count for k, v in sums.items() if k != "decisions" and not k.startswith(("ent_sum_", "ent_n_"))}
@@ -235,29 +291,25 @@ def ppo_update(
     grad_sum = 0.0
     last: dict = {}
     early_stop = False
+    chunk = MPS_CHUNK_TURNS if torch.device(device).type == "mps" else 0
     models.train()
     try:
         for _ in range(cfg.epochs):
             order = rng.permutation(len(turns))
             for start, end in minibatch_bounds(len(turns), cfg.minibatch_turns):
                 batch = [turns[i] for i in order[start:end]]
-                loss, info = minibatch_loss(models, batch, cfg, device)
-                value_only = info.pop("value_only")
+                optimizer.zero_grad()
+                info = backward_minibatch(models, batch, cfg, device, chunk)
                 count += 1
                 last = info
                 for k, v in info.items():
                     sums[k] += v
                 if not math.isfinite(info["loss"]):
+                    optimizer.zero_grad()
                     raise NonFiniteError(f"損失が有限でない（{info['loss']}）。重みは動かしていない")
                 if cfg.target_kl > 0 and info["approx_kl"] > 1.5 * cfg.target_kl:
                     early_stop = True  # 方策の動いた量が大きい：ここから先は価値の損失だけで動かす
-                optimizer.zero_grad()
-                (value_only if early_stop else loss).backward()
-                grad = float(torch.nn.utils.clip_grad_norm_(models.parameters(), cfg.max_grad_norm))
-                if not math.isfinite(grad):
-                    optimizer.zero_grad()
-                    raise NonFiniteError(f"勾配のノルムが有限でない（{grad}）。重みは動かしていない")
-                optimizer.step()
+                grad = _step(models, optimizer, cfg, early_stop, chunk)
                 moved[early_stop] += 1
                 grad_sum += grad
     finally:

@@ -12,7 +12,8 @@
 - `!P`：押し度の9割以上が端の1区画にある（更新ごとの記録では、0.05 未満か 0.95 超が9割以上。評価では、
   押し度の分布の両端の区画のどちらかが9割以上）。評価で3回続くと、注意の欄にも出す。
 - `!C`：clip_frac が 0.3 を超えている。3回の更新で続くと、注意の欄にも出す。
-- `!M`：メモリ（MPS ならプロセス + GPU の確保量、CUDA ならプロセスだけ）が、上限 `max_memory_gb` の8割を超えている。
+- `!M`：メモリ（macOS なら物理フットプリント、ほかは MPS ならプロセス + GPU の確保量、CUDA ならプロセスだけ）が、
+  上限 `max_memory_gb` の8割を超えている。
 - `!V`：再開のときの、保存と今のコードの版の違い（log.jsonl の commit_mismatch。注意の欄だけ）。
 - `!K`：打ち切りが、重みを1回も動かさないうちに起きている（steps が 0）。3回の更新で続くと、注意の欄にも出す。
 
@@ -73,6 +74,8 @@ def _num(row: dict, key: str, default: float = float("nan")) -> float:
 
 def memory_total(row: dict) -> float:
     """上限と比べる量（memory.total_gb と同じ）。前の名前（mps_driver_gb）の記録も読める。"""
+    if "footprint_gb" in row:
+        return _num(row, "footprint_gb", 0.0)
     gpu = row.get("gpu") or ("mps" if "mps_driver_gb" in row else None)
     reserved = _num(row, "gpu_reserved_gb", _num(row, "mps_driver_gb", 0.0))
     return _num(row, "rss_gb", 0.0) + (reserved if gpu == "mps" else 0.0)

@@ -499,6 +499,7 @@ def test_memory_records_gpu_names_and_limit_quantity(monkeypatch):
     monkeypatch.setattr(torch.mps, "current_allocated_memory", lambda: int(1 * gb), raising=False)
     monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: int(2 * gb), raising=False)
     monkeypatch.setattr(memory, "rss_gb", lambda: 1.5)
+    monkeypatch.setattr(memory, "footprint_gb", lambda: None)  # 物理フットプリントが読めない端末
     info = memory.usage(torch.device("cpu"), torch.device("mps"))
     assert info == {"rss_gb": 1.5, "gpu": "mps", "gpu_allocated_gb": 1.0, "gpu_reserved_gb": 2.0}
     assert memory.total_gb(info) == pytest.approx(3.5)
@@ -512,6 +513,11 @@ def test_memory_records_gpu_names_and_limit_quantity(monkeypatch):
     # 前の名前の記録（mps_driver_gb）も、MPS として読める
     assert memory.total_gb({"rss_gb": 1.0, "mps_driver_gb": 0.5}) == 1.5
     assert memory.gpu_of({"rss_gb": 1.0, "mps_driver_gb": 0.5}) == "mps"
+    # macOS：物理フットプリントが読めれば、それが上限と比べる量（GPU の分も含む）
+    monkeypatch.setattr(memory, "footprint_gb", lambda: 2.75)
+    info = memory.usage(torch.device("mps"))
+    assert info["footprint_gb"] == 2.75 and memory.total_gb(info) == 2.75
+    assert report.memory_total(info) == 2.75
 
 
 def test_empty_gpu_cache_calls_the_right_backend(monkeypatch):

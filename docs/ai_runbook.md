@@ -402,6 +402,8 @@ python -m riichienv.ai.report --run "$RUN"
 
 メモリが少ない端末（Mac mini は 8GB）では、**5GB（既定の上限）を超えないこと**を最優先にする。上限は、設定 `max_memory_gb`（既定 5.0）。上限を超えると、保存して止まる（0 にすると見張らない。0 にしないこと）。**上限と比べる量は、GPU の種類で違う**。
 
+（2026-11-13 追加）**macOS では、上限と比べる量は物理フットプリント（記録の `footprint_gb`。アクティビティモニタの「メモリ」の値）**。RSS は OS が圧縮した分を数えず、MPS で長く回すと CPU 側の malloc が少しずつ増えて圧縮されるため、RSS では見逃す（2026-11-13 の観測）。物理フットプリントは GPU の分も含むので、GPU の確保量は足さない。下の MPS・CUDA の決め方は、物理フットプリントが読めない端末（Linux・Colab）のもの。上限で止まったら（終了コード 3）、`--resume --n-envs <数>` で再開すれば、メモリは最初の量に戻る。
+
 - **MPS（Mac）**：GPU のメモリを OS と分け合うので、**プロセスのメモリ + GPU の確保量（`gpu_reserved_gb`。ドライバが確保している量）**を比べる。
 - **CUDA（Colab など）**：GPU のメモリは別にあるので、**プロセスのメモリ（RSS）だけ**を比べる。GPU のメモリ（`gpu_allocated_gb`・`gpu_reserved_gb`）は記録するだけ。GPU のメモリが足りなくなったときは、CUDA のエラーで止まる。Colab の RAM は、無料の枠で約 12GB なので、既定の 5GB の上限で足りる。
 - 更新のたびに、GPU の使っていない領域をドライバに返す（MPS は `torch.mps.empty_cache()`、CUDA は `torch.cuda.empty_cache()`）。

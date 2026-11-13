@@ -16,7 +16,9 @@ GPU の種類は、その計算機にあるもの（CUDA があれば "cuda"、�
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 
 import torch
 
@@ -26,6 +28,20 @@ except ImportError:  # psutil がなければ、Linux の /proc から読む
     psutil = None
 
 GB = 1024**3
+
+
+def footprint_gb() -> float | None:
+    """macOS の物理フットプリント（GB。アクティビティモニタの「メモリ」の値。圧縮した分と GPU の分を含む）。
+    macOS 以外か、読めなければ None。"""
+    if sys.platform != "darwin":
+        return None
+    try:
+        buf = (ctypes.c_uint64 * 64)()  # rusage_info_v2：uuid（2語）の後、7語目までの次が ri_phys_footprint
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(os.getpid(), 2, ctypes.byref(buf)) != 0:
+            return None
+        return buf[9] / GB
+    except OSError:
+        return None
 
 
 def rss_gb() -> float:
@@ -85,6 +101,9 @@ def empty_gpu_cache(kind: str | None) -> None:
 def usage(*devices) -> dict:
     """記録に入れる値：`rss_gb` と、GPU を使うときだけ `gpu`・`gpu_allocated_gb`・`gpu_reserved_gb`。"""
     out = {"rss_gb": round(rss_gb(), 4)}
+    fp = footprint_gb()
+    if fp is not None:
+        out["footprint_gb"] = round(fp, 4)
     kind = gpu_in_use(*devices)
     if kind is not None:
         allocated, reserved = gpu_memory_gb(kind)
@@ -108,6 +127,9 @@ def gpu_of(info: dict) -> str | None:
 
 
 def total_gb(info: dict) -> float:
-    """上限と比べる量。MPS：プロセスのメモリ + GPU の確保量（OS と分け合うため）。CUDA：プロセスのメモリだけ。"""
+    """上限と比べる量。macOS では物理フットプリント（RSS は圧縮した分を数えないため）。ほかは、MPS：プロセスの
+    メモリ + GPU の確保量（OS と分け合うため）。CUDA：プロセスのメモリだけ。"""
+    if isinstance(info.get("footprint_gb"), (int, float)):
+        return float(info["footprint_gb"])
     rss = info.get("rss_gb", 0.0)
     return rss + (gpu_reserved_of(info) if gpu_of(info) == "mps" else 0.0)

@@ -505,7 +505,9 @@ class Trainer:
                 self.touch_lock()
                 if cfg.max_memory_gb > 0 and memory.total_gb(record) > cfg.max_memory_gb:
                     detail = f"プロセス {record['rss_gb']:.2f} GB"
-                    if memory.gpu_of(record) == "mps":  # MPS は OS とメモリを分け合うので、足した量と比べている
+                    if "footprint_gb" in record:  # macOS は物理フットプリントと比べている
+                        detail = f"物理フットプリント {record['footprint_gb']:.2f} GB"
+                    elif memory.gpu_of(record) == "mps":  # MPS は OS とメモリを分け合うので、足した量と比べている
                         detail += f" + MPS {memory.gpu_reserved_of(record):.2f} GB"
                     stop_reason = f"メモリの上限 {cfg.max_memory_gb} GB を超えた（{detail}）"
                     break

@@ -14,6 +14,11 @@
   - 役ありに変化する牌は、1枚引いて変わる範囲まで。率は、残りのツモの回数を使わない1巡での確率（その牌の残り枚数 ÷ 自分から見えていない牌の総数）。
 - 設計の元（読んでから始める）：docs/ai_handover/materials/2026-11-13_audit_redesign_materials.md の 3.6・3.7。下調べ：docs/ai_handover/materials/2026-11-13_calculators_survey.md（点数の計算の入口 `HandEvaluator::calc_with_rule`）。
 - いまあるもの：ai/hand_state.rs（テンパイ時の待ちごとの役の有無、ドラの枚数）。この前の指示で作った、手の形の計算（1枚引いて変わる範囲、好形）と、条件計算機（当てはめの関数）。
+- 手の形の計算（ai/shape.rs。入口は `RiichiEnv.ai_shape`、橋渡しは riichienv-python/src/ai_shape.rs）で決まっていること：
+  - 1枚引いて変わる範囲は `draw_report`（`DrawReport`・`DrawEntry`）、13枚の計算の覚えは `ShapeCache`。引いた牌がアガリになるときは、「進む牌」（向聴数 −1、切る牌なし）にしている。
+  - 候補ごとのフリテンは、自分の捨て牌、リーチ後と同巡内の見逃し、その候補が切る牌を合わせて判定している。
+  - 取り方ごとの向聴数は、形だけで数える（自分で4枚使い切った牌を待つ形も、テンパイと数える）。手全体の向聴数（一般手）は、本体の値（枚数の制限を見る）を使う。点数を数えるのは、本体の判定でテンパイの手（待ちがある手）だけでよい。
+- 別の実装担当が、別の作業ツリーで、本体に新しいファイル（ai/truth.rs、ai/inputs.rs など）を足している。ぶつからないように、いまあるファイル（ai/mod.rs、riichienv-python/src/lib.rs、env.rs、src/riichienv/_riichienv.pyi）に足すのは、登録の行と型の宣言だけにし、ファイルの末尾ではなく、関係する所の近くに足す。
 
 ## 2. 作業場所と決まり
 

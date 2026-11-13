@@ -127,8 +127,12 @@ class Trainer:
         self.analysis, _ = load_analysis(os.path.join(run, "analysis.pt"), self.device)
         state_path = os.path.join(run, "learn.pt")
         self.brain = load_brain(os.path.join(run, "brain.pt"), self.device)
-        params = [p for k in POLICY_PARTS for p in getattr(self.brain, k).parameters()]
-        self.opt = torch.optim.Adam(params, lr=cfg.learn_lr)
+        groups = [
+            {"params": list(self.brain.push.parameters()), "lr": cfg.learn_lr * cfg.learn_push_lr_scale},
+            {"params": list(self.brain.action.parameters()), "lr": cfg.learn_lr},
+            {"params": list(self.brain.value.parameters()), "lr": cfg.learn_lr},
+        ]
+        self.opt = torch.optim.Adam(groups)
         self.updates = 0
         self.gens: list[int] = []
         self.rebuilt_at = 0  # 最後に読みのモデルを作り直し終えた更新の番号
@@ -136,11 +140,17 @@ class Trainer:
         if resume and os.path.exists(state_path):
             d = torch.load(state_path, map_location=self.device, weights_only=False)
             self.brain.load_state_dict(d["brain"])
-            self.opt.load_state_dict(d["opt"])
+            try:
+                self.opt.load_state_dict(d["opt"])
+            except ValueError:  # 学習率の組の分け方が前と違う保存：重みだけ続け、Adam の状態は作り直す
+                print("learn.pt の Adam の状態は、組の分け方が違うので使わない", flush=True)
             self.updates, self.gens = d["updates"], d["gens"]
             self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
         self._gen_cache: dict[int, Brain] = {}
         self._prefetch = None  # PPO の間に打っている、次の更新の対局（Future）
+        self.rebuild_every: int | None = (
+            None  # 読みのモデルを作り直す間隔（cycle から回すとき。作り直しの直前は先打ちしない）
+        )
         self.target: int | None = None  # 回す更新の回数の合計（分かっていれば。最後の更新の後に、次の対局を打たない）
         self._bg = ThreadPoolExecutor(max_workers=1)
 
@@ -249,7 +259,39 @@ class Trainer:
         adv_n = (adv - adv.mean()) / (adv.std() + 1e-8)
         return steps, adv_n, ret, adv
 
+    def _forward(self, mb, dev):
+        """小分け1つを網に通す。(決定の確率の対数, 行動の確率の対数, 価値, 決定の出力, 行動の出力, 入力)"""
+        x = to_batch([_full(s.scene) for s in mb], [s.groups for s in mb], dev)
+        x2, opp, progress = self.brain.reads(x)
+        goal = torch.tensor([s.choice.goal for s in mb], device=dev)
+        tol = torch.from_numpy(np.stack([s.choice.tol for s in mb])).to(dev)
+        floor = torch.tensor([s.choice.floor for s in mb], device=dev)
+        action = torch.tensor([s.choice.action for s in mb], device=dev)
+        d = self.brain.decide_logits(x2)
+        lp_d = (
+            d["goal"].gather(-1, goal[:, None])[:, 0]
+            + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
+            + d["floor"].gather(-1, floor[:, None])[:, 0]
+        )
+        la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)
+        lp_a = la.gather(-1, action[:, None])[:, 0]
+        return lp_d, lp_a, self.brain.value_of(x2), d, la, x
+
+    @torch.no_grad()
+    def _base(self, steps, dev) -> tuple[np.ndarray, np.ndarray]:
+        """PPO の前の重みでの、場面ごとの決定と行動の確率の対数（比と打ち切りの基準）。"""
+        bd, ba = [], []
+        for i in range(0, len(steps), self.cfg.learn_minibatch):
+            lp_d, lp_a, _, _, _, _ = self._forward(steps[i : i + self.cfg.learn_minibatch], dev)
+            bd.append(lp_d.float().cpu().numpy())
+            ba.append(lp_a.float().cpu().numpy())
+        return np.concatenate(bd), np.concatenate(ba)
+
     def ppo(self, steps, adv, ret) -> dict:  # noqa: PLR0915  PPO の1回の流れを1か所で読めるようにする
+        """PPO。比は「今の重み ÷ PPO の前の重み」で切り、対局のときの重み（1つ前の重みで打った場面はそれ）との
+        食い違いは、有利さに掛ける重み min(1, 前の重み ÷ 対局のときの重み) で扱う（決定と行動で別々）。
+        方策の動き（PPO の前の重みとの食い違い）が learn_target_kl を超えたら、その小分けから、押し引きと行動の網は
+        動かさない（勾配を捨てる。価値の網は続ける）。"""
         cfg = self.cfg
         dev = self.device
         self.brain.train()
@@ -258,36 +300,45 @@ class Trainer:
         rng = np.random.default_rng([cfg.seed, self.updates, 1])
         stats: dict[str, list[float]] = {}
         targets = [rule_targets(st.groups, st.scene.round.astype(np.float32)) for st in steps]
-        stop_policy = False  # 方策の動きが learn_target_kl を超えたら、残りは価値だけを学ぶ
+        old_d_all = np.array([s.choice.logp_decide for s in steps], np.float32)
+        old_a_all = np.array([s.choice.logp_action for s in steps], np.float32)
+        base_d_all, base_a_all = self._base(steps, dev)
+        off = float(np.log(1 + cfg.learn_clip))
+        stats["kl0_decide"] = [float(np.abs(base_d_all - old_d_all).mean())]
+        stats["kl0_action"] = [float(np.abs(base_a_all - old_a_all).mean())]
+        stats["off_decide"] = [float((np.abs(base_d_all - old_d_all) > off).mean())]
+        stats["off_action"] = [float((np.abs(base_a_all - old_a_all) > off).mean())]
+        w_d_all = np.minimum(np.exp(base_d_all - old_d_all), 1.0).astype(np.float32)
+        w_a_all = np.minimum(np.exp(base_a_all - old_a_all), 1.0).astype(np.float32)
+        # 押し引きの網と行動の網は、それぞれの動き（PPO の前の重みとの食い違い）が決めた値を超えたら、その小分けから
+        # 動かさない（勾配を捨てる。Adam は、勾配のない重みを動かさない）。価値の網は続ける。
+        parts = {
+            "decide": {"params": list(self.brain.push.parameters()), "target": cfg.learn_target_kl_decide},
+            "action": {"params": list(self.brain.action.parameters()), "target": cfg.learn_target_kl},
+        }
+        stopped = {k: -1 for k in parts}
+        n_mb = 0
         for _ in range(cfg.learn_epochs):
             order = rng.permutation(len(steps))
             for i in range(0, len(order), cfg.learn_minibatch):
                 idx = order[i : i + cfg.learn_minibatch]
                 mb = [steps[j] for j in idx]
-                x = to_batch([_full(s.scene) for s in mb], [s.groups for s in mb], dev)
-                x2, opp, progress = self.brain.reads(x)
-                goal = torch.tensor([s.choice.goal for s in mb], device=dev)
-                tol = torch.from_numpy(np.stack([s.choice.tol for s in mb])).to(dev)
-                floor = torch.tensor([s.choice.floor for s in mb], device=dev)
-                action = torch.tensor([s.choice.action for s in mb], device=dev)
-                old_d = torch.tensor([s.choice.logp_decide for s in mb], device=dev)
-                old_a = torch.tensor([s.choice.logp_action for s in mb], device=dev)
-                a = torch.from_numpy(adv[idx]).to(dev)
-                rt = torch.from_numpy(ret[idx]).to(dev)
-                d = self.brain.decide_logits(x2)
-                new_d = (
-                    d["goal"].gather(-1, goal[:, None])[:, 0]
-                    + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
-                    + d["floor"].gather(-1, floor[:, None])[:, 0]
-                )
-                la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)
-                new_a = la.gather(-1, action[:, None])[:, 0]
-                value = self.brain.value_of(x2)
+                new_d, new_a, value, d, la, x = self._forward(mb, dev)
+                t = lambda arr, idx=idx: torch.from_numpy(arr[idx]).to(dev)  # noqa: E731
+                base_d, base_a = t(base_d_all), t(base_a_all)
+                a = t(adv)
+                rt = t(ret)
+                kl_d = float((base_d - new_d).mean().detach())
+                kl_a = float((base_a - new_a).mean().detach())
+                for k, v in (("decide", kl_d), ("action", kl_a)):
+                    if v > parts[k]["target"] and stopped[k] < 0:
+                        stopped[k] = n_mb
+                kl = kl_d + kl_a
                 loss_pi = 0.0
-                for new, old in ((new_d, old_d), (new_a, old_a)):
-                    ratio = torch.exp(new - old)
+                for new, base, w in ((new_d, base_d, t(w_d_all)), (new_a, base_a, t(w_a_all))):
+                    ratio = torch.exp(new - base)
                     clipped = torch.clamp(ratio, 1 - cfg.learn_clip, 1 + cfg.learn_clip)
-                    loss_pi = loss_pi - torch.min(ratio * a, clipped * a).mean()
+                    loss_pi = loss_pi - torch.min(ratio * a * w, clipped * a * w).mean()
                 ent = lambda lp: -(lp.exp() * lp).sum(-1)  # noqa: E731
                 ent_d = ent(d["goal"]).mean() + ent(d["tol"]).mean() + ent(d["floor"]).mean()
                 valid = x["cand_mask"]
@@ -303,25 +354,24 @@ class Trainer:
                 m = ft >= 0
                 if m.any():
                     rule = rule - d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0][m].mean()
-                policy = 0.0 if stop_policy else 1.0
                 loss = (
-                    policy * (loss_pi - cfg.learn_ent_decide * ent_d - cfg.learn_ent_action * ent_a)
-                    + cfg.learn_value_coef * loss_v
-                    + cfg.learn_rule_coef * rule * policy
+                    cfg.learn_value_coef * loss_v
+                    + loss_pi
+                    - cfg.learn_ent_decide * ent_d
+                    - cfg.learn_ent_action * ent_a
+                    + cfg.learn_rule_coef * rule
                 )
                 if not torch.isfinite(loss):
                     raise FloatingPointError("学習の損失が有限でない")
                 self.opt.zero_grad()
                 loss.backward()
+                for k, part in parts.items():
+                    if stopped[k] >= 0:
+                        for p in part["params"]:
+                            p.grad = None
                 nn.utils.clip_grad_norm_([p for k in POLICY_PARTS for p in getattr(self.brain, k).parameters()], 1.0)
                 self.opt.step()
-                kl = float(((old_a - new_a).mean() + (old_d - new_d).mean()).detach())
-                if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との食い違い（0 に近いはず）
-                    stats["kl0_action"] = [float((old_a - new_a).abs().mean().detach())]
-                    stats["kl0_decide"] = [float((old_d - new_d).abs().mean().detach())]
-                if kl > cfg.learn_target_kl and not stop_policy:
-                    stop_policy = True
-                    stats.setdefault("stopped_at", []).append(float(len(stats.get("kl", []))))
+                n_mb += 1
                 for k, v in (
                     ("loss_pi", loss_pi),
                     ("loss_v", loss_v),
@@ -332,6 +382,16 @@ class Trainer:
                     ("kl", kl),
                 ):
                     stats.setdefault(k, []).append(float(v.detach()) if torch.is_tensor(v) else float(v))
+        # PPO の後の動き：最初の小分けの場面を、今の重みで通し直して、PPO の前の重みとの差を出す
+        with torch.no_grad():
+            head = steps[: cfg.learn_minibatch]
+            end_d, end_a, _, _, _, _ = self._forward(head, dev)
+            n = len(head)
+            stats["kl_end_decide"] = [float((torch.from_numpy(base_d_all[:n]).to(dev) - end_d).abs().mean())]
+            stats["kl_end_action"] = [float((torch.from_numpy(base_a_all[:n]).to(dev) - end_a).abs().mean())]
+        stats["stopped_decide"] = [float(stopped["decide"])]
+        stats["stopped_action"] = [float(stopped["action"])]
+        stats["minibatches"] = [float(n_mb)]
         return {k: float(np.mean(v)) for k, v in stats.items()}
 
     @staticmethod
@@ -353,7 +413,9 @@ class Trainer:
         else:
             segs, results, timing = self.collect()
         t1 = time.time()
-        if self.cfg.learn_overlap and (self.target is None or self.updates + 1 < self.target):
+        nxt = self.updates + 1  # 次の更新の番号（この更新のあとに +1 する）
+        before_rebuild = self.rebuild_every is not None and nxt % self.rebuild_every == 0
+        if self.cfg.learn_overlap and (self.target is None or nxt < self.target) and not before_rebuild:
             # 次の更新の対局を、今の重みの写しで、PPO の間に打ち始める（1つ前の重みで打つことになる）
             snapshot = copy.deepcopy(self.brain).eval()
             self._prefetch = self._bg.submit(self.collect, 0, self.updates + 1, snapshot, list(self.gens))

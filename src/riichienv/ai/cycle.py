@@ -28,6 +28,7 @@ import time
 from dataclasses import asdict
 
 import numpy as np
+import torch
 
 from . import analysis as an
 from . import learn as ln
@@ -181,7 +182,14 @@ def main(argv: list[str] | None = None) -> None:
     os.makedirs(args.run, exist_ok=True)
     log_line(
         args.run,
-        {"stage": "config", "commit": _commit(), "args": sys.argv[1:] if argv is None else argv, **asdict(cfg)},
+        {
+            "stage": "config",
+            "commit": _commit(),
+            "torch": torch.__version__,
+            "mha_fastpath": getattr(getattr(torch.backends, "mha", None), "get_fastpath_enabled", lambda: None)(),
+            "args": sys.argv[1:] if argv is None else argv,
+            **asdict(cfg),
+        },
     )
     try:
         with RunLock(args.run, cfg.lock_timeout_min, args.take_over) as lock:
@@ -199,6 +207,7 @@ def main(argv: list[str] | None = None) -> None:
             ):
                 log_line(args.run, rebuild(tr))
             tr.target = args.updates
+            tr.rebuild_every = cfg.cycle_rebuild_every
             while tr.updates < args.updates:
                 row = tr.update()
                 lock.touch()

@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
+import torch
 
 from riichienv import ActionType, RiichiEnv
 
@@ -266,13 +267,15 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
     lanes = [_Lane(), _Lane()]
     cpu = ThreadPoolExecutor(max_workers=threads or os.cpu_count() or 1)
     gpu = ThreadPoolExecutor(max_workers=1)
+    # 行動を選ぶ乱数（seed_rng で決まる。網の計算は1本の係が頼んだ順に行うので、使う順も決まる）
+    gen = torch.Generator(device=device).manual_seed(int(seed_rng) & ((1 << 63) - 1))
 
     def nets(asks):
         out = {}
         for kind, items in asks.items():
             groups = [g for _, _, _, _, g in items]
             noises = [t.noise[pid] for t, pid, _, _, _ in items]
-            out[kind] = ag.choose(brains[kind], [x[2] for x in items], groups, noises, device, greedy)
+            out[kind] = ag.choose(brains[kind], [x[2] for x in items], groups, noises, device, greedy, gen)
         return out
 
     def gather(lane: _Lane) -> None:
@@ -362,7 +365,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
         lane.future, lane.asks, lane.actions = None, {}, {}
 
     def refill(lane: _Lane) -> None:
-        per_lane = max(1, (n_envs + 1) // 2)
+        per_lane = max(1, (min(n_envs, len(specs)) + 1) // 2)
         while todo and len(lane.tables) < per_lane:
             t = _Table(todo.pop(0), rule, recorder, seed_rng)
             t0 = clock()

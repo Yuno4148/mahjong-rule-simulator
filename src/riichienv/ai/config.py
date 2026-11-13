@@ -100,7 +100,13 @@ class AiConfig:
     learn_lr: float = 1e-4
     learn_epochs: int = 2
     learn_minibatch: int = 1024  # 判断の場面の数
-    learn_target_kl: float = 0.015  # 方策の動きがこれを超えたら、その更新の残りは方策と迷いの項を外す（価値は続ける）
+    learn_target_kl: float = (
+        0.015  # 行動の網の動きがこれを超えたら、その更新の残りは行動の網を動かさない（価値は続ける）
+    )
+    learn_target_kl_decide: float = (
+        0.03  # 押し引きの網の動き（5つの確率の対数の和）の上限。超えたら押し引きの網を止める
+    )
+    learn_push_lr_scale: float = 0.1  # 押し引きの網だけ、学習率をこの倍にする（1歩で大きく動くため）
     learn_clip: float = 0.2
     learn_gae_lambda: float = 0.95
     learn_ent_action: float = 0.03  # 迷いを残す項の重み：行動

@@ -472,7 +472,7 @@ def opp_loss(out: dict, y: dict, w: dict) -> tuple[torch.Tensor, dict]:
 
 def prog_loss(out: dict, y: dict, c: torch.Tensor) -> tuple[torch.Tensor, dict]:
     """手の進行の読みの損失（選んだ候補だけ）。"""
-    pick = lambda v: v[torch.arange(len(c)), c]  # noqa: E731
+    pick = lambda v: v[torch.arange(len(c), device=c.device), c]  # noqa: E731
     parts = {
         "tenpai_turn": _ce(pick(out["tenpai_turn"]), y["tenpai_turn"]),
         "calls": _ce(pick(out["calls"]), y["calls"]),

@@ -150,14 +150,16 @@ class AnalysisModel(nn.Module):
 
 def rank_probs(perm_probs: Tensor) -> Tensor:
     """4人それぞれの、1〜4位の確率。(B, 席, 順位)。行も列も合計が1。"""
-    return torch.einsum("bp,psr->bsr", perm_probs.to(MATRIX.dtype), MATRIX)
+    m = MATRIX.to(perm_probs.device)
+    return torch.einsum("bp,psr->bsr", perm_probs.to(m.dtype), m)
 
 
 def expected_payoff(probs: Tensor, lengths, rule: str) -> Tensor:
     """4人それぞれの成績の見込み。(B, 席)。`lengths` は対局の長さの番号（0東風 1半荘）。天鳳だけ。他は誤りで止める。"""
     if payoff_name(rule) != TENHOU_NAME:
         raise ValueError("成績の見込みを直接学ぶ出力は、まだない")
-    return torch.einsum("bsr,br->bs", probs, TABLES[torch.as_tensor(lengths)])
+    tables = TABLES.to(probs.device)[torch.as_tensor(lengths, device=probs.device)]
+    return torch.einsum("bsr,br->bs", probs, tables.to(probs.dtype))
 
 
 def make_rows(record: dict) -> list[list[int]]:

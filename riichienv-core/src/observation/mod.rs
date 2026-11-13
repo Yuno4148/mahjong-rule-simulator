@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::is_red_five;
 
 use crate::action::{Action, ActionEncoder, ActionType};
+use crate::ai::river::DiscardRecord;
 use crate::errors::{RiichiError, RiichiResult};
 use crate::types::Meld;
 
@@ -85,6 +86,11 @@ pub struct Observation {
     /// chance still open (always false when the rule has no ippatsu).
     #[serde(default)]
     pub ippatsu: [bool; 4],
+    /// Every discard of the round in order, with what all players could see when
+    /// it was made (see `ai::river`). Empty when the observation does not come
+    /// from a game state.
+    #[serde(default)]
+    pub river: Vec<DiscardRecord>,
 }
 
 fn red_fives_default() -> bool {
@@ -150,6 +156,7 @@ impl Observation {
             wall_remaining: 0,
             current_player: 0,
             ippatsu: [false; 4],
+            river: Vec::new(),
         }
     }
 

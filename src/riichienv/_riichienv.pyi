@@ -944,6 +944,38 @@ class RiichiEnv:
         The push degree and the declaration kind are added by the caller. Four-player games only.
         """
         ...
+    def ai_river(self, obs: Observation) -> dict[str, Any]:
+        """
+        River information of an observation this game gave to a player. Four-player games only.
+
+        Every table is raw ``uint8`` bytes (``numpy.frombuffer(b, dtype="u1").reshape(shapes[name])``)
+        and ``shapes`` holds the shape of each. Shapes are in the order shimocha, toimen, kamicha
+        (relative to the observer, or to the discarder for ``river_danger``). Combo counts are in the
+        order ryanmen, kanchan, penchan, shanpon, tanki, and are counts as they are (not normalised).
+
+        - ``danger`` (34, 3, 5): the observer's own discard tile against each opponent, counted with the
+          observer's hand as seen (the same as the danger in ``ai_tokens``)
+        - ``discard_safe`` / ``call_safe`` / ``kan_safe`` (n, 4): for each candidate of ``ai_tokens``
+          (same order), the number of tiles left in hand that are safe (all five counts 0) against the
+          shimocha, toimen, kamicha, and against all three
+        - ``visible`` (34, 5): how an opponent sees the observer's tile, counted with the tiles everyone
+          sees only (the observer's hand is not used) and the observer's own furiten
+        - ``river_seats`` / ``river_tiles`` / ``river_tsumogiri`` (n,): every discard of the round in
+          order: the seat, the tile (0-135) and whether it was tsumogiri
+        - ``river_danger`` (n, 3, 5): for each discard, its combo counts against the three other seats
+          (the discarder's shimocha, toimen, kamicha), counted when it was discarded with the tiles
+          everyone saw right before it. The same in every observer's view
+        - ``hard_shape`` (3, 34): 1 on the tiles near what a riichi opponent discarded before the riichi
+          tile (within two of a number tile; the riichi tile itself and honors do not count)
+        - ``harai`` (3, 34, 23): per opponent and tile that would complete the shape. Kanchan harai
+          [0:9], penchan harai [9:18], toitsu harai [18:23]; each is the count, then the details of the
+          first and second harai: interval (the difference of the two discards' numbers among that
+          player's discards), inner (the first tile is nearer to 5), outer (it is farther), and the
+          number of that tile seen when the first tile was discarded (the toitsu harai has the interval
+          and the seen number only, and the seen number includes the first tile)
+        - ``shapes``: the shape of each table
+        """
+        ...
     def ai_conditions_now(self) -> dict[str, Any]:
         """``ai_conditions`` of this game's current round (its own rule and game length). Four-player games only."""
         ...

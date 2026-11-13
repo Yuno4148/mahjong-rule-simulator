@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::action::{Action, ActionType, Phase};
+use crate::ai::river::{DiscardRecord, PublicState, record_discard};
 use crate::errors::{RiichiError, RiichiResult};
 use crate::observation::Observation;
 use crate::parser::tid_to_mjai;
@@ -93,6 +94,9 @@ pub struct GameState {
 
     pub riichi_sutehais: [Option<u8>; NP], // Tile discarded when declaring riichi
     pub last_tedashis: [Option<u8>; NP],   // Last hand discard (not tsumogiri)
+    /// Every discard of the round in order, with what all players could see
+    /// when it was made.
+    pub river: Vec<DiscardRecord>,
 }
 
 /// Seats with offers, in seat order.
@@ -166,6 +170,7 @@ impl GameState {
             is_after_kan: false,
             riichi_sutehais: [None; NP],
             last_tedashis: [None; NP],
+            river: Vec::new(),
         };
 
         if !state.skip_mjai_logging {
@@ -275,6 +280,13 @@ impl GameState {
         obs.ippatsu = std::array::from_fn(|i| {
             self.rule.ippatsu && self.players[i].riichi_declared && self.players[i].ippatsu_cycle
         });
+        obs.tsumogiri_flags = std::array::from_fn(|i| {
+            (self.river.iter())
+                .filter(|r| r.seat as usize == i)
+                .map(|r| r.tsumogiri)
+                .collect()
+        });
+        obs.river = self.river.clone();
 
         // Attach pre-computed progression snapshot.
         #[cfg(feature = "python")]
@@ -1330,6 +1342,7 @@ impl GameState {
             self.wall.pending_kan_dora_count -= 1;
             self._reveal_kan_dora();
         }
+        self.record_river(pid as usize, tile, tsumogiri);
 
         if !self.skip_mjai_logging {
             let mut ev = serde_json::Map::new();
@@ -1698,6 +1711,7 @@ impl GameState {
         self.round_end_scores = None;
         self.riichi_sutehais = [None; NP];
         self.last_tedashis = [None; NP];
+        self.river.clear();
 
         if let Some(s) = scores {
             for (i, &sc) in s.iter().enumerate() {
@@ -1956,6 +1970,24 @@ impl GameState {
         } else {
             false
         }
+    }
+
+    /// Records the discard `pid` just pushed onto their river, as everyone saw
+    /// the table right before it (the tile itself is left out). Call it after
+    /// the kan doras revealed before the discard are in, and before anything
+    /// that follows the discard (calls, the next draw).
+    pub(crate) fn record_river(&mut self, pid: usize, tile: u8, tsumogiri: bool) {
+        let mut discards = self.players.each_ref().map(|p| p.discards.as_slice());
+        discards[pid] = &discards[pid][..discards[pid].len() - 1];
+        let state = PublicState {
+            discards,
+            melds: self.players.each_ref().map(|p| p.melds.as_slice()),
+            dora: &self.wall.dora_indicators,
+            riichi_counts: self.players.each_ref().map(|p| p.riichi_discard_counts),
+            last_counts: self.players.each_ref().map(|p| Some(p.last_discard_counts)),
+        };
+        let record = record_discard(&state, pid, tile, tsumogiri, &self.rule);
+        self.river.push(record);
     }
 
     /// Number of discards of every player, in absolute seat order.

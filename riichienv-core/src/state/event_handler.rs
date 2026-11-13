@@ -81,6 +81,7 @@ impl GameStateEventHandler for GameState {
                 self.is_after_kan = false;
                 self.riichi_sutehais = [None; 4];
                 self.last_tedashis = [None; 4];
+                self.river.clear();
                 self.wall.tiles = vec![0; TILES_4P - INITIAL_HAND_SIZE * 4];
                 self.wall.dora_indicators = vec![parse_mjai_tile(&dora_marker)];
                 self.wall.rinshan_draw_count = 0;
@@ -133,6 +134,7 @@ impl GameStateEventHandler for GameState {
                     self.players[actor].hand.remove(idx);
                 }
                 self.players[actor].discards.push(tile);
+                self.record_river(actor, tile, tsumogiri);
                 self.players[actor].last_discard_counts = self.discard_counts();
                 self.last_discard = Some((actor as u8, tile));
                 if !tsumogiri {
@@ -406,6 +408,7 @@ impl GameStateEventHandler for GameState {
                 }
                 self.players[s].hand.sort();
                 self.players[s].discards.push(t);
+                self.record_river(s, t, is_tsumogiri);
                 self.players[s].last_discard_counts = self.discard_counts();
                 self.players[s].discard_from_hand.push(!is_tsumogiri);
                 self.players[s]

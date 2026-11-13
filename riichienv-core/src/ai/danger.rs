@@ -23,12 +23,14 @@
 //! ここでは正規化しない生の値を出す。正規化（待ちの種類ごとの最大の値で割る）は、
 //! トークンにするときに行う。
 
+use serde::{Deserialize, Serialize};
+
 use crate::observation::Observation;
 use crate::rule::GameRule;
 use crate::types::TILE_MAX;
 
 /// 1つの牌の種類 × 相手1人あたりの、待ちの種類ごとのコンボ数。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ComboCounts {
     pub ryanmen: u8,
     pub kanchan: u8,
@@ -133,6 +135,36 @@ pub fn combo_counts(
     out
 }
 
+/// 相手1人（`target`）がフリテンになる牌の種類を、捨て牌から出す。
+///
+/// `discards` は全員の捨て牌、`riichi_counts` と `last_counts` は、その相手のリーチ宣言牌の直後と
+/// 最後の捨て牌の直後の、全員の捨て牌の枚数（なければ None）。`doujun` は、ルールに同巡内
+/// フリテンがあるか。
+pub fn target_furiten<T: Copy + Into<u32>>(
+    target: usize,
+    discards: [&[T]; 4],
+    riichi_counts: Option<[usize; 4]>,
+    last_counts: Option<[usize; 4]>,
+    doujun: bool,
+) -> [bool; TILE_MAX] {
+    // ある時点の捨て牌の枚数より後に、その相手以外が捨てた牌（その相手が見逃した牌）。
+    let passed_since = |counts: [usize; 4]| {
+        (0..4)
+            .filter(|&p| p != target)
+            .flat_map(move |p| discards[p].iter().skip(counts[p]).map(|&t| t.into()))
+    };
+    let mut passed: Vec<u32> = Vec::new();
+    // リーチ後のフリテン
+    if let Some(counts) = riichi_counts {
+        passed.extend(passed_since(counts));
+    }
+    // 同巡内フリテン
+    if doujun && let Some(counts) = last_counts {
+        passed.extend(passed_since(counts));
+    }
+    furiten_kinds(discards[target].iter().map(|&t| t.into()), passed)
+}
+
 /// 自分から見た、34種の牌それぞれの、相手3人（下家・対面・上家の順）ごとのコンボ数を出す。
 ///
 /// `rule` は、同巡内フリテンがあるかを見るために使う。
@@ -151,24 +183,13 @@ pub fn danger_combos(obs: &Observation, rule: &GameRule) -> [[ComboCounts; 3]; T
     let mut out = [[ComboCounts::default(); 3]; TILE_MAX];
     for (slot, offset) in [1usize, 2, 3].into_iter().enumerate() {
         let opponent = (me + offset) % 4;
-        // ある時点の捨て牌の枚数より後に、その相手以外が捨てた牌（その相手が見逃した牌）。
-        let passed_since = |counts: [usize; 4]| {
-            (0..4)
-                .filter(|&p| p != opponent)
-                .flat_map(move |p| obs.discards[p].iter().skip(counts[p]).copied())
-        };
-        let mut passed: Vec<u32> = Vec::new();
-        // リーチ後のフリテン
-        if let Some(counts) = obs.riichi_discard_counts[opponent] {
-            passed.extend(passed_since(counts));
-        }
-        // 同巡内フリテン
-        if rule.doujun_furiten
-            && let Some(counts) = obs.last_discard_counts[opponent]
-        {
-            passed.extend(passed_since(counts));
-        }
-        let furiten = furiten_kinds(obs.discards[opponent].iter().copied(), passed);
+        let furiten = target_furiten(
+            opponent,
+            obs.discards.each_ref().map(|d| d.as_slice()),
+            obs.riichi_discard_counts[opponent],
+            obs.last_discard_counts[opponent],
+            rule.doujun_furiten,
+        );
         let combos = combo_counts(&unseen, &furiten);
         for x in 0..TILE_MAX {
             out[x][slot] = combos[x];

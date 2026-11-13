@@ -862,6 +862,25 @@ impl RiichiEnv {
         Ok(dict.unbind().into())
     }
 
+    /// River information of an observation this game gave to a player (see the stub).
+    /// Four-player games only.
+    pub fn ai_river<'py>(
+        &self,
+        py: Python<'py>,
+        obs: PyRef<'py, riichienv_core::observation::Observation>,
+    ) -> PyResult<Py<PyAny>> {
+        let GameStateVariant::FourPlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ai_river supports four-player games only",
+            ));
+        };
+        let ctx = riichienv_core::ai::tokens::AiContext {
+            rule: &s.rule,
+            game_mode: s.game_mode,
+        };
+        crate::ai_river::river_dict(py, &obs, &ctx)
+    }
+
     /// `ai_conditions` of this game's current round, with its own rule and game length.
     /// Four-player games only. Riichi sticks already paid are in the scores and the pot.
     pub fn ai_conditions_now(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {

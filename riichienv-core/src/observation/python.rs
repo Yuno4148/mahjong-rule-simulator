@@ -3,6 +3,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods};
 
 use crate::action::{Action, ActionEncoder, ActionType};
+use crate::ai::danger::ComboCounts;
+use crate::ai::river::DiscardRecord;
 use crate::shanten;
 use crate::types::{Meld, MeldType, is_red_five};
 use crate::yaku_checker;
@@ -1368,5 +1370,47 @@ impl Observation {
         let byte_slice =
             unsafe { std::slice::from_raw_parts(cands.as_ptr() as *const u8, byte_len) };
         Ok(pyo3::types::PyBytes::new(py, byte_slice))
+    }
+}
+
+/// A discard record is a tuple `(seat, tile, tsumogiri, seen, danger)`: the 34 counts of the tiles
+/// everyone saw, and the combo counts (5 shapes) against the 3 other seats.
+type RecordTuple = (u8, u8, bool, [u8; 34], [[u8; 5]; 3]);
+
+impl<'py> IntoPyObject<'py> for DiscardRecord {
+    type Target = pyo3::types::PyTuple;
+    type Output = Bound<'py, Self::Target>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        let tuple: RecordTuple = (
+            self.seat,
+            self.tile,
+            self.tsumogiri,
+            self.seen,
+            self.danger.map(|c| c.to_array()),
+        );
+        tuple.into_pyobject(py)
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for DiscardRecord {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
+        let (seat, tile, tsumogiri, seen, danger): RecordTuple = obj.extract()?;
+        Ok(DiscardRecord {
+            seat,
+            tile,
+            tsumogiri,
+            seen,
+            danger: danger.map(|[ryanmen, kanchan, penchan, shanpon, tanki]| ComboCounts {
+                ryanmen,
+                kanchan,
+                penchan,
+                shanpon,
+                tanki,
+            }),
+        })
     }
 }

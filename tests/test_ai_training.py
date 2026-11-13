@@ -11,6 +11,7 @@ np = pytest.importorskip("numpy")
 from riichienv import ActionType, RiichiEnv  # noqa: E402
 from riichienv.ai import batching  # noqa: E402
 from riichienv.ai import game as ai_game  # noqa: E402
+from riichienv.ai import models as models_mod  # noqa: E402
 from riichienv.ai import train as train_mod  # noqa: E402
 from riichienv.ai.checkpoint import TrainState, load_checkpoint, restore, save_checkpoint  # noqa: E402
 from riichienv.ai.config import AiConfig  # noqa: E402
@@ -24,9 +25,10 @@ from riichienv.ai.features import (  # noqa: E402
     Normalizer,
     ObsRec,
 )
-from riichienv.ai.models import AiModels  # noqa: E402
+from riichienv.ai.models import AiModels, TokenEncoder, padded_batch, padded_tokens  # noqa: E402
 from riichienv.ai.normalize import measure  # noqa: E402
 from riichienv.ai.ppo import (  # noqa: E402
+    MPS_CHUNK_TURNS,
     assign_advantages,
     backward_minibatch,
     make_optimizer,
@@ -109,6 +111,117 @@ def test_linear_inputs_are_contiguous(monkeypatch):
     push = m.push.push(r, p, "discard", d, dm)
     m.discard(p, d, dm, push)
     assert seen and all(seen)
+
+
+def test_padded_sizes_follow_the_steps():
+    assert [padded_batch(b) for b in (1, 16, 17, 65, 112, 113)] == [16, 16, 32, 112, 112, 224]
+    assert models_mod.PAD_BATCH_STEPS[-1] == MPS_CHUNK_TURNS
+    assert [padded_tokens("discard", n) for n in (1, 14)] == [14, 14]
+    assert [padded_tokens("call", n) for n in (1, 17, 51)] == [16, 32, 64]
+    assert padded_tokens("kan", 1) == 4 and padded_tokens("player", 4) == 4
+
+
+def _all_outputs(m, gen):
+    """5つの頭の出力を、候補の数がふぞろい（候補1つの行を含む）な束3で出す。"""
+    b = 3
+    r, p = torch.randn(b, ROUND_DIM, generator=gen), torch.randn(b, 4, PLAYER_DIM, generator=gen)
+    d, c, k = (torch.randn(b, n, dim, generator=gen) for n, dim in ((5, DISCARD_DIM), (3, CALL_DIM), (2, KAN_DIM)))
+    dm = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 0, 0, 0], [1, 0, 0, 0, 0]], dtype=torch.bool)
+    cm, km = dm[:, :3], dm[:, :2]
+    push = m.push.push(r, p, "discard", d, dm)
+    return [
+        push,
+        m.push.value(r, p, "discard", d, dm),
+        m.push.push(r, p, "call", c, cm),
+        m.push.value(r, p, "call", c, cm),
+        m.discard(p, d, dm, push),
+        m.call(r, p, c, cm, push),
+        m.declare("riichi", r, p, d, dm, push),
+        m.declare("kyushu", r, p, d, dm, push),
+        m.declare("kan", r, p, d, dm, push, k, km),
+    ]
+
+
+def test_padding_keeps_outputs_and_gradients(monkeypatch):
+    # 形を段に詰めても、出力と勾配は詰めないときと同じ（足した位置と足した束の行は、マスクで外して頭の後で切る）
+    m = small_models(CFG)
+    m.train()
+
+    def run(pad):
+        monkeypatch.setattr(TokenEncoder, "pad_shapes", pad)
+        m.zero_grad(set_to_none=True)
+        outs = _all_outputs(m, torch.Generator().manual_seed(0))
+        w = torch.Generator().manual_seed(1)
+        sum(((o.clamp(min=-1e3)) * torch.randn(o.shape, generator=w)).sum() for o in outs).backward()
+        return outs, {n: p.grad.clone() for n, p in m.named_parameters() if p.grad is not None}
+
+    (out0, grad0), (out1, grad1) = run(False), run(True)
+    assert [o.shape for o in out0] == [o.shape for o in out1]
+    assert all(torch.allclose(a, b, atol=1e-5) for a, b in zip(out0, out1, strict=True))
+    assert grad0.keys() == grad1.keys()
+    assert all(torch.isfinite(grad1[n]).all() and torch.allclose(grad0[n], grad1[n], atol=1e-5) for n in grad0)
+
+
+def test_padding_keeps_minibatch_gradients(monkeypatch):
+    models = small_models(CFG)
+    turns = [t for g in play(models, n=8) for t in g.turns][:64]
+    rng = np.random.default_rng(0)
+    for t in turns:
+        t.adv, t.ret = float(rng.standard_normal()), float(rng.standard_normal())
+
+    def run(pad):
+        monkeypatch.setattr(TokenEncoder, "pad_shapes", pad)
+        models.zero_grad(set_to_none=True)
+        info = backward_minibatch(models, turns, CFG, "cpu", 7)
+        return info, {n: p.grad.clone() for n, p in models.named_parameters() if p.grad is not None}
+
+    (info0, grad0), (info1, grad1) = run(False), run(True)
+    assert grad0.keys() == grad1.keys()
+    assert all(torch.allclose(grad0[n], grad1[n], atol=1e-5) for n in grad0)
+    assert all(info0[k] == pytest.approx(info1[k], rel=1e-4, abs=1e-6) for k in info0)
+
+
+def test_padding_only_when_training_on_mps_and_shapes_are_steps(monkeypatch):
+    m, seen, encode = small_models(CFG), [], torch.nn.TransformerEncoder.forward
+
+    def spy(self, src, *a, **k):
+        seen.append(tuple(src.shape[:2]))  # (列, 束)
+        return encode(self, src, *a, **k)
+
+    monkeypatch.setattr(torch.nn.TransformerEncoder, "forward", spy)
+    for mode in (m.train, m.eval):
+        mode()
+        _all_outputs(m, torch.Generator().manual_seed(0))
+    assert all(b == 3 for _, b in seen)  # CPU：自動では詰めない（学習の状態でも eval でも）
+    seen.clear()
+    monkeypatch.setattr(TokenEncoder, "pad_shapes", True)
+    _all_outputs(m, torch.Generator().manual_seed(0))
+    # 列 = まとめ1 + 局1 + 各者4（打牌は各者4だけ）+ 刻みの倍数の候補
+    assert set(seen) == {(20, 16), (22, 16), (19, 16), (24, 16)}
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS がない")
+def test_mps_training_pads_and_does_not_empty_cache(monkeypatch):
+    cpu = small_models(CFG)
+    mps = small_models(CFG).to("mps")
+    mps.load_state_dict(cpu.state_dict())
+    turns = [t for g in play(cpu, n=8) for t in g.turns][:64]
+    rng = np.random.default_rng(0)
+    for t in turns:
+        t.adv, t.ret = float(rng.standard_normal()), float(rng.standard_normal())
+    calls = []
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: calls.append(1))
+    grads = []
+    for models, device, chunk in ((cpu, "cpu", 0), (mps, "mps", MPS_CHUNK_TURNS)):
+        models.train()
+        models.zero_grad(set_to_none=True)
+        backward_minibatch(models, turns, CFG, device, chunk)
+        grads.append({n: p.grad.cpu() for n, p in models.named_parameters() if p.grad is not None})
+    assert grads[0].keys() == grads[1].keys()
+    assert all(torch.allclose(grads[0][n], grads[1][n], atol=1e-4) for n in grads[0])
+    optimizer = make_optimizer(mps, CFG)
+    ppo_update(mps, optimizer, play(cpu, n=4), CFG, "mps", np.random.default_rng(0))
+    assert not calls
 
 
 def test_sampling_and_kan_none_is_zero():

@@ -27,7 +27,6 @@ from collections import defaultdict
 import numpy as np
 import torch
 
-from . import memory
 from .batching import collate_choice, collate_push, decision_scores, is_flag, log_prob_entropy
 from .config import AiConfig
 from .game import Decision, Segment, Turn
@@ -205,7 +204,7 @@ def backward_minibatch(models: AiModels, batch: list[Turn], cfg: AiConfig, devic
     return dict(out)
 
 
-def _step(models: AiModels, optimizer: torch.optim.Optimizer, cfg: AiConfig, value_only: bool, chunk: int) -> float:
+def _step(models: AiModels, optimizer: torch.optim.Optimizer, cfg: AiConfig, value_only: bool) -> float:
     """勾配を切り詰めて、重みを1回動かす。`value_only` なら価値の枝だけを動かす（方策の損失は価値の枝に
     流れないので、価値の枝の勾配は価値の損失だけのときと同じ）。返り値は勾配のノルム。"""
     if value_only:
@@ -217,8 +216,6 @@ def _step(models: AiModels, optimizer: torch.optim.Optimizer, cfg: AiConfig, val
         optimizer.zero_grad()
         raise NonFiniteError(f"勾配のノルムが有限でない（{grad}）。重みは動かしていない")
     optimizer.step()
-    if chunk:
-        memory.empty_gpu_cache("mps")  # 束ごとに形が変わり、計算グラフが貯まるため
     return grad
 
 
@@ -310,7 +307,7 @@ def ppo_update(
                     raise NonFiniteError(f"損失が有限でない（{info['loss']}）。重みは動かしていない")
                 if cfg.target_kl > 0 and info["approx_kl"] > 1.5 * cfg.target_kl:
                     early_stop = True  # 方策の動いた量が大きい：ここから先は価値の損失だけで動かす
-                grad = _step(models, optimizer, cfg, early_stop, chunk)
+                grad = _step(models, optimizer, cfg, early_stop)
                 moved[early_stop] += 1
                 grad_sum += grad
     finally:

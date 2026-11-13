@@ -29,10 +29,45 @@ from .features import CALL_DIM, DISCARD_DIM, KAN_DIM, PLAYER_DIM, ROUND_DIM
 # 宣言の種類のフラグ（リーチ・カン・九種九牌）。
 DECLARE_FLAGS = {"riichi": (1.0, 0.0, 0.0), "kan": (0.0, 1.0, 0.0), "kyushu": (0.0, 0.0, 1.0)}
 NEG = -1e9  # 候補でない位置の点数
+# MPS で学習するとき、束の大きさとトークンの数をこの段に詰める（MPS は形ごとに計算グラフを作る。形の種類が
+# 決まれば、作るのは最初の1回だけ）。束の最後の段は ppo.MPS_CHUNK_TURNS と同じ。
+PAD_BATCH_STEPS = (16, 32, 64, 112)
+PAD_TOKEN_STEPS = {"discard": 14, "call": 16, "kan": 4}  # 種類ごとの刻み（この倍数に切り上げる）
+
+
+def padded_batch(b: int) -> int:
+    """束の大きさ `b` 以上の最小の段。最後の段を超えたら、その倍数に切り上げる。"""
+    for step in PAD_BATCH_STEPS:
+        if b <= step:
+            return step
+    top = PAD_BATCH_STEPS[-1]
+    return -(-b // top) * top
+
+
+def padded_tokens(name: str, n: int) -> int:
+    """種類 `name` のトークンの数 `n` を、刻みの倍数に切り上げる（刻みのない種類はそのまま）。"""
+    step = PAD_TOKEN_STEPS.get(name)
+    return n if step is None else -(-n // step) * step
+
+
+def _pad(name: str, x: Tensor, valid: Tensor | None, big: int) -> tuple[Tensor, Tensor | None]:
+    """1つの種類のトークンを、束 `big` とトークンの数の段に詰める。足した位置と足した束の行は、有効な位置の印を
+    False にする（まとめ用のトークンは有効のままなので、どの行にも有効な位置が残る）。印のない種類は印を作らない。"""
+    b, n, dim = x.shape
+    m = padded_tokens(name, n)
+    if m > n:
+        valid = torch.ones(b, n, dtype=torch.bool, device=x.device) if valid is None else valid
+        x, valid = torch.cat([x, x.new_zeros(b, m - n, dim)], 1), torch.cat([valid, valid.new_zeros(b, m - n)], 1)
+    if big > b:
+        x = torch.cat([x, x.new_zeros(big - b, m, dim)], 0)
+        valid = None if valid is None else torch.cat([valid, valid.new_zeros(big - b, m)], 0)
+    return x, valid
 
 
 class TokenEncoder(nn.Module):
     """トークンの種類ごとの線形の変換 + 種類の埋め込み + まとめ用のトークン + Transformer。"""
+
+    pad_shapes: bool | None = None  # 形を段に詰めるか。None なら MPS で学習するときだけ（テストで強制する）
 
     def __init__(self, dims: dict[str, int], width: int, layers: int, heads: int, ff: int):
         super().__init__()
@@ -49,9 +84,15 @@ class TokenEncoder(nn.Module):
     def forward(self, inputs: dict[str, tuple[Tensor, Tensor | None]]) -> tuple[Tensor, dict[str, Tensor]]:
         """`inputs`：種類 → (トークン (B, n, 次元), 有効な位置の印 (B, n) または None)。
 
-        返り値：まとめ用のトークンの出力 (B, 幅) と、種類ごとの出力 (B, n, 幅)。
+        返り値：まとめ用のトークンの出力 (B, 幅) と、種類ごとの出力 (B, n, 幅)。形を段に詰めたときは、B と n は
+        詰めた大きさのまま返す（頭の線形の層も詰めた形で通すため。呼ぶ側が、頭の後で元の大きさに切る）。
         """
         first = next(iter(inputs.values()))[0]
+        pad = self.pad_shapes if self.pad_shapes is not None else self.training and first.device.type == "mps"
+        if pad:
+            big = padded_batch(first.shape[0])
+            inputs = {name: _pad(name, x, valid, big) for name, (x, valid) in inputs.items()}
+            first = next(iter(inputs.values()))[0]
         batch = first.shape[0]
         parts = [self.summary.expand(batch, -1, -1)]
         valid = [torch.ones(batch, 1, dtype=torch.bool, device=first.device)]
@@ -99,12 +140,12 @@ class PushModel(nn.Module):
     def push(self, round_: Tensor, players: Tensor, cand_kind: str, cands: Tensor, mask: Tensor) -> Tensor:
         """押し度（0〜1）。(B,)"""
         cls, _ = self.push_net(self._inputs(round_, players, cand_kind, cands, mask))
-        return torch.sigmoid(self.push_head(cls)).squeeze(-1)
+        return torch.sigmoid(self.push_head(cls)).squeeze(-1)[: round_.shape[0]]
 
     def value(self, round_: Tensor, players: Tensor, cand_kind: str, cands: Tensor, mask: Tensor) -> Tensor:
         """価値の見積もり。(B,)"""
         cls, _ = self.value_net(self._inputs(round_, players, cand_kind, cands, mask))
-        return self.value_head(cls).squeeze(-1)
+        return self.value_head(cls).squeeze(-1)[: round_.shape[0]]
 
 
 class DiscardModel(nn.Module):
@@ -118,7 +159,7 @@ class DiscardModel(nn.Module):
     def forward(self, players: Tensor, cands: Tensor, mask: Tensor, push: Tensor) -> Tensor:
         """候補ごとの点数 (B, n)。候補でない位置は NEG。"""
         _, out = self.net({"player": (players, None), "discard": (add_columns(cands, push), mask)})
-        return self.head(out["discard"]).squeeze(-1).masked_fill(~mask, NEG)
+        return self.head(out["discard"]).squeeze(-1)[: mask.shape[0], : mask.shape[1]].masked_fill(~mask, NEG)
 
 
 class CallModel(nn.Module):
@@ -137,7 +178,7 @@ class CallModel(nn.Module):
             "call": (add_columns(cands, push), mask),
         }
         _, out = self.net(inputs)
-        return self.head(out["call"]).squeeze(-1).masked_fill(~mask, NEG)
+        return self.head(out["call"]).squeeze(-1)[: mask.shape[0], : mask.shape[1]].masked_fill(~mask, NEG)
 
 
 class DeclareModel(nn.Module):
@@ -170,11 +211,12 @@ class DeclareModel(nn.Module):
         }
         if kind != "kan":
             cls, _ = self.net(inputs)
-            return self.flag_head(cls).squeeze(-1)
+            return self.flag_head(cls).squeeze(-1)[: round_.shape[0]]
         assert kans is not None
         inputs["kan"] = (add_columns(kans, push, flags), kan_mask)
         _, out = self.net(inputs)
-        scores = self.kan_head(out["kan"]).squeeze(-1).masked_fill(~kan_mask, NEG)
+        scores = self.kan_head(out["kan"]).squeeze(-1)[: kan_mask.shape[0], : kan_mask.shape[1]]
+        scores = scores.masked_fill(~kan_mask, NEG)
         return torch.cat([torch.zeros_like(scores[:, :1]), scores], 1)
 
 

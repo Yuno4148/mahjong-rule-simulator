@@ -10,6 +10,7 @@
   - docs/ai_handover/materials/2026-11-13_audit_redesign_materials.md の 3.3（川の情報加工機）。
   - docs/ai_handover/design_memo_rev155.md の6章「川の情報加工機」（686行〜816行。コンボ数の数え方、愚形が出てきにくい牌理、払いの検出）。この章の「出力は手牌認識モデルに渡す」と、0〜1にそろえる話は、いまの設計では使わない（数えた値をそのまま返す）。
   - 下調べ：docs/ai_handover/materials/2026-11-13_calculators_survey.md。
+- この前の指示（15）で入ったもの：ai/conditions.rs（条件計算機）、ai/progress.rs（局の進みの計算）、state/round_flow.rs。Python への入口は riichienv-python/src/ai_conditions.rs にある。ai/ のコメントは日本語、state/ と rule.rs のコメントは英語で書かれている。それぞれ、そのファイルの書き方に合わせる。
 - いまあるもの：ai/danger.rs に、「切る牌の危険」（自分の視点のコンボ数）がある。中の `unseen_counts` と `combo_counts` は、見えている牌とフリテンの牌を渡せば、視点を替えて使える。
 
 ## 2. 作業場所と決まり
@@ -19,13 +20,9 @@
 - ai/ に足すコードは、純粋な Rust で書く（pyo3・flate2 と、`#[cfg(feature="python")]` の付いた関数を使わない）。
 - 対局の動きは変えない。いまあるテスト（Rust と Python）は、すべて通ること。
 - **見えない情報を使わない**：川の情報加工機が使ってよいのは、その席の観測にあるもの（自分の手牌と、全員に見えている牌）だけ。下の「全員に見えている牌だけで数える値」は、自分の手牌も使わない。
-- 重複したソースを作らない。コンボ数の数え方は、いまの danger.rs の関数を呼ぶ（数え方をもう一度書かない）。古いものは消して置き換える。ソースのコメントは今の姿だけを書く。Rust のコメントは、いまのファイルの書き方（英語）に合わせる。
+- 重複したソースを作らない。コンボ数の数え方は、いまの danger.rs の関数を呼ぶ（数え方をもう一度書かない）。古いものは消して置き換える。ソースのコメントは今の姿だけを書く。コメントは、そのファイルのいまの書き方（ai/ は日本語、state/ などは英語）に合わせる。
 - **行数の上限**：Rust のソースの増えは正味600行まで（テストを除く）。テストの増えは、Rust と Python を合わせて正味450行まで。超えそうなら、止まって報告する。
-- コミット：`git -c user.name=Claude -c user.email=noreply@anthropic.com commit`。メッセージは日本語。push はしない。末尾に次の2行を付ける。
-  ```
-  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_0127gtSxUBVyTZWPa8MowvZL
-  ```
+- コミット：`git -c user.name=Claude -c user.email=noreply@anthropic.com commit`。メッセージは日本語。push はしない。末尾の行（Co-Authored-By と Claude-Session）は、作業の環境が示すものを付ける。
 
 ## 3. 作るもの
 

@@ -21,13 +21,9 @@
 - 本体を直したら、`uv run --extra ai maturin develop --uv --release` で作り直してから、Python のテストを走らせる。Rust のテストは `cargo test -p riichienv-core`。
 - ai/ に足すコードは、純粋な Rust で書く。
 - 対局の動きは変えない。いまあるテストは、すべて通ること。第1段階の入力（`ai_tokens`）の値は変えない。
-- 重複したソースを作らない。役・飜・符・支払いは、本体の点数の計算を呼ぶ（式を書き直さない）。1枚引いて変わる範囲は、手の形の計算の仕組みを使い回す。ソースのコメントは今の姿だけを書く。Rust のコメントは、いまのファイルの書き方（英語）に合わせる。
+- 重複したソースを作らない。役・飜・符・支払いは、本体の点数の計算を呼ぶ（式を書き直さない）。1枚引いて変わる範囲は、手の形の計算の仕組みを使い回す。ソースのコメントは今の姿だけを書く。コメントは、そのファイルのいまの書き方（ai/ は日本語、state/ などは英語）に合わせる。
 - **行数の上限**：Rust のソースの増えは正味450行まで（テストを除く）。テストの増えは、Rust と Python を合わせて正味400行まで。超えそうなら、止まって報告する。
-- コミット：`git -c user.name=Claude -c user.email=noreply@anthropic.com commit`。メッセージは日本語。push はしない。末尾に次の2行を付ける。
-  ```
-  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_0127gtSxUBVyTZWPa8MowvZL
-  ```
+- コミット：`git -c user.name=Claude -c user.email=noreply@anthropic.com commit`。メッセージは日本語。push はしない。末尾の行（Co-Authored-By と Claude-Session）は、作業の環境が示すものを付ける。
 
 ## 3. 作るもの
 

@@ -142,6 +142,7 @@ def rebuild(tr: ln.Trainer) -> dict:
     """読みのモデル（局の分析・相手の読み・手の進行）を、新しい牌譜で前の重みから作り直し、価値を合わせ直す。"""
     cfg = tr.cfg
     t0 = time.time()
+    tr.drop_prefetch()  # 古い読みのモデルで打った次の更新の対局は使わない
     brain_records(tr, cfg.cycle_record_games)
     result = an.build_analysis(tr.run, cfg, resume=True)
     tr.analysis, _ = an.load_analysis(os.path.join(tr.run, "analysis.pt"), tr.device)
@@ -197,6 +198,7 @@ def main(argv: list[str] | None = None) -> None:
                 and tr.updates < args.updates
             ):
                 log_line(args.run, rebuild(tr))
+            tr.target = args.updates
             while tr.updates < args.updates:
                 row = tr.update()
                 lock.touch()
@@ -209,6 +211,7 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
                     log_line(args.run, rebuild(tr))
+            tr.drop_prefetch()
     except LockedError as e:
         raise SystemExit(f"{e}\n（終了コード {EXIT_LOCKED}）") from e
 

@@ -15,8 +15,10 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -204,6 +206,37 @@ class _Table:
         return out
 
 
+@dataclass
+class _Lane:
+    """卓の組1つ。GPU が片方の組の判断を計算している間に、CPU がもう片方の組を進めて入力を組み立てる。"""
+
+    tables: list[_Table] = field(default_factory=list)
+    actions: dict[int, dict[int, object]] = field(default_factory=dict)  # id(卓) → 席 → 行動
+    asks: dict[SeatKind, list] = field(default_factory=dict)
+    future: object = None  # GPU の計算（網に通す）の結果
+
+
+def _fixed_action(t: _Table, pid: int, o):
+    """網に通さずに決まる行動（アガリ・2歩目の打牌・選択肢が1つ・機械）。網に通すときは None。"""
+    legal = o.legal_actions()
+    win = next((a for a in legal if a.action_type in WINS), None)
+    if win is not None:
+        return win
+    # 鳴き・リーチの直後の打牌だけ、選んだ牌を切る（鳴きが成立しなかったときは、普通に判断する）
+    if pid in t.pending and t.pending[pid][1] == t.tick - 1 and any(a.action_type == ActionType.DISCARD for a in legal):
+        tile = t.pending.pop(pid)[0]
+        return next(
+            (a for a in legal if a.action_type == ActionType.DISCARD and a.tile == tile),
+            next(a for a in legal if a.action_type == ActionType.DISCARD),
+        )
+    t.pending.pop(pid, None)
+    if len(legal) == 1:
+        return legal[0]
+    if t.kinds[pid] == MACHINE:
+        return t.env.zentsuppa_action(o)
+    return None
+
+
 def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める）を1か所で読めるようにする
     specs: list[TableSpec],
     brains: dict[SeatKind, ag.Brain],
@@ -218,78 +251,70 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
     on_segment: Callable[[Segment], None] | None = None,
     draw_max_shanten: int | None = None,
     timing: Timing | None = None,
+    threads: int | None = None,
 ) -> list[Result]:
-    """卓 `specs` を最後まで打つ。結果を返す（最新の重みの席の局ごとのデータは `on_segment` に渡す）。"""
+    """卓 `specs` を最後まで打つ。結果を返す（最新の重みの席の局ごとのデータは `on_segment` に渡す）。
+
+    卓を2つの組に分け、GPU が片方の組の判断を計算している間に、CPU がもう片方の組を進めて、次の判断の入力を
+    組み立てる。入力の組み立ては、`threads` 本（既定は CPU の数）で並列に行う。
+    （本体は、組み立ての間 Python の縛りを外す。）
+    """
     tm = timing or Timing()
     clock = time.perf_counter
     todo = list(specs)
-    live: list[_Table] = []
     results: list[Result] = []
-    for b in brains.values():
-        b.eval()
-    while todo or live:
-        while todo and len(live) < n_envs:
-            t = _Table(todo.pop(0), rule, recorder, seed_rng)
-            t0 = clock()
-            t.start_kyoku(analysis, device)
-            tm.add("kyoku", t0)
-            live.append(t)
-        # 判断の場面を集める
-        asks: dict[SeatKind, list[tuple[_Table, int, Scene, dict]]] = {}
-        actions: dict[int, dict[int, object]] = {}
-        for ti, t in enumerate(live):
-            acts = {}
+    lanes = [_Lane(), _Lane()]
+    cpu = ThreadPoolExecutor(max_workers=threads or os.cpu_count() or 1)
+    gpu = ThreadPoolExecutor(max_workers=1)
+
+    def nets(asks):
+        out = {}
+        for kind, items in asks.items():
+            groups = [g for _, _, _, _, g in items]
+            noises = [t.noise[pid] for t, pid, _, _, _ in items]
+            out[kind] = ag.choose(brains[kind], [x[2] for x in items], groups, noises, device, greedy)
+        return out
+
+    def gather(lane: _Lane) -> None:
+        """組の卓の、判断の場面を集め、入力を組み立てて、網の計算を GPU に頼む。"""
+        lane.actions, lane.asks = {}, {}
+        jobs = []
+        for t in lane.tables:
+            acts = lane.actions.setdefault(id(t), {})
             for pid in sorted(t.obs):
                 o = t.obs[pid]
-                legal = o.legal_actions()
-                if not legal:
+                if not o.legal_actions():
                     continue
-                win = next((a for a in legal if a.action_type in WINS), None)
-                if win is not None:
-                    acts[pid] = win
-                    continue
-                # 鳴き・リーチの直後の打牌だけ、選んだ牌を切る（鳴きが成立しなかったときは、普通に判断する）
-                if (
-                    pid in t.pending
-                    and t.pending[pid][1] == t.tick - 1
-                    and any(a.action_type == ActionType.DISCARD for a in legal)
-                ):
-                    tile = t.pending.pop(pid)[0]
-                    acts[pid] = next(
-                        (a for a in legal if a.action_type == ActionType.DISCARD and a.tile == tile),
-                        next(a for a in legal if a.action_type == ActionType.DISCARD),
-                    )
-                    continue
-                t.pending.pop(pid, None)
-                if len(legal) == 1:
-                    acts[pid] = legal[0]
-                    continue
-                kind = t.kinds[pid]
-                if kind == MACHINE:
-                    acts[pid] = t.env.zentsuppa_action(o)
-                    continue
-                t0 = clock()
-                scene, info = scene_of(t.env, o, draw_max_shanten)
-                tm.add("inputs", t0)
-                asks.setdefault(kind, []).append((t, pid, scene, info))
-            actions[ti] = acts
-        index = {id(t): ti for ti, t in enumerate(live)}
-        for kind, items in asks.items():
-            t0 = clock()
-            groups = [t.groups_for(pid, analysis, device) for t, pid, _, _ in items]
-            t0 = tm.add("tables", t0)
-            noises = [t.noise[pid] for t, pid, _, _ in items]
-            choices = ag.choose(brains[kind], [x[2] for x in items], groups, noises, device, greedy)
-            tm.add("nets", t0)
+                act = _fixed_action(t, pid, o)
+                if act is not None:
+                    acts[pid] = act
+                else:
+                    jobs.append((t, pid, o))
+        t0 = clock()
+        scenes = list(cpu.map(lambda j: scene_of(j[0].env, j[2], draw_max_shanten), jobs))
+        t0 = tm.add("inputs", t0)
+        for (t, pid, _), (scene, info) in zip(jobs, scenes):
+            g = t.groups_for(pid, analysis, device)
+            lane.asks.setdefault(t.kinds[pid], []).append((t, pid, scene, info, g))
+        tm.add("tables", t0)
+        lane.future = gpu.submit(nets, lane.asks) if lane.asks else None
+
+    def finish(lane: _Lane) -> None:
+        """組の、網の結果を受け取り、行動を決めて、卓を1歩進める。"""
+        t0 = clock()
+        choices = lane.future.result() if lane.future is not None else {}
+        tm.add("nets", t0)
+        for kind, items in lane.asks.items():
             tm.calls += 1
             tm.scenes += len(items)
-            for (t, pid, scene, info), g, c in zip(items, groups, choices):
+            for (t, pid, scene, info, g), c in zip(items, choices[kind]):
                 first, second = info["first"][c.action], info["second"][c.action]
                 legal = {
                     (int(a.action_type), a.tile, tuple(sorted(a.consume_tiles))): a for a in t.obs[pid].legal_actions()
                 }
-                act = legal[(int(first.action_type), first.tile, tuple(sorted(first.consume_tiles)))]
-                actions[index[id(t)]][pid] = act
+                lane.actions[id(t)][pid] = legal[
+                    (int(first.action_type), first.tile, tuple(sorted(first.consume_tiles)))
+                ]
                 if second is not None:
                     t.pending[pid] = (second, t.tick)
                 if pid == t.spec.learner:
@@ -306,14 +331,14 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                             "p": float(np.exp(c.logp_action)),
                         },
                     )
-        # 進める
         nxt = []
-        for ti, t in enumerate(live):
+        for t in lane.tables:
+            acts = lane.actions[id(t)]
             if t.rec:
-                t.rec.step(actions[ti], t.env.rule.aka_dora)
+                t.rec.step(acts, t.env.rule.aka_dora)
             t0 = clock()
-            t.obs = t.env.step(actions[ti])
-            t0 = tm.add("env", t0)
+            t.obs = t.env.step(acts)
+            tm.add("env", t0)
             t.tick += 1
             if t.env.done() or t.key() != t._key:
                 t0 = clock()
@@ -328,11 +353,38 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                     if t.rec:
                         t.rec.finish(t.env, rule)
                     results.append(r)
+                    tm.add("kyoku", t0)
                     continue
                 t.start_kyoku(analysis, device)
                 tm.add("kyoku", t0)
             nxt.append(t)
-        live = nxt
+        lane.tables = nxt
+        lane.future, lane.asks, lane.actions = None, {}, {}
+
+    def refill(lane: _Lane) -> None:
+        per_lane = max(1, (n_envs + 1) // 2)
+        while todo and len(lane.tables) < per_lane:
+            t = _Table(todo.pop(0), rule, recorder, seed_rng)
+            t0 = clock()
+            t.start_kyoku(analysis, device)
+            tm.add("kyoku", t0)
+            lane.tables.append(t)
+
+    for b in brains.values():
+        b.eval()
+    started = [False, False]
+    try:
+        while todo or any(lane.tables for lane in lanes):
+            for k, lane in enumerate(lanes):
+                if started[k]:
+                    finish(lane)
+                refill(lane)
+                started[k] = bool(lane.tables)
+                if lane.tables:
+                    gather(lane)
+    finally:
+        cpu.shutdown(wait=True)
+        gpu.shutdown(wait=True)
     return results
 
 

@@ -42,7 +42,8 @@ pub fn inputs_dict(
     ctx: &AiContext,
     draw_max_shanten: Option<i8>,
 ) -> PyResult<Py<PyAny>> {
-    let x = build_inputs(obs, ctx, draw_max_shanten);
+    // 組み立ての間は Python の縛り（GIL）を外す。ほかの卓の入力の組み立てや、GPU の計算と同時に進められる。
+    let x = py.detach(|| build_inputs(obs, ctx, draw_max_shanten));
     let d = PyDict::new(py);
     d.set_item("round", f32_bytes(py, &x.round))?;
     d.set_item("players", f32_bytes(py, &x.players))?;

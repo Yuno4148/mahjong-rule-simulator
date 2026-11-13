@@ -77,6 +77,40 @@ class AiConfig:
     analysis_seed: int = 0  # 学習の乱数と、学習用・確かめ用の分け方
     analysis_val_ratio: float = 0.05  # 確かめ用に取り分ける対局の割合
 
+    # --- 本番のモデル（再設計。agent.py・reads.py・learn.py・cycle.py） ---
+    brain_width: int = 128  # 網の幅（5つの網で共通）
+    brain_layers: int = 3  # Transformer の層の数
+    reads_seed: int = 0  # 読みのデータの乱数と、学習用・確かめ用の分け方
+    reads_val_ratio: float = 0.05  # 確かめ用に取り分ける対局の割合
+    reads_opp_per_game: int = 200  # 1対局から、相手の読みのデータに使う場面の上限
+    reads_games_per_shard: int = 200  # データのファイル1つに入れる対局の数
+    reads_epochs: int = 3
+    reads_lr: float = 3e-4
+    reads_batch: int = 256
+    reads_density_fallback: bool = False  # 濃淡の損失を、そろえる前の割合にかける（損失が有限でなくなったときの逃げ道）
+    learn_games: int = 32  # 1回の更新に入れる対局の数
+    learn_east_ratio: float = 0.0  # 学習の対局のうち東風戦の割合（残りは半荘戦）
+    learn_machine_prob: float = 0.1  # 学習の対局で、学ぶ側以外の席が全ツッパの機械になる確率（局ごと）
+    learn_gen_prob: float = 0.2  # 学ぶ側以外の、機械でない席が過去の世代になる確率（局ごと）
+    learn_gen_every: int = 20  # 世代を残す更新の間隔
+    learn_high_ratio: float = 0.1  # 高い手が要る点数状況から始める対局の割合
+    learn_reward_scale: float = 30.0  # 局の成績を割る大きさ（仮。区切り3で、局の成績の大きさを測って決める）
+    learn_lr: float = 1e-4
+    learn_epochs: int = 2
+    learn_minibatch: int = 256  # 判断の場面の数
+    learn_clip: float = 0.2
+    learn_gae_lambda: float = 0.95
+    learn_ent_action: float = 0.03  # 迷いを残す項の重み：行動
+    learn_ent_decide: float = 0.01  # 迷いを残す項の重み：押し引きの決定
+    learn_value_coef: float = 0.5
+    learn_rule_coef: float = 0.1  # 規則で決まる場面の、押し引きの正解の損失の重み
+    learn_draw_max_shanten: int = -1  # 1枚引いて変わる範囲を数える手の向聴数の上限（−1 なら絞らない）
+    learn_eval_games: int = 256  # 学習中の評価の対局の数（東風戦・半荘戦のそれぞれ）
+    learn_eval_every: int = 10  # 評価の間隔（更新の回数）
+    cycle_rebuild_every: int = 50  # 読みのモデルを作り直す間隔（更新の回数）
+    cycle_record_games: int = 400  # 作り直しの前に打つ、牌譜を作る対局の数
+    cycle_value_warmup_max: int = 10  # 作り直しの後に、価値だけを学ばせる回数の上限
+
     # --- 段階2：対局の長さの混ぜ方（3つの割合の合計が1でなくてもよい。比で使う） ---
     # 東風戦・半荘戦の割合が両方0なら、`game_mode` の1つの長さだけで打つ（段階1）。
     mix_single: float = 1.0  # 1局だけの対局の割合

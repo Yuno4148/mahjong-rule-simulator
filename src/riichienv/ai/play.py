@@ -1,0 +1,298 @@
+"""本番のモデルの打ち手で、対局をいくつも同時に進める（学習のデータ集め・評価・牌譜を作る対局で共通）。
+
+`play(tables, brains, analysis, ...)` は、卓（`TableSpec`）の並びを、同時に `n_envs` 卓ずつ最後まで打つ。
+判断の場面は、卓をまたいで世代ごとにまとめ、1回で網に通す。
+
+- アガれるときは、規則で必ずアガる。選べる行動が1つしかない場面は、網に通さない。
+- 全ツッパの機械の席（`MACHINE`）は、本体の `zentsuppa_action` で打つ。
+- 局の始まりに、局の分析モデルで、4人の成績の見込みを出す（`outlook`）。局の終わりの値（次の局の始まりの見込み。
+  対局が終わったときは、成績の式の確定の値）との差が、局の成績（`round_gain`）。
+- 結果ごとの表（`agent.outcome_tokens`）は、点数と供託が変わったとき（局の始まりとリーチの成立）だけ作り直す。
+- 最新の重み（`LATEST`）の席の判断の場面は、`keep` のとき局ごとの `Segment` にまとめて返す（学習のデータ）。
+- `recorder` を渡すと、対局の記録（record.py）を残す。判断の場面ごとに、押し引きの決定と選んだ確率を
+  `extra` に付ける。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+import torch
+
+from riichienv import ActionType, RiichiEnv
+
+from . import agent as ag
+from .analysis import AnalysisModel
+from .inputs import Scene, scene_of
+from .payoff import game_length, payoff
+from .record import RecordWriter
+from .round_table import outcome_table, outlook
+from .seating import LATEST, MACHINE, SeatKind
+
+WINS = (ActionType.TSUMO, ActionType.RON)
+
+
+@dataclass
+class TableSpec:
+    """1つの卓：山の seed、対局の長さ（`4p-east` か `4p-half`）、学ぶ側の席、局ごとの4席の打ち手。"""
+
+    seed: int
+    game_mode: str
+    learner: int
+    seats: Callable[[int], tuple[SeatKind, ...]]  # 局の通し番号 → 4席の打ち手
+    start: dict | None = None  # 始まりの点数状況（本体の reset の引数。None なら対局の最初から）
+
+
+@dataclass
+class Step:
+    """最新の重みの席の、判断の場面1つ（学習のデータ）。"""
+
+    scene: Scene
+    groups: np.ndarray
+    choice: ag.Choice
+
+
+@dataclass
+class Segment:
+    """最新の重みの席の、局1つぶんの判断の場面と、局の成績。"""
+
+    steps: list[Step]
+    reward: float
+    seat: int
+    seed: int
+
+
+@dataclass
+class Result:
+    """卓1つの結果。"""
+
+    seed: int
+    game_mode: str
+    learner: int
+    payoff: list[float]
+    ranks: list[int]
+    scores: list[int]
+    kyokus: int
+    win: int = 0  # learner がアガった局の数
+    deal_in: int = 0  # learner が放銃した局の数
+    riichi: int = 0  # learner がリーチした局の数
+    calls: int = 0  # learner が鳴いた回数
+    goals: list[int] = field(default_factory=lambda: [0, 0, 0])  # learner の取りに行くものの数
+
+
+class _Table:
+    def __init__(self, spec: TableSpec, rule: str, recorder: RecordWriter | None, seed_rng: int):
+        self.spec = spec
+        self.rule = rule
+        self.env = RiichiEnv(game_mode=spec.game_mode, seed=spec.seed, rule=rule)
+        self.obs = self.env.reset(**(spec.start or {}))
+        self.rec = recorder.open_game(spec.seed, spec.game_mode, rule) if recorder else None
+        if self.rec and spec.start:
+            self.rec.rec["start"] = spec.start
+        self.rng = np.random.default_rng([seed_rng, spec.seed])
+        self.length = game_length(spec.game_mode)
+        self.kyoku_no = -1
+        self.pending: dict[int, int] = {}  # 席 → 2歩目に切る牌
+        self.log_pos = 0
+        self.result = Result(spec.seed, spec.game_mode, spec.learner, [], [], [], 0)
+
+    def key(self):
+        e = self.env
+        return (e.kyoku_idx, e.round_wind, e.oya, e.honba)
+
+    def start_kyoku(self, analysis, device):
+        e = self.env
+        self.kyoku_no += 1
+        self.kinds = self.spec.seats(self.kyoku_no)
+        if self.rec:
+            self.rec.kyoku(self.kinds)
+        self._key = self.key()
+        _, self.start_value = outlook(
+            analysis, list(e.scores()), e.oya, e.round_wind, e.honba, e.riichi_sticks, self.length, self.rule, device
+        )
+        self.table_key = None
+        self.groups: dict[int, np.ndarray] = {}
+        self.noise = {s: ag.KyokuNoise.draw(self.rng) for s in range(4)}
+        self.steps: dict[int, list[Step]] = {s: [] for s in range(4) if self.kinds[s] == LATEST}
+
+    def groups_for(self, seat: int, analysis, device) -> np.ndarray:
+        e = self.env
+        key = (tuple(e.scores()), e.riichi_sticks)
+        if key != self.table_key:
+            self.table_key = key
+            self.table = outcome_table(
+                analysis,
+                list(e.scores()),
+                e.oya,
+                e.round_wind,
+                e.honba,
+                e.riichi_sticks,
+                self.length,
+                self.rule,
+                device,
+            )
+            self.groups = {}
+        if seat not in self.groups:
+            self.groups[seat] = ag.outcome_tokens(self.table, seat)
+        return self.groups[seat]
+
+    def end_kyoku(self, analysis, device, keep: bool) -> list[Segment]:
+        e = self.env
+        if e.done():
+            end_value = np.array(payoff(e, self.rule, self.spec.game_mode))
+        else:
+            _, end_value = outlook(
+                analysis,
+                list(e.scores()),
+                e.oya,
+                e.round_wind,
+                e.honba,
+                e.riichi_sticks,
+                self.length,
+                self.rule,
+                device,
+            )
+        gain = end_value - self.start_value
+        log = e.mjai_log
+        events = log[self.log_pos :]
+        self.log_pos = len(log)
+        me = self.spec.learner
+        r = self.result
+        r.kyokus += 1
+        for ev in events:
+            if ev["type"] == "hora":
+                r.win += int(ev["actor"] == me)
+                r.deal_in += int(ev["actor"] != me and ev["target"] == me)
+            elif ev["type"] == "reach_accepted":
+                r.riichi += int(ev["actor"] == me)
+            elif ev["type"] in ("chi", "pon", "daiminkan"):
+                r.calls += int(ev["actor"] == me)
+        out = []
+        if keep:
+            for s, steps in self.steps.items():
+                if steps:
+                    out.append(Segment(steps, float(gain[s]), s, self.spec.seed))
+        return out
+
+
+def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める）を1か所で読めるようにする
+    specs: list[TableSpec],
+    brains: dict[SeatKind, ag.Brain],
+    analysis: AnalysisModel,
+    rule: str,
+    device,
+    n_envs: int,
+    greedy: bool = False,
+    keep: bool = True,
+    recorder: RecordWriter | None = None,
+    seed_rng: int = 0,
+    on_segment: Callable[[Segment], None] | None = None,
+    draw_max_shanten: int | None = None,
+) -> list[Result]:
+    """卓 `specs` を最後まで打つ。結果を返す（最新の重みの席の局ごとのデータは `on_segment` に渡す）。"""
+    todo = list(specs)
+    live: list[_Table] = []
+    results: list[Result] = []
+    for b in brains.values():
+        b.eval()
+    while todo or live:
+        while todo and len(live) < n_envs:
+            t = _Table(todo.pop(0), rule, recorder, seed_rng)
+            t.start_kyoku(analysis, device)
+            live.append(t)
+        # 判断の場面を集める
+        asks: dict[SeatKind, list[tuple[_Table, int, Scene, dict]]] = {}
+        actions: dict[int, dict[int, object]] = {}
+        for ti, t in enumerate(live):
+            acts = {}
+            for pid in sorted(t.obs):
+                o = t.obs[pid]
+                legal = o.legal_actions()
+                if not legal:
+                    continue
+                win = next((a for a in legal if a.action_type in WINS), None)
+                if win is not None:
+                    acts[pid] = win
+                    continue
+                if pid in t.pending and any(a.action_type == ActionType.DISCARD for a in legal):
+                    tile = t.pending.pop(pid)
+                    acts[pid] = next(
+                        (a for a in legal if a.action_type == ActionType.DISCARD and a.tile == tile),
+                        next(a for a in legal if a.action_type == ActionType.DISCARD),
+                    )
+                    continue
+                t.pending.pop(pid, None)
+                if len(legal) == 1:
+                    acts[pid] = legal[0]
+                    continue
+                kind = t.kinds[pid]
+                if kind == MACHINE:
+                    acts[pid] = t.env.zentsuppa_action(o)
+                    continue
+                scene, info = scene_of(t.env, o, draw_max_shanten)
+                asks.setdefault(kind, []).append((t, pid, scene, info))
+            actions[ti] = acts
+        index = {id(t): ti for ti, t in enumerate(live)}
+        for kind, items in asks.items():
+            groups = [t.groups_for(pid, analysis, device) for t, pid, _, _ in items]
+            noises = [t.noise[pid] for t, pid, _, _ in items]
+            choices = ag.choose(brains[kind], [x[2] for x in items], groups, noises, device, greedy)
+            for (t, pid, scene, info), g, c in zip(items, groups, choices):
+                first, second = info["first"][c.action], info["second"][c.action]
+                legal = {
+                    (int(a.action_type), a.tile, tuple(sorted(a.consume_tiles))): a for a in t.obs[pid].legal_actions()
+                }
+                act = legal[(int(first.action_type), first.tile, tuple(sorted(first.consume_tiles)))]
+                actions[index[id(t)]][pid] = act
+                if second is not None:
+                    t.pending[pid] = second
+                if pid == t.spec.learner:
+                    t.result.goals[c.goal] += 1
+                if kind == LATEST and keep:
+                    t.steps[pid].append(Step(scene, g, c))
+                if t.rec:
+                    t.rec.extra(
+                        pid,
+                        {
+                            "goal": c.goal,
+                            "tol": [int(v) for v in c.tol],
+                            "floor": c.floor,
+                            "p": float(np.exp(c.logp_action)),
+                        },
+                    )
+        # 進める
+        nxt = []
+        for ti, t in enumerate(live):
+            if t.rec:
+                t.rec.step(actions[ti], t.env.rule.aka_dora)
+            t.obs = t.env.step(actions[ti])
+            if t.env.done() or t.key() != t._key:
+                for seg in t.end_kyoku(analysis, device, keep and not greedy):
+                    if on_segment:
+                        on_segment(seg)
+                if t.env.done():
+                    r = t.result
+                    r.payoff = payoff(t.env, rule, t.spec.game_mode)
+                    r.ranks = [int(x) for x in t.env.ranks()]
+                    r.scores = list(t.env.scores())
+                    if t.rec:
+                        t.rec.finish(t.env, rule)
+                    results.append(r)
+                    continue
+                t.start_kyoku(analysis, device)
+            nxt.append(t)
+        live = nxt
+    return results
+
+
+@torch.no_grad()
+def eval_tables(seed: int, games: int, game_mode: str) -> list[TableSpec]:
+    """評価と目標の判定の卓：学ぶ側1人（席を回す）と、全ツッパの機械3人。"""
+
+    def seats_of(learner: int):
+        kinds = tuple(LATEST if s == learner else MACHINE for s in range(4))
+        return lambda _k: kinds
+
+    return [TableSpec(seed + i, game_mode, i % 4, seats_of(i % 4)) for i in range(games)]

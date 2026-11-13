@@ -22,6 +22,9 @@ KINDS = ("round", "players", "discards", "melds", "kinds", "cand")
 DIMS = {k: LAYOUT[k]["dim"] for k in KINDS}
 BLOCK_DIM: int = LAYOUT["blocks"]
 
+# 点数状況のまとまり（行動の網には渡さない）。
+SITUATION_DROP = frozenset({"round.situation", "players.conditions", "cand.riichi_conditions"})
+
 # 候補の行動の種類（本体の `CandKind`）。
 DISCARD, RIICHI, ANKAN, KAKAN, KYUSHU, PASS, CHI, PON, DAIMINKAN = range(9)
 
@@ -77,7 +80,7 @@ def drop_mask(drop) -> dict[str, np.ndarray]:
 
 
 def _pad(rows: list[np.ndarray], dim: int, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
-    n = max(1, max(len(r) for r in rows))
+    n = max([1, *(len(r) for r in rows)])
     out = np.zeros((len(rows), n, dim), dtype=dtype)
     mask = np.zeros((len(rows), n), dtype=bool)
     for i, r in enumerate(rows):
@@ -112,3 +115,17 @@ def scene_of(env, obs, draw_max_shanten: int | None = None) -> tuple[Scene, dict
     """対局 `env` の観測 `obs` の場面と、候補の行動（`cand_first`・`cand_second`）を持つ辞書。"""
     d = env.ai_inputs(obs, draw_max_shanten)
     return Scene.from_dict(d), {"first": d["cand_first"], "second": d["cand_second"], "kinds": d["cand_kinds"]}
+
+
+def without(x: dict[str, torch.Tensor], drop) -> dict[str, torch.Tensor]:
+    """テンソルの辞書 `x` の、まとまり `drop`（「種類.名前」の集合）の範囲を0にした写し。"""
+    out = dict(x)
+    for kind in KINDS:
+        names = {d.split(".", 1)[1] for d in drop if d.startswith(kind + ".")}
+        sls = group_slices(kind, names)
+        if sls:
+            v = out[kind].clone()
+            for sl in sls:
+                v[..., sl] = 0.0
+            out[kind] = v
+    return out

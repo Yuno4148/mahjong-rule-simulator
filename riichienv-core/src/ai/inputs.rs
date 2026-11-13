@@ -512,15 +512,24 @@ fn raw_candidates(base: &CandidateBase) -> Vec<Raw> {
         .iter()
         .find(|a| a.action_type == ActionType::KyushuKyuhai)
     {
+        // 九種九牌は手を崩さずに流す。手の値は、引いた牌を除いた13枚で数える。
+        let drawn: Vec<u8> = base
+            .obs
+            .drawn_tile
+            .or(base.hand.last().copied())
+            .into_iter()
+            .collect();
+        let hand = crate::ai::candidates::remove_tiles(&base.hand, &drawn);
+        let state = base.hand_state(&hand, &base.melds);
         out.push(Raw {
             cand: Candidate {
                 kind: CandKind::Kyushu,
                 first: a.clone(),
                 second: None,
             },
-            hand: base.hand.clone(),
+            hand,
             melds: base.melds.clone(),
-            state: base.hand_state(&base.hand, &base.melds),
+            state,
             discarded: None,
             tsumogiri: false,
             called: None,

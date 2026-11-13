@@ -148,7 +148,7 @@ def replay(record: dict) -> Iterator[ReplayStep]:
     終了時の点数・順位・成績が記録と一致するかを確かめる（合わなければ `ReplayError`）。
     """
     env = RiichiEnv(game_mode=record["game_mode"], seed=record["seed"], rule=record["rule"])
-    obs = env.reset()
+    obs = env.reset(**(record.get("start") or {}))
     red = env.rule.aka_dora
     for i, step in enumerate(record["steps"]):
         if env.done():

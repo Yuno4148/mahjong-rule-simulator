@@ -1,0 +1,641 @@
+"""読みのモデル（相手の読み・手の進行の読み）の、正解の作り方と学ばせ方。
+
+対局の記録（`RUN/records/`）を再生し、判断の場面ごとに、入力（`inputs.Scene`）と正解を作る。正解は、本体の
+`ai_truth`（見えない情報を読む。正解を作るときだけ呼ぶ）と、その局のこの後の実際から作る。
+
+- 相手の読み（4つの席すべての判断の場面。全ツッパの機械の席も「自分」として使う）：
+  - テンパイまでの遠さ（相手の本当の向聴数：テンパイ・一向聴・二向聴以上）
+  - 待ち（いま、その牌を切ったら、その相手にロンされるか）
+  - ロンされたときの点数の段（ロンできる牌だけ。自分がツモった後の場面は一発を含め、他家が捨てた後の場面は含めない）
+  - ツモられたときの点数の段（待ちの牌ごとのツモの段を、山に残っている枚数で重み付けした分布）
+  - 手の中の濃淡（相手3人の手牌の、種類ごとの枚数と「それ以外」）
+  - 押し引きの様子（その相手の、この後の最初の打牌で、向聴数が増えたか。3人全員に安全な牌を切ったか。
+    リーチしている相手と、次の打牌がない相手は学ばない。安全な牌を切ったかは、その相手の手に、安全な牌と
+    そうでない牌の両方があったときだけ学ぶ）
+- 手の進行の読み（モデルで打った席の、選んだ候補だけ。確率どおりに選んだ対局の記録だけを使う）：
+  テンパイまでの進み、鳴く回数、リーチするか、最初のテンパイの形、局の終わり方、途中で降りたか、アガった巡目、
+  アガったときの点数の段。役は、本体の記録に役が残らないので、まだ学ばない（損失をかけない）。
+
+データは、`RUN/reads/` に、対局のまとまりごとのファイル（pickle）で置く。記録が増えていなければ作り直さない。
+学習用と確かめ用は、対局の単位で分ける。
+
+    python -m riichienv.ai.reads --run RUN [--resume] [--max-games N] [設定 --名前 値]
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import pickle
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from torch import nn
+
+from riichienv import ActionType
+
+from . import nets
+from .agent import Brain
+from .checkpoint import resolve_device
+from .config import AiConfig, add_config_arguments, config_from_args
+from .inputs import PASS, RIICHI, Scene, batch, scene_of
+from .record import read_records, replay
+
+WINS = (ActionType.TSUMO, ActionType.RON)
+CALLS = (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
+DATA_VERSION = 1
+
+
+def _key(a) -> tuple:
+    return (int(a.action_type), a.tile, tuple(sorted(a.consume_tiles)))
+
+
+def _kind(a) -> tuple:
+    return (int(a.action_type), None if a.tile is None else a.tile // 4)
+
+
+def _u8(b) -> np.ndarray:
+    return np.frombuffer(b, np.uint8)
+
+
+def _i16(b) -> np.ndarray:
+    return np.frombuffer(b, "<i2")
+
+
+@dataclass
+class Truth:
+    """1つの歩の、本体の `ai_truth`（席ごと）。"""
+
+    shanten: np.ndarray  # (4,)
+    hand: np.ndarray  # (4, 34)
+    ron: np.ndarray  # (4, 34) bool
+    ron_tier: np.ndarray  # (4, 34)
+    ron_tier_no_ippatsu: np.ndarray  # (4, 34)
+    tsumo_tier: np.ndarray  # (4, 34)
+    wall: np.ndarray  # (34,)
+    safe: np.ndarray  # (4,)
+    unsafe: np.ndarray  # (4,)
+
+    @classmethod
+    def of(cls, env) -> Truth:
+        d = env.ai_truth()
+        return cls(
+            np.array(d["shanten"]),
+            _u8(d["hand_counts"]).reshape(4, 34),
+            _u8(d["ron"]).reshape(4, 34) > 0,
+            _i16(d["ron_tier"]).reshape(4, 34),
+            _i16(d["ron_tier_no_ippatsu"]).reshape(4, 34),
+            _i16(d["tsumo_tier"]).reshape(4, 34),
+            _u8(d["wall_counts"]),
+            np.array(d["safe_tiles"]),
+            np.array(d["unsafe_tiles"]),
+        )
+
+
+def _end_kind(events: list[dict], seat: int, tenpai_at_end: bool) -> int:
+    """局の終わり方（nets.END_KINDS の並び）。`tenpai_at_end` は、局の最後の歩でテンパイだったか。"""
+    horas = [e for e in events if e["type"] == "hora"]
+    if horas:
+        for e in horas:
+            if e["actor"] == seat:
+                return 0 if e.get("tsumo") else 1
+        if any(e["target"] == seat and e["actor"] != seat for e in horas):
+            return 4
+        return 5 if horas[0].get("tsumo") else 6
+    draws = [e for e in events if e["type"] == "ryukyoku"]
+    if draws and draws[0].get("reason") in ("exhaustive_draw", "nagashimangan"):
+        return 2 if tenpai_at_end else 3
+    return 7
+
+
+@dataclass
+class Point:
+    """再生の1歩：その歩の観測で、判断する席（場面と候補）と、渡した行動と、その時の正解。"""
+
+    index: int
+    scenes: dict[int, tuple[Scene, dict]]
+    actions: dict[int, object]
+    truth: Truth
+    kyoku: int
+
+
+def _replay_points(record: dict, draw_max_shanten) -> tuple[list[Point], list[list[dict]]]:
+    """記録を再生して、歩ごとの場面と正解、局ごとの本体の記録を返す。"""
+    points: list[Point] = []
+    kyoku_events: list[list[dict]] = []
+    kyoku = -1
+    pos = 0
+    pending: set[int] = set()
+    for st in replay(record):
+        env = st.env
+        log = env.mjai_log
+        starts = [i for i, e in enumerate(log) if e["type"] == "start_kyoku"]
+        if len(starts) - 1 != kyoku:
+            if kyoku >= 0:
+                kyoku_events.append(log[pos : starts[-1]])
+            kyoku = len(starts) - 1
+            pos = starts[-1]
+        scenes = {}
+        for pid, act in st.actions.items():
+            o = st.obs[pid]
+            legal = o.legal_actions()
+            if len(legal) <= 1 or any(a.action_type in WINS for a in legal):
+                continue
+            if pid in pending and act.action_type == ActionType.DISCARD:
+                pending.discard(pid)
+                continue
+            scenes[pid] = scene_of(env, o, draw_max_shanten)
+            if act.action_type in (ActionType.RIICHI, ActionType.CHI, ActionType.PON):
+                pending.add(pid)
+        points.append(Point(st.index, scenes, dict(st.actions), Truth.of(env), kyoku))
+    return points, kyoku_events
+
+
+def _next_discards(points: list[Point]) -> dict[int, list[tuple[int, int, int]]]:
+    """席ごとの打牌：(歩の番号, 打牌の前の向聴数（14枚）, 切った後の向聴数)。"""
+    out: dict[int, list] = {s: [] for s in range(4)}
+    for i, p in enumerate(points):
+        for s, a in p.actions.items():
+            if a.action_type == ActionType.DISCARD and i + 1 < len(points):
+                out[s].append((i, int(p.truth.shanten[s]), int(points[i + 1].truth.shanten[s])))
+    return out
+
+
+def _chosen(info: dict, act, later) -> int | None:
+    """記録の行動（と、そのあとに切った牌 `later`）にあたる候補の番号。"""
+    first, second = info["first"], info["second"]
+    kinds = list(info["kinds"])
+    for i, f in enumerate(first):
+        if _key(f) == _key(act) and (second[i] is None or later is None or second[i] // 4 == later // 4):
+            if kinds[i] == RIICHI and later is None:
+                continue
+            return i
+    for i, f in enumerate(first):
+        if _kind(f) == _kind(act) and (second[i] is None or later is None or second[i] // 4 == later // 4):
+            return i
+    return None
+
+
+def game_samples(record: dict, opp_cap: int, rng: np.random.Generator, draw_max_shanten=None):
+    """記録1件から、相手の読みと手の進行の読みのデータを作る。"""
+    points, kyoku_events = _replay_points(record, draw_max_shanten)
+    discards = _next_discards(points)
+    seats_of = {k["step"]: k["seats"] for k in record["kyokus"]}
+    kyoku_starts = sorted(seats_of)
+    opp_out, prog_out = [], []
+    # 局ごとの最後の歩
+    kyoku_last: dict[int, int] = {}
+    for i, p in enumerate(points):
+        kyoku_last[p.kyoku] = i
+    candidates = [(i, s) for i, p in enumerate(points) for s in p.scenes]
+    pick = (
+        set(map(tuple, rng.permutation(np.array(candidates, dtype=np.int64))[:opp_cap].tolist()))
+        if candidates
+        else set()
+    )
+    for i, p in enumerate(points):
+        kinds_now = seats_of[max(k for k in kyoku_starts if k <= p.index)]
+        events = kyoku_events[p.kyoku] if p.kyoku < len(kyoku_events) else []
+        for me, (scene, info) in p.scenes.items():
+            if (i, me) in pick:
+                opp_out.append(_opp_sample(scene, info, p, points, discards, me, i))
+            if kinds_now[me] != "machine":
+                s = _prog_sample(scene, info, p, points, discards, me, i, kyoku_last[p.kyoku], events, record)
+                if s is not None:
+                    prog_out.append(s)
+    return opp_out, prog_out
+
+
+def _opp_sample(scene, info, p: Point, points, discards, me: int, i: int) -> dict:
+    tr = p.truth
+    own_turn = not (scene.cand_kinds == PASS).any()
+    opps = [(me + o) % 4 for o in (1, 2, 3)]
+    tenpai = np.array([min(max(int(tr.shanten[o]), 0), 2) for o in opps])
+    wait = np.stack([tr.ron[o] for o in opps])
+    tiers = tr.ron_tier if own_turn else tr.ron_tier_no_ippatsu
+    ron_tier = np.stack([np.where(tr.ron[o], np.minimum(tiers[o], nets.TIERS - 1), -1) for o in opps])
+    tsumo = np.zeros((3, nets.TIERS), np.float32)
+    for j, o in enumerate(opps):
+        for k in range(34):
+            if tr.tsumo_tier[o, k] >= 0 and tr.wall[k] > 0:
+                tsumo[j, min(int(tr.tsumo_tier[o, k]), nets.TIERS - 1)] += tr.wall[k]
+    tsumo_mask = tsumo.sum(1) > 0
+    tsumo = tsumo / np.maximum(tsumo.sum(1, keepdims=True), 1)
+    unseen = np.round(scene.kinds[:, 36].astype(np.float32) * 4).astype(np.int64)
+    dens = np.zeros((34, 4), np.float32)
+    for j, o in enumerate(opps):
+        dens[:, j] = tr.hand[o]
+    dens[:, 3] = np.maximum(unseen - dens[:, :3].sum(1), 0)
+    push = np.zeros((3, 2), np.float32)
+    push_mask = np.zeros((3, 2), bool)
+    for j, o in enumerate(opps):
+        if bool(scene.players[j + 1, 10] > 0.5):  # リーチしている
+            continue
+        nxt = next((d for d in discards[o] if d[0] >= i), None)
+        if nxt is None:
+            continue
+        step, before, after = nxt
+        push[j, 0] = float(after > before)
+        push_mask[j, 0] = True
+        q = points[step]
+        if q.truth.safe[o] > 0 and q.truth.unsafe[o] > 0:
+            nth = sum(1 for d in discards[o] if d[0] < step)
+            safe = _discard_safe(points, step, o, nth)
+            if safe is not None:
+                push[j, 1] = float(safe)
+                push_mask[j, 1] = True
+    return {
+        "scene": _half(scene),
+        "tenpai": tenpai,
+        "wait": wait,
+        "ron_tier": ron_tier,
+        "tsumo": tsumo,
+        "tsumo_mask": tsumo_mask,
+        "density": dens,
+        "push": push,
+        "push_mask": push_mask,
+    }
+
+
+def _discard_safe(points: list[Point], step: int, seat: int, nth: int) -> bool | None:
+    """席 `seat` の `nth` 番目（0から）の打牌（歩 `step`）が、切った時点で3人全員に安全だったか。
+
+    その後の最初の判断の場面の、捨て牌のトークンの「相手が切った牌の危険」（全員に見えている情報だけで数えた値）
+    で見る。場面がなければ None。
+    """
+    for q in points[step + 1 :]:
+        for viewer, (scene, _) in q.scenes.items():
+            rel = (seat - viewer) % 4
+            for r in scene.discards:
+                if int(np.argmax(r[:4])) == rel and round(float(r[39]) * 24) == nth:
+                    return bool(np.all(r[45:65] == 0))
+            return None
+    return None
+
+
+def _prog_sample(scene, info, p: Point, points, discards, me, i, last, events, record) -> dict | None:
+    act = p.actions[me]
+    later = None
+    if act.action_type in (ActionType.RIICHI, ActionType.CHI, ActionType.PON):
+        for q in points[i + 1 : last + 1]:
+            a = q.actions.get(me)
+            if a is not None and a.action_type == ActionType.DISCARD:
+                later = a.tile
+                break
+    c = _chosen(info, act, later)
+    if c is None:
+        return None
+    mine = [d for d in discards[me] if i <= d[0] <= last]
+    tenpai_turn = next((n for n, d in enumerate(mine) if d[2] == 0), None)
+    calls = sum(1 for q in points[i : last + 1] if (a := q.actions.get(me)) is not None and a.action_type in CALLS)
+    riichi = bool(scene.players[0, 10] > 0.5) or any(
+        (a := q.actions.get(me)) is not None and a.action_type == ActionType.RIICHI for q in points[i : last + 1]
+    )
+    end = _end_kind(events, me, int(points[last].truth.shanten[me]) == 0)
+    folded = any(d[2] > d[1] for d in mine)
+    win_turn, win_tier = -1, -1
+    for n, q in enumerate(points[i : last + 1]):
+        a = q.actions.get(me)
+        if a is not None and a.action_type in WINS:
+            win_turn = nets.turn_bin(sum(1 for d in mine if d[0] < i + n))
+            k = (a.tile // 4) if a.tile is not None else None
+            if a.action_type == ActionType.RON and k is not None:
+                win_tier = int(q.truth.ron_tier[me, k])
+            elif k is not None and i + n - 1 >= 0:
+                win_tier = int(points[i + n - 1].truth.tsumo_tier[me, k])
+            break
+    good, wait_kinds = -1, -1
+    if tenpai_turn is not None:
+        step = mine[tenpai_turn][0]
+        if step + 1 < len(points):
+            tr = points[step + 1].truth
+            waits = np.flatnonzero(tr.ron[me] | (tr.tsumo_tier[me] >= 0))
+            if len(waits):
+                good = int(sum(4 - tr.hand[me, k] for k in waits) >= 6)
+                wait_kinds = min(len(waits), 3) - 1
+    extra = record.get("extra", {}).get(f"{p.index}:{me}", {})
+    return {
+        "scene": _half(scene),
+        "chosen": c,
+        "p": float(extra.get("p", -1.0)),
+        "tenpai_turn": nets.turn_bin(tenpai_turn),
+        "calls": min(calls, 3),
+        "riichi": float(riichi),
+        "good": good,
+        "wait_kinds": wait_kinds,
+        "end": end,
+        "folded": float(folded),
+        "win_turn": win_turn,
+        "win_tier": min(win_tier, nets.TIERS - 1) if win_tier >= 0 else -1,
+    }
+
+
+def _half(s: Scene) -> Scene:
+    h = lambda a: a.astype(np.float16)  # noqa: E731
+    return Scene(h(s.round), h(s.players), h(s.discards), h(s.melds), h(s.kinds), h(s.cand), s.blocks, s.cand_kinds)
+
+
+def _full(s: Scene) -> Scene:
+    f = lambda a: a.astype(np.float32)  # noqa: E731
+    return Scene(f(s.round), f(s.players), f(s.discards), f(s.melds), f(s.kinds), f(s.cand), s.blocks, s.cand_kinds)
+
+
+# ---- データ ----
+
+
+def record_files(run: str) -> list[str]:
+    return sorted(glob.glob(os.path.join(run, "records", "records_*.jsonl.gz")))
+
+
+def build_data(run: str, cfg: AiConfig, max_games: int | None = None, log=print) -> dict:
+    """記録から、読みのモデルのデータを作る。記録の対局の数が変わっていなければ、作り直さない。"""
+    folder = os.path.join(run, "reads")
+    meta_path = os.path.join(folder, "meta.json")
+    files = record_files(run)
+    total = sum(1 for f in files for _ in read_records(f))
+    if max_games is not None:
+        total = min(total, max_games)
+    if os.path.exists(meta_path):
+        meta = json.load(open(meta_path))
+        if meta.get("games") == total and meta.get("version") == DATA_VERSION:
+            return meta
+    os.makedirs(folder, exist_ok=True)
+    for old in glob.glob(os.path.join(folder, "shard_*.pkl")):
+        os.remove(old)
+    rng = np.random.default_rng(cfg.reads_seed)
+    shard, n_shard, games = {"opp": [], "prog": [], "games": []}, 0, 0
+    val_games = 0
+
+    def flush():
+        nonlocal shard, n_shard
+        if shard["games"]:
+            with open(os.path.join(folder, f"shard_{n_shard:05d}.pkl"), "wb") as f:
+                pickle.dump(shard, f, protocol=pickle.HIGHEST_PROTOCOL)
+            n_shard += 1
+        shard = {"opp": [], "prog": [], "games": []}
+
+    for path in files:
+        for rec in read_records(path):
+            if games >= total:
+                break
+            val = np.random.default_rng([cfg.reads_seed, rec["seed"]]).random() < cfg.reads_val_ratio
+            val_games += int(val)
+            opp, prog = game_samples(rec, cfg.reads_opp_per_game, rng)
+            for s in opp:
+                s["val"] = val
+            for s in prog:
+                s["val"] = val
+            shard["opp"] += opp
+            shard["prog"] += prog
+            shard["games"].append(rec["seed"])
+            games += 1
+            if len(shard["games"]) >= cfg.reads_games_per_shard:
+                flush()
+            if games % 50 == 0:
+                log(f"読みのデータ：{games}/{total} 対局")
+    flush()
+    meta = {"version": DATA_VERSION, "games": games, "shards": n_shard, "val_games": val_games}
+    json.dump(meta, open(meta_path, "w"))
+    return meta
+
+
+def shards(run: str):
+    for path in sorted(glob.glob(os.path.join(run, "reads", "shard_*.pkl"))):
+        with open(path, "rb") as f:
+            yield pickle.load(f)
+
+
+# ---- 損失 ----
+
+
+def _ce(logits, target, mask=None):
+    loss = nn.functional.cross_entropy(
+        logits.reshape(-1, logits.shape[-1]), target.reshape(-1).clamp_min(0), reduction="none"
+    )
+    m = (target.reshape(-1) >= 0).float() if mask is None else mask.reshape(-1).float()
+    return (loss * m).sum() / m.sum().clamp_min(1.0)
+
+
+def _bce(logits, target, mask):
+    loss = nn.functional.binary_cross_entropy_with_logits(logits, target, reduction="none")
+    m = mask.float()
+    return (loss * m).sum() / m.sum().clamp_min(1.0)
+
+
+def opp_loss(out: dict, y: dict, w: dict) -> tuple[torch.Tensor, dict]:
+    """相手の読みの損失（出力ごとに、損失をかけた要素の数で割ってから重みをかける）。"""
+    parts = {
+        "tenpai": _ce(out["tenpai"], y["tenpai"]),
+        "wait": _bce(out["wait"], y["wait"].float(), torch.ones_like(y["wait"])),
+        "ron": _ce(out["ron"], y["ron_tier"]),
+        "tsumo": (-(y["tsumo"] * torch.log_softmax(out["tsumo"], -1)).sum(-1) * y["tsumo_mask"]).sum()
+        / y["tsumo_mask"].sum().clamp_min(1),
+        "push": _bce(out["push"], y["push"], y["push_mask"]),
+    }
+    dens = y["density"]
+    total = dens.sum((1, 2)).clamp_min(1.0)
+    if w.get("density_after", True):
+        p = out["density"] / out["density"].sum(-1, keepdim=True).clamp_min(1e-6)
+        parts["density"] = (-(dens * torch.log(p.clamp_min(1e-6))).sum((1, 2)) / total).mean()
+    else:
+        parts["density"] = (-(dens * torch.log_softmax(out["alloc"], -1)).sum((1, 2)) / total).mean()
+    loss = sum(w.get(k, 1.0) * v for k, v in parts.items())
+    return loss, {k: float(v.detach()) for k, v in parts.items()}
+
+
+def prog_loss(out: dict, y: dict, c: torch.Tensor) -> tuple[torch.Tensor, dict]:
+    """手の進行の読みの損失（選んだ候補だけ）。"""
+    pick = lambda v: v[torch.arange(len(c)), c]  # noqa: E731
+    parts = {
+        "tenpai_turn": _ce(pick(out["tenpai_turn"]), y["tenpai_turn"]),
+        "calls": _ce(pick(out["calls"]), y["calls"]),
+        "riichi": _bce(pick(out["riichi"]), y["riichi"], torch.ones_like(y["riichi"])),
+        "good": _bce(pick(out["good"]), y["good"].clamp_min(0).float(), y["good"] >= 0),
+        "wait_kinds": _ce(pick(out["wait_kinds"]), y["wait_kinds"]),
+        "end": _ce(pick(out["end"]), y["end"]),
+        "folded": _bce(pick(out["folded"]), y["folded"], torch.ones_like(y["folded"])),
+        "win_turn": _ce(pick(out["win_turn"]), y["win_turn"]),
+        "win_tier": _ce(pick(out["win_tier"]), y["win_tier"]),
+    }
+    loss = sum(parts.values())
+    return loss, {k: float(v.detach()) for k, v in parts.items()}
+
+
+def _stack(samples, key, dtype=None):
+    a = np.stack([s[key] for s in samples])
+    return torch.from_numpy(a if dtype is None else a.astype(dtype))
+
+
+def opp_targets(samples, device) -> dict:
+    y = {
+        "tenpai": _stack(samples, "tenpai", np.int64),
+        "wait": _stack(samples, "wait"),
+        "ron_tier": _stack(samples, "ron_tier", np.int64),
+        "tsumo": _stack(samples, "tsumo", np.float32),
+        "tsumo_mask": _stack(samples, "tsumo_mask", np.float32),
+        "density": _stack(samples, "density", np.float32),
+        "push": _stack(samples, "push", np.float32),
+        "push_mask": _stack(samples, "push_mask"),
+    }
+    return {k: v.to(device) for k, v in y.items()}
+
+
+def prog_targets(samples, device) -> dict:
+    ints = ("tenpai_turn", "calls", "good", "wait_kinds", "end", "win_turn", "win_tier")
+    y = {k: torch.tensor([s[k] for s in samples], dtype=torch.int64) for k in ints}
+    for k in ("riichi", "folded"):
+        y[k] = torch.tensor([s[k] for s in samples], dtype=torch.float32)
+    return {k: v.to(device) for k, v in y.items()}
+
+
+def _batches(items, size, rng):
+    order = rng.permutation(len(items))
+    for i in range(0, len(order), size):
+        yield [items[j] for j in order[i : i + size]]
+
+
+def fit_reads(brain: Brain, run: str, cfg: AiConfig, device, log=print) -> dict:
+    """相手の読み → 手の進行の読みの順に学ばせ、確かめの値を返す。"""
+    rng = np.random.default_rng(cfg.reads_seed)
+    report = {}
+    w = {"density_after": not cfg.reads_density_fallback}
+    for part in ("opp", "progress"):
+        net = brain.opp if part == "opp" else brain.progress
+        opt = torch.optim.Adam(net.parameters(), lr=cfg.reads_lr)
+        for epoch in range(cfg.reads_epochs):
+            net.train()
+            seen = 0
+            for sh in shards(run):
+                items = [s for s in sh["opp" if part == "opp" else "prog"] if not s["val"]]
+                for b in _batches(items, cfg.reads_batch, rng):
+                    loss, _ = _loss_of(brain, part, b, device, w)
+                    if not torch.isfinite(loss):
+                        raise FloatingPointError(f"{part} の損失が有限でない")
+                    opt.zero_grad()
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+                    opt.step()
+                    seen += len(b)
+            log(f"{part} epoch {epoch + 1}/{cfg.reads_epochs}：{seen} 件")
+        report[part] = evaluate_reads(brain, run, part, cfg, device, w)
+        log(f"{part} 確かめ：{json.dumps(report[part]['loss'], ensure_ascii=False)}")
+    return report
+
+
+def _loss_of(brain, part, b, device, w):
+    x = batch([_full(s["scene"]) for s in b], device)
+    if part == "opp":
+        return opp_loss(brain.opp(x), opp_targets(b, device), w)
+    x2, _, _ = _reads_input(brain, x)
+    c = torch.tensor([s["chosen"] for s in b], device=device)
+    return prog_loss(brain.progress(x2), prog_targets(b, device), c)
+
+
+def _reads_input(brain, x):
+    with torch.no_grad():
+        opp = brain.opp(x)
+        pe, kw = nets.opponent_extras(opp)
+        x2 = dict(x)
+        x2["players"] = torch.cat([x["players"], pe], -1)
+        x2["cand"] = torch.cat([x["cand"], nets.cand_wait_read(x, kw)], -1)
+    return x2, opp, None
+
+
+@torch.no_grad()
+def evaluate_reads(brain: Brain, run: str, part: str, cfg: AiConfig, device, w) -> dict:
+    """確かめ用の対局で、出力ごとの損失と、素朴な見積もりの損失、当たり具合、濃淡のずれを出す。"""
+    brain.eval()
+    sums: dict[str, float] = {}
+    n = 0
+    naive: dict[str, float] = {}
+    calib = {"pred": [], "actual": []}
+    dens_err = 0.0
+    for sh in shards(run):
+        items = [s for s in sh["opp" if part == "opp" else "prog"] if s["val"]]
+        for i in range(0, len(items), cfg.reads_batch):
+            b = items[i : i + cfg.reads_batch]
+            if part == "opp":
+                x = batch([_full(s["scene"]) for s in b], device)
+                out = brain.opp(x)
+                y = opp_targets(b, device)
+                _, parts = opp_loss(out, y, w)
+                p = torch.sigmoid(out["wait"])
+                calib["pred"].append(p.flatten().cpu().numpy())
+                calib["actual"].append(y["wait"].flatten().float().cpu().numpy())
+                hands = nets.opponent_hand_sizes(x["players"])
+                dens_err = max(dens_err, float((out["density"][..., :3].sum(1) - hands).abs().max()))
+                # 素朴な見積もり：見えていない枚数 × 相手の手牌の枚数 ÷ 見えていない牌の総数
+                unseen = x["kinds"][..., nets.KIND_UNSEEN] * 4.0
+                share = hands / unseen.sum(-1, keepdim=True).clamp_min(1)
+                base = torch.cat([share, (1 - share.sum(-1, keepdim=True)).clamp_min(1e-3)], -1)
+                dens = y["density"]
+                nl = (
+                    -(dens * torch.log(base.clamp_min(1e-6)).unsqueeze(1)).sum((1, 2)) / dens.sum((1, 2)).clamp_min(1)
+                ).mean()
+                naive["density"] = naive.get("density", 0.0) + float(nl) * len(b)
+            else:
+                x = batch([_full(s["scene"]) for s in b], device)
+                x2, _, _ = _reads_input(brain, x)
+                c = torch.tensor([s["chosen"] for s in b], device=device)
+                _, parts = prog_loss(brain.progress(x2), prog_targets(b, device), c)
+            for k, v in parts.items():
+                sums[k] = sums.get(k, 0.0) + v * len(b)
+            n += len(b)
+    out = {"loss": {k: v / max(n, 1) for k, v in sums.items()}, "count": n}
+    if naive:
+        out["naive"] = {k: v / max(n, 1) for k, v in naive.items()}
+    if calib["pred"]:
+        pred = np.concatenate(calib["pred"])
+        act = np.concatenate(calib["actual"])
+        bins = np.minimum((pred * 10).astype(int), 9)
+        out["wait_calibration"] = [
+            {
+                "pred": float(pred[bins == b].mean()),
+                "actual": float(act[bins == b].mean()),
+                "count": int((bins == b).sum()),
+            }
+            for b in range(10)
+            if (bins == b).any()
+        ]
+        out["density_hand_gap_max"] = dens_err
+    return out
+
+
+def save_brain(path: str, brain: Brain, info: dict | None = None) -> None:
+    torch.save({"state": brain.state_dict(), "width": brain.width, "layers": brain.layers, "info": info or {}}, path)
+
+
+def load_brain(path: str, device="cpu") -> Brain:
+    d = torch.load(path, map_location=device, weights_only=False)
+    b = Brain(d["width"], d["layers"])
+    b.load_state_dict(d["state"])
+    return b.to(device)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--resume", action="store_true", help="RUN/brain.pt の読みの重みから続けて学ばせる")
+    parser.add_argument("--max-games", type=int, default=None)
+    add_config_arguments(parser)
+    args = parser.parse_args(argv)
+    cfg = config_from_args(args)
+    device = resolve_device(cfg.device)
+    meta = build_data(args.run, cfg, args.max_games)
+    print(f"読みのデータ：{meta}")
+    path = os.path.join(args.run, "brain.pt")
+    brain = (
+        load_brain(path, device)
+        if args.resume and os.path.exists(path)
+        else Brain(cfg.brain_width, cfg.brain_layers).to(device)
+    )
+    report = fit_reads(brain, args.run, cfg, device)
+    save_brain(path, brain, {"reads": report})
+    json.dump(report, open(os.path.join(args.run, "reads.json"), "w"), ensure_ascii=False, indent=1)
+
+
+if __name__ == "__main__":
+    main()

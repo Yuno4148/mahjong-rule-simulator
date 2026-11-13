@@ -24,6 +24,12 @@ from torch import Tensor, nn
 
 from .inputs import BLOCK_DIM, DIMS
 
+# Transformer の「推論の近道」（評価の状態で、勾配を取らないときに使う、まとめて計算する別の手順）を使わない。
+# GPU では、近道の結果が、詰め物の入れ方（同じ場面を、ほかのどの場面と一緒に通すか）で変わり、対局のときと
+# 学習のときで確率が食い違う（Colab の試し回しで、最初の更新の前の KL が約 7.8 になった）。
+if hasattr(torch.backends, "mha") and hasattr(torch.backends.mha, "set_fastpath_enabled"):
+    torch.backends.mha.set_fastpath_enabled(False)
+
 TIERS = 24  # 点数の段の数（条件計算機の1つの「誰が、誰から」の段は22。余裕を持たせる）
 TOL = TIERS + 1  # 放銃の許容 L：段 L 以上を打たない（0＝絶対に打たない、TIERS＝何点でもよい）
 FLOOR = TIERS  # 高打点の下限：0＝何点でもよい、f＝段 f 以上

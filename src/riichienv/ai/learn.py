@@ -295,6 +295,9 @@ class Trainer:
                 nn.utils.clip_grad_norm_([p for k in POLICY_PARTS for p in getattr(self.brain, k).parameters()], 1.0)
                 self.opt.step()
                 kl = float(((old_a - new_a).mean() + (old_d - new_d).mean()).detach())
+                if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との食い違い（0 に近いはず）
+                    stats["kl0_action"] = [float((old_a - new_a).abs().mean().detach())]
+                    stats["kl0_decide"] = [float((old_d - new_d).abs().mean().detach())]
                 if kl > cfg.learn_target_kl and not stop_policy:
                     stop_policy = True
                     stats.setdefault("stopped_at", []).append(float(len(stats.get("kl", []))))

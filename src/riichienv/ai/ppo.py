@@ -126,7 +126,8 @@ def minibatch_loss(models: AiModels, turns: list[Turn], cfg: AiConfig, device) -
         positions = torch.tensor([e[0] for e in entries], device=device)
         decisions = [e[1] for e in entries]
         inp = collate_choice(kind, [(d.rec, d.sub) for d in decisions], device)
-        scores = decision_scores(models, kind, inp, push[positions])
+        # `push[positions]` は MPS で呼ぶたびに命令の入れ物が残る（PyTorch 2.15 の索引の経路）。index_select は残らない
+        scores = decision_scores(models, kind, inp, push.index_select(0, positions))
         dtype = torch.float32 if is_flag(kind) else torch.long
         choice = torch.tensor([d.choice for d in decisions], dtype=dtype, device=device)
         old = torch.tensor([d.logp for d in decisions], dtype=torch.float32, device=device)

@@ -388,6 +388,7 @@
       - 直し：macOS では、上限と比べる量を物理フットプリントにした（memory.py。ソース正味 +27行）。
       - 対処：止めて `--resume` で再開する（学習の状況は保たれ、メモリは最初に戻る）。
       - 利用者の判断：問題はメモリだけ。リーチと鳴きは、そのうち改善する（設定は変えない）。
+      - （2026-11-13 追加）**原因を特定して直した**：heap を更新20回あけて2回取ると、Metal・MPS の命令の入れ物（AGXG13GFamilyCommandBuffer・MPSCommandBuffer）が約6万個・約3.6万個増えていた。監査で、ppo.py の `push[positions]`（1次元のテンソルを番号のテンソルで取り出す）が、PyTorch 2.15.0 の MPS の索引の経路（Indexing.mm の dispatch_index_kernel）を通り、そこに autorelease pool の囲みがないため、呼ぶたびに1個ずつ残ると判断した（呼ばれた回数の見積もり 35,688回と、残った数 35,536個が一致）。同じ形の小さな実験で、2万回で2万個残り、`index_select` では0個だった。`push.index_select(0, positions)` に替えた（outcome.py の同じ形も）。損失と勾配は、CPU でも MPS でも書き換えの前と完全に一致。観測と監査は Mac の ~/dev/mahjong-ai-work/observe/leak・leak_repro、audit/leak_heap_materials.md。
 
 ### いま動いている作業
 - ~~Colab：試し回し selfplay1（古いノートブックとドライブの job.sh で起動したもの）。~~ 更新90で止めた（2026-11-11 改訂）。

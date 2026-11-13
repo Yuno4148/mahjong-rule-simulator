@@ -166,7 +166,8 @@ def fit(
         total = 0.0
         for i in range(0, len(order), cfg.outcome_batch):
             idx = torch.from_numpy(order[i : i + cfg.outcome_batch]).to(device)
-            loss = ((model(xt[idx]) - yt[idx]) ** 2).mean()
+            # MPS の x[idx] は、呼ぶたびに命令の入れ物が残る（PyTorch 2.15）。index_select は残らない
+            loss = ((model(xt.index_select(0, idx)) - yt.index_select(0, idx)) ** 2).mean()
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()

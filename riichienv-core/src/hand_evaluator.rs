@@ -206,16 +206,16 @@ impl HandEvaluator {
             }
         }
 
-        let scoring_han = if is_yakuman {
-            han = 13 * rule.cap_yakuman(yakuman_multiple);
-            han
-        } else if han >= 13 {
-            // Kazoe yakuman scores as a single yakuman, otherwise as sanbaiman.
-            if rule.kazoe_yakuman { 13 } else { 12 }
-        } else {
-            han
-        };
+        let scoring_han = rule.scoring_han(
+            if is_yakuman {
+                13 * yakuman_multiple
+            } else {
+                han
+            },
+            is_yakuman,
+        );
         if is_yakuman {
+            han = scoring_han;
             yaku_han = yaku_ids
                 .iter()
                 .map(|&id| 13 * rule.yakuman_value(id))

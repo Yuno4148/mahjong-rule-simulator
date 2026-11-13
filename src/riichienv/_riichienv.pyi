@@ -944,6 +944,9 @@ class RiichiEnv:
         The push degree and the declaration kind are added by the caller. Four-player games only.
         """
         ...
+    def ai_conditions_now(self) -> dict[str, Any]:
+        """``ai_conditions`` of this game's current round (its own rule and game length). Four-player games only."""
+        ...
     def zentsuppa_action(self, obs: Observation) -> Action:
         """
         The action of the "zentsuppa" machine (a fixed-rule opponent for AI training) for an
@@ -993,6 +996,55 @@ class Score:
     pay_tsumo_ko: int
 
 def calculate_score(han: int, fu: int, is_oya: bool, is_tsumo: bool, honba: int, num_players: int = 4) -> Score: ...
+def ai_conditions(
+    scores: list[int], oya: int, round_wind: int, honba: int, sticks: int, game_mode: int, rule: GameRule
+) -> dict[str, Any]:
+    """
+    Every outcome of a round with its effect: 16 (winner, target) pairs (target == winner is tsumo) times
+    every payment that can occur, and the 16 tenpai combinations of an exhaustive draw.
+    Not listed: double ron, abortive draws, nagashi mangan, pao, chombo.
+
+    Numbers are little-endian bytes (``numpy.frombuffer``):
+
+    - ``rows``, ``columns``, ``table``: int32, ``rows`` x ``len(columns)``. Columns: kind (0 ron, 1 tsumo,
+      2 draw), winner / loser (-1 none), tier, han, fu, tenpai (bit mask by seat), delta0-3 (honba and
+      sticks included), score0-3, rank0-3, renchan, game_end, next_round_wind, next_oya, next_honba,
+      next_sticks (sticks left when the game ends), end_score0-3, end_rank0-3, end_over_start
+      (players at or above the starting score; the end_* columns are 0 unless the game ends).
+    - ``end_points``: float64, ``rows`` x 4, the rule's ``points()`` of the final scores (0 unless the game ends).
+    - ``groups``: int32, 17 x (first row, row count); group ``winner * 4 + target``, and ``draw_group`` (16).
+      Rows of a group are in ascending payment (draws: by tenpai mask).
+    - ``current_ranks``: places by the scores before the round.
+    - ``views``: for each seat, ``ranks`` (int32, rows), ``gaps`` (int32, rows x 4: own score minus the score
+      of the player in each place), ``up`` / ``down`` (17 row numbers, -1 none): the smallest payment row of
+      each group that raises / lowers that seat's place.
+    """
+    ...
+
+def ai_condition_fit(
+    scores: list[int],
+    oya: int,
+    round_wind: int,
+    honba: int,
+    sticks: int,
+    game_mode: int,
+    rule: GameRule,
+    winner: int,
+    target: int,
+    han: int,
+    fu: int,
+    yakuman: bool = False,
+) -> int | None:
+    """The row number of ``ai_conditions`` a win falls on (han as in WinResult), or None if no such payment exists."""
+    ...
+
+def ai_round_progress(obs: Observation) -> dict[str, Any]:
+    """
+    ``wall_remaining``, ``remaining_draws`` (per seat; nobody calls, nobody declares a kan),
+    ``ippatsu`` and ``haitei_seat`` (who draws the last tile).
+    """
+    ...
+
 def calculate_shanten(hand_tiles: list[int]) -> int: ...
 def calculate_shanten_3p(hand_tiles: list[int]) -> int: ...
 def check_riichi_candidates(tiles: list[int]) -> list[int]: ...

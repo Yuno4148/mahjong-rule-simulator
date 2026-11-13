@@ -1,5 +1,6 @@
 use pyo3::prelude::*;
 
+mod ai_conditions;
 mod env;
 
 #[pyfunction]
@@ -78,6 +79,9 @@ fn _riichienv(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<env::RiichiEnv>()?;
 
     m.add_function(wrap_pyfunction!(calculate_score_py, m)?)?;
+    m.add_function(wrap_pyfunction!(ai_conditions::ai_conditions, m)?)?;
+    m.add_function(wrap_pyfunction!(ai_conditions::ai_condition_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(ai_conditions::ai_round_progress, m)?)?;
     m.add_function(wrap_pyfunction!(parse_hand_py, m)?)?;
     m.add_function(wrap_pyfunction!(parse_tile_py, m)?)?;
     m.add_function(wrap_pyfunction!(check_riichi_candidates_py, m)?)?;

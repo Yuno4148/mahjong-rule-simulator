@@ -4,7 +4,7 @@ use crate::rule::GameRule;
 
 /// Seats ordered from first to last place: higher score first, then the
 /// earlier seat (closer to the first dealer).
-fn seat_order(scores: &[i32]) -> Vec<usize> {
+pub fn seat_order(scores: &[i32]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..scores.len()).collect();
     order.sort_by(|&a, &b| scores[b].cmp(&scores[a]).then(a.cmp(&b)));
     order

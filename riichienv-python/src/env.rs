@@ -862,6 +862,28 @@ impl RiichiEnv {
         Ok(dict.unbind().into())
     }
 
+    /// `ai_conditions` of this game's current round, with its own rule and game length.
+    /// Four-player games only. Riichi sticks already paid are in the scores and the pot.
+    pub fn ai_conditions_now(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let GameStateVariant::FourPlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ai_conditions_now supports four-player games only",
+            ));
+        };
+        let sit = crate::ai_conditions::situation(
+            std::array::from_fn(|i| s.players[i].score),
+            s.oya,
+            s.round_wind,
+            s.honba,
+            s.riichi_sticks,
+            s.game_mode,
+        );
+        crate::ai_conditions::table_dict(
+            py,
+            &riichienv_core::ai::conditions::ConditionTable::new(sit, &s.rule),
+        )
+    }
+
     /// The action the "zentsuppa" machine (a fixed-rule opponent for AI training) takes for
     /// an observation this game gave to a player. One of the observation's legal actions.
     ///

@@ -14,6 +14,7 @@ use crate::action::{Action, ActionType};
 use crate::ai::candidates::{CandidateBase, call_options_in, discard_options_in, kan_options_in};
 use crate::ai::danger::{ComboCounts, danger_combos};
 use crate::ai::hand_state::{HandState, ShapeState};
+use crate::ai::progress::haitei_seat;
 use crate::observation::Observation;
 use crate::rule::{GameRule, KanDora};
 use crate::state::game_mode::last_round_wind;
@@ -115,7 +116,7 @@ pub fn player_tokens(obs: &Observation, ctx: &AiContext) -> Vec<Vec<f32>> {
     let me = obs.player_id as usize;
     let future = future_dealers(ctx.game_mode, obs.round_wind, obs.oya);
     // この後誰も鳴かずに順番どおりツモが進んだ場合に、最後の1枚を引く人。
-    let haitei = (obs.current_player as usize + obs.wall_remaining as usize) % 4;
+    let haitei = haitei_seat(obs.wall_remaining, obs.current_player) as usize;
     (0..4)
         .map(|rel| {
             let seat = (me + rel) % 4;

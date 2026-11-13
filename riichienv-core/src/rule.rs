@@ -491,6 +491,19 @@ impl GameRule {
         }
     }
 
+    /// Han used for the payment: a yakuman is `13 * multiple` (capped by the
+    /// limit); a count of 13 han or more scores as one yakuman with kazoe
+    /// yakuman, otherwise as sanbaiman.
+    pub fn scoring_han(&self, han: u32, is_yakuman: bool) -> u32 {
+        if is_yakuman {
+            13 * self.cap_yakuman(han / 13)
+        } else if han >= 13 {
+            if self.kazoe_yakuman { 13 } else { 12 }
+        } else {
+            han
+        }
+    }
+
     /// Apply the combined-yakuman limit to a yakuman multiple.
     pub fn cap_yakuman(&self, multiple: u32) -> u32 {
         if self.yakuman_limit > 0 {

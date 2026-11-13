@@ -17,6 +17,7 @@ pub mod event_handler;
 pub mod game_mode;
 pub mod legal_actions;
 pub mod player;
+pub mod round_flow;
 pub mod wall;
 use event_handler::GameStateEventHandler;
 use game_mode::GameModeConfig;
@@ -1616,98 +1617,40 @@ impl GameState {
         if self.is_done {
             return;
         }
-
-        let np: u8 = NP as u8;
-
-        // Tobi (bankruptcy) check: game ends if any player has negative score
-        if self.rule.tobi && self.players.iter().any(|p| p.score < 0) {
-            self._process_end_game();
-            return;
-        }
-
-        let return_score = self.rule.return_score;
-        let dealer_score = self.players[self.oya as usize].score;
-        let dealer_is_top = self.players.iter().enumerate().all(|(seat, player)| {
-            seat == self.oya as usize
-                || dealer_score > player.score
-                || (dealer_score == player.score && self.oya as usize <= seat)
-        });
-        // Round wind of the last scheduled round (East for tonpuusen, South for hanchan).
-        let last_wind = game_mode::last_round_wind(self.game_mode);
-        let is_all_last_or_later = last_wind
-            .is_some_and(|w| self.round_wind > w || (self.round_wind == w && self.oya == np - 1));
-        // Abortive draws repeat without applying agari-yame or tenpai-yame.
-        if self.rule.agari_yame
-            && !is_abortive_draw
-            && is_renchan
-            && is_all_last_or_later
-            && dealer_is_top
-            && dealer_score >= return_score
-        {
-            self._process_end_game();
-            return;
-        }
-
-        let mut next_honba = self.honba;
-        let mut next_oya = self.oya;
-        let mut next_round_wind = self.round_wind;
-
-        if is_renchan {
-            next_honba = next_honba.saturating_add(1);
-        } else if is_draw {
-            next_honba = next_honba.saturating_add(1);
-            next_oya = (next_oya + 1) % np;
-            if next_oya == 0 {
-                next_round_wind += 1;
-            }
-        } else {
-            next_honba = 0;
-            next_oya = (next_oya + 1) % np;
-            if next_oya == 0 {
-                next_round_wind += 1;
-            }
-        }
-
-        match last_wind {
-            Some(last_wind) => {
-                // After the last scheduled round the game ends, unless the
-                // sudden-death extension continues it while nobody has reached
-                // the return score (for at most one extra round wind).
-                let max_score = self.players.iter().map(|p| p.score).max().unwrap_or(0);
-                if !is_renchan
-                    && next_round_wind > last_wind
-                    && (!self.rule.nishi_iri
-                        || max_score >= return_score
-                        || next_round_wind > last_wind + 1)
-                {
-                    self._process_end_game();
-                    return;
+        let scores = self.scores_array();
+        let pos = round_flow::RoundPosition {
+            round_wind: self.round_wind,
+            oya: self.oya,
+            honba: self.honba,
+            sticks: self.riichi_sticks,
+        };
+        let end = round_flow::RoundEnd {
+            is_renchan,
+            is_draw,
+            is_abortive_draw,
+        };
+        match round_flow::next_step(&scores, pos, self.game_mode, &self.rule, end) {
+            round_flow::NextStep::GameEnd { .. } => self._process_end_game(),
+            round_flow::NextStep::NextRound(next) => {
+                if !self.skip_mjai_logging {
+                    let mut ev = serde_json::Map::new();
+                    ev.insert("type".to_string(), Value::String("end_kyoku".to_string()));
+                    self._push_mjai_event(Value::Object(ev));
                 }
-            }
-            None => {
-                if matches!(self.game_mode, 0 | 3) || next_round_wind >= 1 {
-                    self._process_end_game();
-                    return;
-                }
+                self._initialize_round(
+                    next.oya,
+                    next.round_wind,
+                    next.honba,
+                    next.sticks,
+                    None,
+                    Some(scores.to_vec()),
+                );
             }
         }
+    }
 
-        if !self.skip_mjai_logging {
-            let mut ev = serde_json::Map::new();
-            ev.insert("type".to_string(), Value::String("end_kyoku".to_string()));
-            self._push_mjai_event(Value::Object(ev));
-        }
-
-        let next_scores: Vec<i32> = self.players.iter().map(|p| p.score).collect();
-        let next_sticks = self.riichi_sticks;
-        self._initialize_round(
-            next_oya,
-            next_round_wind,
-            next_honba,
-            next_sticks,
-            None,
-            Some(next_scores),
-        );
+    fn scores_array(&self) -> [i32; 4] {
+        std::array::from_fn(|i| self.players[i].score)
     }
 
     /// Initialize (or re-initialize) a single round.
@@ -1982,17 +1925,8 @@ impl GameState {
 
         // Nagashi mangan replaces the payments, but renchan still depends on
         // dealer tenpai as in any other exhaustive draw.
-        let is_abortive = matches!(
-            reason,
-            "kyushu_kyuhai" | "sufuurenta" | "suukansansen" | "suucha_riichi" | "sanchaho"
-        );
-        let is_renchan = if reason == "exhaustive_draw" {
-            tenpai[self.oya as usize]
-        } else if is_abortive {
-            self.rule.renchan_on_abortive_draw
-        } else {
-            true
-        };
+        let is_abortive = round_flow::is_abortive_reason(reason);
+        let is_renchan = round_flow::draw_is_renchan(&self.rule, reason, tenpai[self.oya as usize]);
 
         if !self.skip_mjai_logging {
             let mut ev = serde_json::Map::new();
@@ -2000,10 +1934,7 @@ impl GameState {
             ev.insert("reason".to_string(), Value::String(final_reason.clone()));
             // Riichi deposits were already recorded by reach_accepted.
             // An abortive draw itself transfers no points.
-            let deltas: Vec<i32> = if matches!(
-                reason,
-                "kyushu_kyuhai" | "sufuurenta" | "suukansansen" | "suucha_riichi" | "sanchaho"
-            ) {
+            let deltas: Vec<i32> = if is_abortive {
                 vec![0; NP]
             } else {
                 self.players.iter().map(|p| p.score_delta).collect()
@@ -2142,25 +2073,17 @@ impl GameState {
     }
 
     pub(crate) fn _process_end_game(&mut self) {
-        // Single-round mode exposes hand settlement, including any unclaimed
-        // pot. A completed match awards that pot to the top-ranked seat when
-        // the rule says so; otherwise it stays unclaimed.
-        if !matches!(self.game_mode, 0 | 3)
-            && self.riichi_sticks > 0
-            && self.rule.leftover_deposit_to_top
-        {
-            let top = self
-                .players
-                .iter()
-                .enumerate()
-                .max_by_key(|(seat, p)| (p.score, std::cmp::Reverse(*seat)))
-                .map(|(seat, _)| seat)
-                .expect("a game has players");
-            let deposit = self.riichi_sticks as i32 * 1000;
-            self.players[top].score += deposit;
-            self.players[top].score_delta += deposit;
-            self.riichi_sticks = 0;
+        let (scores, sticks) = round_flow::final_scores(
+            &self.scores_array(),
+            self.riichi_sticks,
+            self.game_mode,
+            &self.rule,
+        );
+        for (p, score) in self.players.iter_mut().zip(scores) {
+            p.score_delta += score - p.score;
+            p.score = score;
         }
+        self.riichi_sticks = sticks;
         self.is_done = true;
         if !self.skip_mjai_logging {
             let mut ek = serde_json::Map::new();

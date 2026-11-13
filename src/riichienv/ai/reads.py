@@ -113,21 +113,38 @@ def _end_kind(events: list[dict], seat: int, tenpai_at_end: bool) -> int:
 
 @dataclass
 class Point:
-    """再生の1歩：その歩の観測で、判断する席（場面と候補）と、渡した行動と、その時の正解。"""
+    """再生の1歩：判断する席、渡した行動、その時の正解。`scenes` は、データに使う席の場面と候補だけ。"""
 
     index: int
-    scenes: dict[int, tuple[Scene, dict]]
+    deciders: list[int]
     actions: dict[int, object]
     truth: Truth
     kyoku: int
+    scenes: dict
 
 
-def _replay_points(record: dict, draw_max_shanten) -> tuple[list[Point], list[list[dict]]]:
-    """記録を再生して、歩ごとの場面と正解、局ごとの本体の記録を返す。"""
+def _deciders(st, pending: set[int]) -> list[int]:
+    """その歩で判断する席（選べる行動が2つ以上で、アガれず、鳴き・リーチの後の打牌でない席）。"""
+    out = []
+    for pid, act in st.actions.items():
+        legal = st.obs[pid].legal_actions()
+        if len(legal) <= 1 or any(a.action_type in WINS for a in legal):
+            continue
+        if pid in pending and act.action_type == ActionType.DISCARD:
+            pending.discard(pid)
+            continue
+        out.append(pid)
+        if act.action_type in (ActionType.RIICHI, ActionType.CHI, ActionType.PON):
+            pending.add(pid)
+    return out
+
+
+def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict]:
+    """記録を再生して、歩ごとの判断する席と正解、局ごとの本体の記録、打牌ごとの安全（3人全員に安全な牌か）を返す。"""
     points: list[Point] = []
     kyoku_events: list[list[dict]] = []
-    kyoku = -1
-    pos = 0
+    safe: dict[tuple[int, int, int], bool] = {}
+    kyoku, pos, env = -1, 0, None
     pending: set[int] = set()
     for st in replay(record):
         env = st.env
@@ -138,20 +155,25 @@ def _replay_points(record: dict, draw_max_shanten) -> tuple[list[Point], list[li
                 kyoku_events.append(log[pos : starts[-1]])
             kyoku = len(starts) - 1
             pos = starts[-1]
-        scenes = {}
-        for pid, act in st.actions.items():
-            o = st.obs[pid]
-            legal = o.legal_actions()
-            if len(legal) <= 1 or any(a.action_type in WINS for a in legal):
-                continue
-            if pid in pending and act.action_type == ActionType.DISCARD:
-                pending.discard(pid)
-                continue
-            scenes[pid] = scene_of(env, o, draw_max_shanten)
-            if act.action_type in (ActionType.RIICHI, ActionType.CHI, ActionType.PON):
-                pending.add(pid)
-        points.append(Point(st.index, scenes, dict(st.actions), Truth.of(env), kyoku))
-    return points, kyoku_events
+        o = next(iter(st.obs.values()), None)
+        if o is not None:
+            nth = [0, 0, 0, 0]
+            for r in o.river:
+                seat, danger = r[0], r[4]
+                safe[(kyoku, seat, nth[seat])] = not any(any(c) for c in danger)
+                nth[seat] += 1
+        points.append(Point(st.index, _deciders(st, pending), dict(st.actions), Truth.of(env), kyoku, {}))
+    if env is not None:
+        kyoku_events.append(env.mjai_log[pos:])
+    return points, kyoku_events, safe
+
+
+def _fill_scenes(record: dict, points: list[Point], want: set[tuple[int, int]], draw_max_shanten) -> None:
+    """もう一度再生して、データに使う（歩, 席）の場面と候補だけを作る。"""
+    for i, st in enumerate(replay(record)):
+        for pid in points[i].deciders:
+            if (i, pid) in want:
+                points[i].scenes[pid] = scene_of(st.env, st.obs[pid], draw_max_shanten)
 
 
 def _next_discards(points: list[Point]) -> dict[int, list[tuple[int, int, int]]]:
@@ -179,37 +201,40 @@ def _chosen(info: dict, act, later) -> int | None:
     return None
 
 
-def game_samples(record: dict, opp_cap: int, rng: np.random.Generator, draw_max_shanten=None):
-    """記録1件から、相手の読みと手の進行の読みのデータを作る。"""
-    points, kyoku_events = _replay_points(record, draw_max_shanten)
+def game_samples(record: dict, opp_cap: int, prog_cap: int, rng: np.random.Generator, draw_max_shanten=None):
+    """記録1件から、相手の読みと手の進行の読みのデータを作る。場面は、使うものだけを作る。"""
+    points, kyoku_events, safe = _replay_points(record)
     discards = _next_discards(points)
     seats_of = {k["step"]: k["seats"] for k in record["kyokus"]}
     kyoku_starts = sorted(seats_of)
-    opp_out, prog_out = [], []
-    # 局ごとの最後の歩
+    kinds = [seats_of[max(k for k in kyoku_starts if k <= p.index)] for p in points]
     kyoku_last: dict[int, int] = {}
     for i, p in enumerate(points):
         kyoku_last[p.kyoku] = i
-    candidates = [(i, s) for i, p in enumerate(points) for s in p.scenes]
-    pick = (
-        set(map(tuple, rng.permutation(np.array(candidates, dtype=np.int64))[:opp_cap].tolist()))
-        if candidates
-        else set()
-    )
+
+    def sample(items, cap):
+        if not items:
+            return set()
+        return {tuple(x) for x in rng.permutation(np.array(items, dtype=np.int64))[:cap].tolist()}
+
+    every = [(i, s) for i, p in enumerate(points) for s in p.deciders]
+    opp_pick = sample(every, opp_cap)
+    prog_pick = sample([(i, s) for i, s in every if kinds[i][s] != "machine"], prog_cap)
+    _fill_scenes(record, points, opp_pick | prog_pick, draw_max_shanten)
+    opp_out, prog_out = [], []
     for i, p in enumerate(points):
-        kinds_now = seats_of[max(k for k in kyoku_starts if k <= p.index)]
         events = kyoku_events[p.kyoku] if p.kyoku < len(kyoku_events) else []
         for me, (scene, info) in p.scenes.items():
-            if (i, me) in pick:
-                opp_out.append(_opp_sample(scene, info, p, points, discards, me, i))
-            if kinds_now[me] != "machine":
+            if (i, me) in opp_pick:
+                opp_out.append(_opp_sample(scene, p, points, discards, safe, me, i))
+            if (i, me) in prog_pick:
                 s = _prog_sample(scene, info, p, points, discards, me, i, kyoku_last[p.kyoku], events, record)
                 if s is not None:
                     prog_out.append(s)
     return opp_out, prog_out
 
 
-def _opp_sample(scene, info, p: Point, points, discards, me: int, i: int) -> dict:
+def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dict:
     tr = p.truth
     own_turn = not (scene.cand_kinds == PASS).any()
     opps = [(me + o) % 4 for o in (1, 2, 3)]
@@ -242,10 +267,10 @@ def _opp_sample(scene, info, p: Point, points, discards, me: int, i: int) -> dic
         push_mask[j, 0] = True
         q = points[step]
         if q.truth.safe[o] > 0 and q.truth.unsafe[o] > 0:
-            nth = sum(1 for d in discards[o] if d[0] < step)
-            safe = _discard_safe(points, step, o, nth)
-            if safe is not None:
-                push[j, 1] = float(safe)
+            nth = sum(1 for d in discards[o] if d[0] < step and points[d[0]].kyoku == q.kyoku)
+            known = safe.get((q.kyoku, o, nth))
+            if known is not None:
+                push[j, 1] = float(known)
                 push_mask[j, 1] = True
     return {
         "scene": _half(scene),
@@ -258,22 +283,6 @@ def _opp_sample(scene, info, p: Point, points, discards, me: int, i: int) -> dic
         "push": push,
         "push_mask": push_mask,
     }
-
-
-def _discard_safe(points: list[Point], step: int, seat: int, nth: int) -> bool | None:
-    """席 `seat` の `nth` 番目（0から）の打牌（歩 `step`）が、切った時点で3人全員に安全だったか。
-
-    その後の最初の判断の場面の、捨て牌のトークンの「相手が切った牌の危険」（全員に見えている情報だけで数えた値）
-    で見る。場面がなければ None。
-    """
-    for q in points[step + 1 :]:
-        for viewer, (scene, _) in q.scenes.items():
-            rel = (seat - viewer) % 4
-            for r in scene.discards:
-                if int(np.argmax(r[:4])) == rel and round(float(r[39]) * 24) == nth:
-                    return bool(np.all(r[45:65] == 0))
-            return None
-    return None
 
 
 def _prog_sample(scene, info, p: Point, points, discards, me, i, last, events, record) -> dict | None:
@@ -350,17 +359,27 @@ def record_files(run: str) -> list[str]:
     return sorted(glob.glob(os.path.join(run, "records", "records_*.jsonl.gz")))
 
 
-def build_data(run: str, cfg: AiConfig, max_games: int | None = None, log=print) -> dict:
-    """記録から、読みのモデルのデータを作る。記録の対局の数が変わっていなければ、作り直さない。"""
+def _records(files: list[str], recent: bool):
+    if not recent:
+        for path in files:
+            yield from read_records(path)
+        return
+    for path in reversed(files):
+        yield from reversed(list(read_records(path)))
+
+
+def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bool = False, log=print) -> dict:
+    """記録から、読みのモデルのデータを作る。`max_games` は使う対局の数の上限（`recent` なら新しい方から）。
+    記録の対局の数と、使い方が変わっていなければ、作り直さない。"""
     folder = os.path.join(run, "reads")
     meta_path = os.path.join(folder, "meta.json")
     files = record_files(run)
-    total = sum(1 for f in files for _ in read_records(f))
-    if max_games is not None:
-        total = min(total, max_games)
+    source = sum(1 for f in files for _ in read_records(f))
+    total = source if max_games is None else min(source, max_games)
+    key = {"version": DATA_VERSION, "source": source, "games": total, "recent": recent}
     if os.path.exists(meta_path):
         meta = json.load(open(meta_path))
-        if meta.get("games") == total and meta.get("version") == DATA_VERSION:
+        if all(meta.get(k) == v for k, v in key.items()):
             return meta
     os.makedirs(folder, exist_ok=True)
     for old in glob.glob(os.path.join(folder, "shard_*.pkl")):
@@ -377,27 +396,26 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, log=print)
             n_shard += 1
         shard = {"opp": [], "prog": [], "games": []}
 
-    for path in files:
-        for rec in read_records(path):
-            if games >= total:
-                break
-            val = np.random.default_rng([cfg.reads_seed, rec["seed"]]).random() < cfg.reads_val_ratio
-            val_games += int(val)
-            opp, prog = game_samples(rec, cfg.reads_opp_per_game, rng)
-            for s in opp:
-                s["val"] = val
-            for s in prog:
-                s["val"] = val
-            shard["opp"] += opp
-            shard["prog"] += prog
-            shard["games"].append(rec["seed"])
-            games += 1
-            if len(shard["games"]) >= cfg.reads_games_per_shard:
-                flush()
+    for rec in _records(files, recent):
+        if games >= total:
+            break
+        val = np.random.default_rng([cfg.reads_seed, rec["seed"]]).random() < cfg.reads_val_ratio
+        val_games += int(val)
+        opp, prog = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng)
+        for s in opp:
+            s["val"] = val
+        for s in prog:
+            s["val"] = val
+        shard["opp"] += opp
+        shard["prog"] += prog
+        shard["games"].append(rec["seed"])
+        games += 1
+        if len(shard["games"]) >= cfg.reads_games_per_shard:
+            flush()
             if games % 50 == 0:
                 log(f"読みのデータ：{games}/{total} 対局")
     flush()
-    meta = {"version": DATA_VERSION, "games": games, "shards": n_shard, "val_games": val_games}
+    meta = {**key, "games": games, "shards": n_shard, "val_games": val_games}
     json.dump(meta, open(meta_path, "w"))
     return meta
 

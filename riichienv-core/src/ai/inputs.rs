@@ -396,12 +396,12 @@ fn kind_tokens(
             combos(&mut t, c);
         }
         // hard_shape（3）
-        for o in 0..3 {
-            flag(&mut t, hard[o][k]);
+        for marks in &hard {
+            flag(&mut t, marks[k]);
         }
         // harai（69）
-        for o in 0..3 {
-            t.extend(harai[o][k].iter().map(|&v| v as f32 / COUNT_UNIT));
+        for table in &harai {
+            t.extend(table[k].iter().map(|&v| v as f32 / COUNT_UNIT));
         }
         // visible（5）
         combos(&mut t, &visible[k]);
@@ -481,10 +481,8 @@ fn raw_candidates(base: &CandidateBase) -> Vec<Raw> {
         if has(ActionType::Discard) {
             out.push(raw(CandKind::Discard, d.action.clone(), None));
         }
-        if let Some(r) = &riichi {
-            if d.state.riichi_possible {
-                out.push(raw(CandKind::RiichiDiscard, r.clone(), tile));
-            }
+        if let Some(r) = riichi.as_ref().filter(|_| d.state.riichi_possible) {
+            out.push(raw(CandKind::RiichiDiscard, r.clone(), tile));
         }
     }
     for k in kan_options_in(base) {

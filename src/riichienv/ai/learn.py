@@ -82,17 +82,16 @@ def rule_targets(groups: np.ndarray, round_token: np.ndarray) -> tuple[np.ndarra
 def high_start(rng: np.random.Generator, learner: int) -> dict:
     """高い手が要る点数状況：南場、学ぶ側が4着で、3着との点差が 8,000〜16,000 点。"""
     gap = int(rng.integers(8, 17)) * 1000
-    others = rng.permutation([int(x) for x in rng.integers(240, 380, 3) * 100])
-    third = int(min(others))
+    third = int(rng.integers(200, 301)) * 100
     mine = third - gap
+    rest = 100000 - mine - third  # 1着と2着の合計
+    second = int(rng.integers(third // 100, rest // 200 + 1)) * 100
+    others = [rest - second, second, third]  # 1着・2着・3着
+    order = [s for s in rng.permutation(4).tolist() if s != learner]
     scores = [0, 0, 0, 0]
-    rest = [s for s in range(4) if s != learner]
-    for s, v in zip(rest, others):
-        scores[s] = int(v)
+    for s, v in zip(order, others):
+        scores[s] = v
     scores[learner] = mine
-    diff = 100000 - sum(scores)
-    top = rest[int(np.argmax([scores[s] for s in rest]))]
-    scores[top] += diff
     return {"oya": int(rng.integers(4)), "round_wind": 1, "scores": scores, "honba": 0, "kyotaku": 0}
 
 

@@ -1,0 +1,144 @@
+"""本番のモデルの学習の循環：最初の対局と読みのモデル → 押し引き・行動の学習 → 読みのモデルの作り直し → …。
+
+1. 最初（RUN/brain.pt がないとき）：
+   1. 第1段階のモデル（`--stage1`。entall_e03 の checkpoint.pt）と全ツッパの機械を混ぜた卓で、東風戦と半荘戦の
+      牌譜を作る（make_records.py。`--boot-east`・`--boot-half` 局）。
+   2. 局の分析モデルを学ばせる（analysis.py）。
+   3. 読みのモデル（相手の読み → 手の進行の読み）を学ばせる（reads.py）。押し引き・行動・価値の網は、学んでいない
+      状態で brain.pt に入る。
+2. 押し引き・行動・価値の網を学ばせる（learn.py の更新を `--updates` 回）。`cycle_rebuild_every` 回ごとに：
+   1. 最新の打ち手で、牌譜を `cycle_record_games` 局作る（確率どおりに選ぶ。卓の構成は make_records.py と同じ決め方）。
+   2. 局の分析モデルと、読みのモデルを、前の重みから続けて作り直す（読みは、新しい記録 `reads_recent_games` 局から）。
+   3. 価値の網だけを、価値の当たり具合が戻るまで学ばせる（上限 `cycle_value_warmup_max` 回）。
+3. `learn_eval_every` 回ごとに、評価（学ぶ側1人と全ツッパの機械3人）を RUN/learn_eval.jsonl に書く。
+
+    python -m riichienv.ai.cycle --run RUN --updates N [--stage1 CKPT --boot-east E --boot-half H] [設定 --名前 値]
+
+止めたあとは、同じコマンドで続きから回る（learn.pt から）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from dataclasses import asdict
+
+import numpy as np
+
+from . import analysis as an
+from . import learn as ln
+from . import play as pl
+from . import reads as rd
+from .agent import Brain
+from .checkpoint import load_player, resolve_device
+from .config import AiConfig, add_config_arguments, config_from_args
+from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
+from .make_records import make_records, recorded_seeds
+from .record import RecordWriter
+from .seating import LATEST, MACHINE
+
+CYCLE_SEED_OFFSET = 200_000_000  # 循環の牌譜の山（牌譜を作る対局の山の範囲の中の、東風戦・半荘戦と重ならない所）
+
+
+def log_line(run: str, row: dict) -> None:
+    print(json.dumps(row, ensure_ascii=False), flush=True)
+    with open(os.path.join(run, "cycle_log.jsonl"), "a") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> None:
+    """最初の牌譜（第1段階のモデル）・局の分析モデル・読みのモデルを作る。"""
+    s1cfg, models, normalizer, device, _ = load_player(stage1, None)
+    rec_cfg = AiConfig(
+        **{
+            **asdict(s1cfg),
+            **{k: getattr(cfg, k) for k in ("rec_seed", "rec_solo_ratio", "rec_machine_prob", "n_envs")},
+        }
+    )
+    played = make_records(models, rec_cfg, normalizer, device, run, east, half)
+    log_line(run, {"stage": "boot_records", **played})
+    result = an.build_analysis(run, cfg)
+    log_line(run, {"stage": "boot_analysis", "loss": result.get("loss"), "games": result.get("games")})
+    brain = Brain(cfg.brain_width, cfg.brain_layers).to(resolve_device(cfg.device))
+    meta = rd.build_data(run, cfg)
+    report = rd.fit_reads(brain, run, cfg, resolve_device(cfg.device))
+    rd.save_brain(os.path.join(run, "brain.pt"), brain, {"reads": report})
+    log_line(run, {"stage": "boot_reads", "data": meta, "loss": {k: v["loss"] for k, v in report.items()}})
+
+
+def brain_records(tr: ln.Trainer, games: int) -> int:
+    """最新の打ち手で牌譜を作る（確率どおりに選ぶ）。卓の構成は、牌譜を作るコマンドと同じ決め方。"""
+    cfg = tr.cfg
+    folder = os.path.join(tr.run, "records")
+    done = recorded_seeds(folder)
+    base = cfg.rec_seed + CYCLE_SEED_OFFSET
+    start = max([s - base + 1 for s in done if s >= base] + [0])
+    specs = []
+    for i in range(start, start + games):
+        rng = np.random.default_rng([cfg.rec_seed, base + i])
+        learner = i % 4
+        solo = rng.random() < cfg.rec_solo_ratio
+        machine = rng.random(4) < cfg.rec_machine_prob
+        kinds = tuple(LATEST if s == learner or not (solo or machine[s]) else MACHINE for s in range(4))
+        mode = "4p-east" if rng.random() < 0.5 else "4p-half"
+        specs.append(pl.TableSpec(base + i, mode, learner, lambda _k, kinds=kinds: kinds))
+    writer = RecordWriter(folder, cfg.record_games_per_file)
+    pl.play(specs, {LATEST: tr.brain}, tr.analysis, cfg.rule, tr.device, cfg.n_envs, keep=False, recorder=writer)
+    return games
+
+
+def rebuild(tr: ln.Trainer) -> dict:
+    """読みのモデル（局の分析・相手の読み・手の進行）を、新しい牌譜で前の重みから作り直し、価値を合わせ直す。"""
+    cfg = tr.cfg
+    brain_records(tr, cfg.cycle_record_games)
+    result = an.build_analysis(tr.run, cfg, resume=True)
+    tr.analysis, _ = an.load_analysis(os.path.join(tr.run, "analysis.pt"), tr.device)
+    rd.build_data(tr.run, cfg, max_games=cfg.reads_recent_games, recent=True)
+    report = rd.fit_reads(tr.brain, tr.run, cfg, tr.device)
+    warm = tr.value_warmup(cfg.cycle_value_warmup_max)
+    tr.save()
+    return {
+        "stage": "rebuild",
+        "update": tr.updates,
+        "analysis_loss": result.get("loss"),
+        "reads_loss": {k: v["loss"] for k, v in report.items()},
+        "value_ev": warm,
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run", required=True)
+    parser.add_argument(
+        "--updates", type=int, required=True, help="押し引き・行動の学習の更新の回数（これまでの分を含む合計）"
+    )
+    parser.add_argument("--stage1", help="最初の牌譜を作る、第1段階のモデルの保存（checkpoint.pt）")
+    parser.add_argument("--boot-east", type=int, default=2000)
+    parser.add_argument("--boot-half", type=int, default=2000)
+    add_config_arguments(parser)
+    add_lock_argument(parser)
+    args = parser.parse_args(argv)
+    cfg = config_from_args(args)
+    os.makedirs(args.run, exist_ok=True)
+    try:
+        with RunLock(args.run, cfg.lock_timeout_min, args.take_over):
+            if not os.path.exists(os.path.join(args.run, "brain.pt")):
+                if not args.stage1:
+                    raise SystemExit("RUN/brain.pt がないので、--stage1 で第1段階のモデルを渡す")
+                bootstrap(args.run, cfg, args.stage1, args.boot_east, args.boot_half)
+            tr = ln.Trainer(args.run, cfg, resume=True)
+            while tr.updates < args.updates:
+                row = tr.update()
+                log_line(args.run, {"stage": "learn", **row})
+                if tr.updates % cfg.learn_eval_every == 0:
+                    ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)
+                    log_line(args.run, {"stage": "eval", "update": tr.updates, **ev})
+                if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
+                    log_line(args.run, rebuild(tr))
+    except LockedError as e:
+        raise SystemExit(f"{e}\n（終了コード {EXIT_LOCKED}）") from e
+
+
+if __name__ == "__main__":
+    main()

@@ -881,6 +881,27 @@ impl RiichiEnv {
         crate::ai_river::river_dict(py, &obs, &ctx)
     }
 
+    /// Inputs of the redesigned models for an observation this game gave to a player (see the stub).
+    /// Four-player games only.
+    #[pyo3(signature = (obs, draw_max_shanten=None))]
+    pub fn ai_inputs<'py>(
+        &self,
+        py: Python<'py>,
+        obs: PyRef<'py, riichienv_core::observation::Observation>,
+        draw_max_shanten: Option<i8>,
+    ) -> PyResult<Py<PyAny>> {
+        let GameStateVariant::FourPlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ai_inputs supports four-player games only",
+            ));
+        };
+        let ctx = riichienv_core::ai::tokens::AiContext {
+            rule: &s.rule,
+            game_mode: s.game_mode,
+        };
+        crate::ai_inputs::inputs_dict(py, &obs, &ctx, draw_max_shanten)
+    }
+
     /// Hand shape of every candidate of an observation this game gave to a player (see the stub).
     /// Four-player games only.
     #[pyo3(signature = (obs, draw_max_shanten=None))]

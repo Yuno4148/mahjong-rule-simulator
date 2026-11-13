@@ -1,0 +1,114 @@
+"""本番のモデルの入力（本体の `RiichiEnv.ai_inputs`）を、numpy の表にして持ち、まとめてテンソルにする。
+
+1つの判断の場面の入力は `Scene`。局・各者・捨て牌・副露・牌の種類・候補のトークンと、候補ごとのブロックの位置を
+持つ。次元と名前の付いたまとまりは、本体の `ai_inputs_layout()` から読む（`LAYOUT`）。
+
+`batch(scenes)` は、場面の並びを、詰め物をしたテンソルの辞書にする。捨て牌・副露・候補は数が変わるので、
+いちばん多い場面に合わせて0で埋め、`*_mask`（本物の行が真）を付ける。`drop`（まとまりの名前の集合。
+「種類.名前」）に挙げたまとまりは、その範囲を0にする（入力から外す）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from riichienv import _riichienv as core
+
+LAYOUT: dict = core.ai_inputs_layout()
+KINDS = ("round", "players", "discards", "melds", "kinds", "cand")
+DIMS = {k: LAYOUT[k]["dim"] for k in KINDS}
+BLOCK_DIM: int = LAYOUT["blocks"]
+
+# 候補の行動の種類（本体の `CandKind`）。
+DISCARD, RIICHI, ANKAN, KAKAN, KYUSHU, PASS, CHI, PON, DAIMINKAN = range(9)
+
+
+@dataclass
+class Scene:
+    """1つの判断の場面の入力（席から見たもの）。"""
+
+    round: np.ndarray  # (ROUND,)
+    players: np.ndarray  # (4, PLAYER)
+    discards: np.ndarray  # (n, DISCARD)
+    melds: np.ndarray  # (m, MELD)
+    kinds: np.ndarray  # (34, KIND)
+    cand: np.ndarray  # (c, CAND)
+    blocks: np.ndarray  # (c, BLOCK) uint8
+    cand_kinds: np.ndarray  # (c,) int
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Scene:
+        f = lambda name, rows: np.frombuffer(d[name], dtype="<f4").reshape(rows, DIMS[name])  # noqa: E731
+        n = d["n_cands"]
+        return cls(
+            round=np.frombuffer(d["round"], dtype="<f4").copy(),
+            players=f("players", 4).copy(),
+            discards=f("discards", d["n_discards"]).copy(),
+            melds=f("melds", d["n_melds"]).copy(),
+            kinds=f("kinds", 34).copy(),
+            cand=f("cand", n).copy(),
+            blocks=np.frombuffer(d["blocks"], dtype=np.uint8).reshape(n, BLOCK_DIM).copy(),
+            cand_kinds=np.frombuffer(d["cand_kinds"], dtype=np.uint8).astype(np.int64),
+        )
+
+    @property
+    def n_cands(self) -> int:
+        return len(self.cand)
+
+
+def group_slices(kind: str, names) -> list[slice]:
+    """種類 `kind` のトークンのうち、名前 `names` のまとまりの範囲。"""
+    return [slice(s, s + n) for name, s, n in LAYOUT[kind]["groups"] if name in names]
+
+
+def drop_mask(drop) -> dict[str, np.ndarray]:
+    """種類ごとの、残す次元の印（外すまとまりの範囲が0）。`drop` は「種類.名前」の集合。"""
+    out = {}
+    for kind in KINDS:
+        m = np.ones(DIMS[kind], dtype=np.float32)
+        names = {x.split(".", 1)[1] for x in drop if x.startswith(kind + ".")}
+        for sl in group_slices(kind, names):
+            m[sl] = 0.0
+        out[kind] = m
+    return out
+
+
+def _pad(rows: list[np.ndarray], dim: int, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
+    n = max(1, max(len(r) for r in rows))
+    out = np.zeros((len(rows), n, dim), dtype=dtype)
+    mask = np.zeros((len(rows), n), dtype=bool)
+    for i, r in enumerate(rows):
+        out[i, : len(r)] = r
+        mask[i, : len(r)] = True
+    return out, mask
+
+
+def batch(scenes: list[Scene], device="cpu", drop=()) -> dict[str, torch.Tensor]:
+    """場面の並びを、詰め物をしたテンソルの辞書にする。"""
+    keep = drop_mask(drop)
+    t = lambda a: torch.from_numpy(a).to(device)  # noqa: E731
+    d, dm = _pad([s.discards for s in scenes], DIMS["discards"])
+    m, mm = _pad([s.melds for s in scenes], DIMS["melds"])
+    c, cm = _pad([s.cand for s in scenes], DIMS["cand"])
+    b, _ = _pad([s.blocks for s in scenes], BLOCK_DIM, np.uint8)
+    return {
+        "round": t(np.stack([s.round for s in scenes]) * keep["round"]),
+        "players": t(np.stack([s.players for s in scenes]) * keep["players"]),
+        "discards": t(d * keep["discards"]),
+        "discards_mask": t(dm),
+        "melds": t(m * keep["melds"]),
+        "melds_mask": t(mm),
+        "kinds": t(np.stack([s.kinds for s in scenes]) * keep["kinds"]),
+        "cand": t(c * keep["cand"]),
+        "cand_mask": t(cm),
+        "blocks": t(b.astype(np.float32) / 4.0),
+    }
+
+
+def scene_of(env, obs, draw_max_shanten: int | None = None) -> tuple[Scene, dict]:
+    """対局 `env` の観測 `obs` の場面と、候補の行動（`cand_first`・`cand_second`）を持つ辞書。"""
+    d = env.ai_inputs(obs, draw_max_shanten)
+    return Scene.from_dict(d), {"first": d["cand_first"], "second": d["cand_second"], "kinds": d["cand_kinds"]}

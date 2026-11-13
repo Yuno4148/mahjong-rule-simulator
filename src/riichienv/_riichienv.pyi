@@ -976,6 +976,19 @@ class RiichiEnv:
         - ``shapes``: the shape of each table
         """
         ...
+    def ai_inputs(self, obs: Observation, draw_max_shanten: int | None = None) -> dict[str, Any]:
+        """
+        Inputs of the redesigned models for an observation this game gave to a player. Four-player games only.
+
+        Token tables are little-endian float32 bytes: ``round`` (ROUND_DIM), ``players`` (4 x PLAYER_DIM; self,
+        shimocha, toimen, kamicha), ``discards`` (``n_discards`` x DISCARD_DIM, in the order discarded),
+        ``melds`` (``n_melds`` x MELD_DIM), ``kinds`` (34 x KIND_DIM), ``cand`` (``n_cands`` x CAND_DIM).
+        ``blocks`` is uint8 (``n_cands`` x BLOCK_DIM). ``cand_kinds`` (0 discard, 1 riichi and discard, 2 ankan,
+        3 kakan, 4 kyushu, 5 pass, 6 chi and discard, 7 pon and discard, 8 daiminkan), ``cand_first`` (the action
+        to give first) and ``cand_second`` (the tile to discard next, or None) describe each candidate. Wins
+        (tsumo, ron) are not candidates. Dimensions and named groups come from ``ai_inputs_layout()``.
+        """
+        ...
     def ai_shape(self, obs: Observation, draw_max_shanten: int | None = None) -> dict[str, Any]:
         """
         Hand shape of every candidate of an observation this game gave to a player. Four-player games only.
@@ -1139,6 +1152,11 @@ def ai_round_progress(obs: Observation) -> dict[str, Any]:
     ``wall_remaining``, ``remaining_draws`` (per seat; nobody calls, nobody declares a kan),
     ``ippatsu`` and ``haitei_seat`` (who draws the last tile).
     """
+    ...
+
+def ai_inputs_layout() -> dict[str, Any]:
+    """Dimension (``dim``) and named groups (``groups``: (name, start, length)) of each token kind of
+    ``RiichiEnv.ai_inputs``, and ``blocks`` (the length of one candidate's block positions)."""
     ...
 
 def ai_round_schedule(game_mode: int, round_wind: int, oya: int, rule: GameRule) -> dict[str, Any]:

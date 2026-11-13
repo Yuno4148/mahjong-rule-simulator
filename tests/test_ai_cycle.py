@@ -16,7 +16,7 @@ from riichienv.ai import play as pl  # noqa: E402
 from riichienv.ai import reads as rd  # noqa: E402
 from riichienv.ai.analysis import AnalysisModel  # noqa: E402
 from riichienv.ai.checkpoint import TrainState, save_checkpoint  # noqa: E402
-from riichienv.ai.record import read_records, replay  # noqa: E402
+from riichienv.ai.record import RecordWriter, read_records, replay  # noqa: E402
 from riichienv.ai.seating import LATEST, MACHINE  # noqa: E402
 
 from .conftest import NORM, cfg_of, small_models  # noqa: E402
@@ -101,8 +101,6 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
     torch.manual_seed(0)
     brain = ag.Brain(32, 1)
     ana = AnalysisModel(16, 2)
-    from riichienv.ai.record import RecordWriter
-
     writer = RecordWriter(str(tmp_path / "records"), 10)
     start = ln.high_start(np.random.default_rng(1), 0)
     specs = [

@@ -64,6 +64,18 @@ class AiConfig:
     eval_seed: int = 1_000_000_000_000  # 評価（1局だけの対局）。東風戦・半荘戦の評価は + 10^9 から
     goal_seed: int = 2_000_000_000_000  # 目標の判定（学習中の評価には使わない）
     outcome_data_seed: int = 3_000_000_000_000  # 最終的なポイントの予測のモデルのデータ集め
+    rec_seed: int = 4_000_000_000_000  # 牌譜を作る対局（東風戦は始めから、半荘戦は + 5×10^8 から）
+    # 牌譜を作るコマンド（make_records.py）の卓の構成（仮の既定。実行の前に司令役が決める）
+    rec_solo_ratio: float = 0.5  # 保存した重みの席が1つ、機械が3つの卓の割合（目標の判定と同じ構成）
+    rec_machine_prob: float = 0.25  # それ以外の卓で、学ぶ側以外の席が機械になる確率（残りは保存した重み）
+    # --- 局の分析モデル（analysis.py） ---
+    analysis_hidden: int = 128  # 全結合の幅
+    analysis_layers: int = 3  # 全結合の層の数
+    analysis_epochs: int = 30
+    analysis_lr: float = 1e-3
+    analysis_batch: int = 512
+    analysis_seed: int = 0  # 学習の乱数と、学習用・確かめ用の分け方
+    analysis_val_ratio: float = 0.05  # 確かめ用に取り分ける対局の割合
 
     # --- 段階2：対局の長さの混ぜ方（3つの割合の合計が1でなくてもよい。比で使う） ---
     # 東風戦・半荘戦の割合が両方0なら、`game_mode` の1つの長さだけで打つ（段階1）。
@@ -142,6 +154,7 @@ def without_workplace(cfg: AiConfig | dict[str, Any]) -> AiConfig:
 TRAIN_SEED_STRIDE = 10_000_000
 EVAL_MULTI_OFFSET = 1_000_000_000  # 東風戦・半荘戦の評価の山は、評価の始まりからこれだけ離す
 OUTCOME_SEED_STRIDE = 10_000_000
+REC_HALF_OFFSET = 500_000_000  # 牌譜を作る半荘戦の山は、東風戦の山の始まりからこれだけ離す
 SEED_RANGE_SIZE = 1_000_000_000  # 評価・目標の判定・予測のデータが使える範囲の大きさ（対局の数の上限）
 
 
@@ -164,6 +177,7 @@ def seed_ranges(cfg: AiConfig, train_games: int = 0) -> dict[str, tuple[int, int
         ),
         "eval_confirm": (cfg.eval_seed + 2 * EVAL_MULTI_OFFSET, cfg.eval_seed + 3 * EVAL_MULTI_OFFSET),
         "goal": (cfg.goal_seed, cfg.goal_seed + max(cfg.goal_games, 1)),
+        "record": (cfg.rec_seed, cfg.rec_seed + SEED_RANGE_SIZE),
         "outcome": (
             cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE,
             cfg.outcome_data_seed + cfg.outcome_seed * OUTCOME_SEED_STRIDE + max(cfg.outcome_games, 1),

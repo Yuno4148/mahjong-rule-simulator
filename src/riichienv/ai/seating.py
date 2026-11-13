@@ -58,3 +58,14 @@ def decide_seats(
         if seat != learner and gens and draw >= cfg.latest_prob:
             kinds[seat] = gens[pick]
     return tuple(kinds)
+
+
+def decide_record_seats(cfg, learner: int, game_index: int) -> tuple[SeatKind, ...]:
+    """牌譜を作る対局の卓の構成（対局の間は変えない。`rec_seed` と対局の番号だけで決まる）。`learner` は必ず最新。
+
+    確率 `rec_solo_ratio` で、残りの3席は機械。そうでなければ、残りの3席がそれぞれ確率 `rec_machine_prob` で機械。
+    """
+    rng = np.random.default_rng([cfg.rec_seed, game_index])
+    solo = rng.random() < cfg.rec_solo_ratio
+    draws = rng.random(4)
+    return tuple(LATEST if s == learner or not (solo or draws[s] < cfg.rec_machine_prob) else MACHINE for s in range(4))

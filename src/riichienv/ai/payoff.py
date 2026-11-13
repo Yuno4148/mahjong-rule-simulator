@@ -35,11 +35,21 @@ def game_length(game_mode: str) -> str:
     raise ValueError(f"対局の長さ {game_mode!r} には成績の式がない（東風戦・半荘戦だけ）")
 
 
-def payoff(env, rule: str, game_mode: str) -> list[float]:
-    """終わった対局 `env` の、4人（絶対の席の順）の成績。"""
+def is_multi(game_mode: str) -> bool:
+    """東風戦・半荘戦か（成績の式がある対局の長さか）。"""
+    return "east" in game_mode or "half" in game_mode
+
+
+def payoff_from_values(ranks, points, rule: str, game_mode: str) -> list[float]:
+    """終わった対局の、4人（絶対の席の順）の最終順位（本体の `ranks()`）と `points()` の値から、成績を計算する。"""
     name = payoff_name(rule)
     length = game_length(game_mode)
     if name == TENHOU_NAME:
         table = TENHOU_TABLE[length]
-        return [table[rank - 1] for rank in env.ranks()]
-    return [float(p) for p in env.points()]
+        return [table[rank - 1] for rank in ranks]
+    return [float(p) for p in points]
+
+
+def payoff(env, rule: str, game_mode: str) -> list[float]:
+    """終わった対局 `env` の、4人（絶対の席の順）の成績。"""
+    return payoff_from_values(env.ranks(), env.points() if payoff_name(rule) != TENHOU_NAME else (), rule, game_mode)

@@ -33,6 +33,7 @@ ROUND_STICKS = 12
 ROUND_HONBA = 13
 # 各者のトークン：持ち点（開始点との差）・相対の席4・親からの席4・残りの親番・リーチ・...
 PLAYER_SCORE = 0
+PLAYER_DEALER_TURNS = 9  # 残りの親番の数（今の局を含む）
 PLAYER_RIICHI = 10
 # 切る候補のトークン：切る牌の印36・手の形114・ドラの枚数1・リーチ可能1・...・危険度15（末尾）。
 DISCARD_RIICHI_POSSIBLE = 36 + 114 + 1

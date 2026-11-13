@@ -28,7 +28,7 @@ from importlib import metadata
 
 from riichienv import RiichiEnv
 
-from .payoff import game_length, payoff, payoff_name
+from .payoff import is_multi, payoff, payoff_name
 
 VERSION = 1
 
@@ -48,7 +48,7 @@ class GameRecorder:
     """対局1つの記録を作る。`Game` が、席の決まり・行動・終わりを順に渡す。"""
 
     def __init__(self, writer: RecordWriter, seed: int, game_mode: str, rule: str):
-        multi = _is_multi(game_mode)
+        multi = is_multi(game_mode)
         self.writer = writer
         self.rec: dict = {
             "version": VERSION,
@@ -87,14 +87,6 @@ class GameRecorder:
 
 def _to_dict(action, red_fives: bool) -> dict:
     return {**json.loads(action.to_mjai(red_fives)), "ids": [action.tile, *action.consume_tiles]}
-
-
-def _is_multi(game_mode: str) -> bool:
-    try:
-        game_length(game_mode)
-    except ValueError:
-        return False
-    return True
 
 
 class RecordWriter:

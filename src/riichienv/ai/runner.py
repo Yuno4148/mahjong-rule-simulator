@@ -256,6 +256,7 @@ def make_game_factory(
     mixed: bool = False,
     ctx: SeatContext | None = None,
     recorder=None,
+    seating_of: Callable[[int], Callable[[int], tuple]] | None = None,
 ):
     """index 番目の対局：seed は `seed_base + index`、学ぶ側（必ず最新）の席は index を4で割った余り。
 
@@ -263,7 +264,9 @@ def make_game_factory(
     なければ、設定の `game_mode` の1つの長さ（段階1）。
 
     席の決め方は `seating.decide_seats`（`mixed`・`ctx` もそちら）。更新の番号と、その更新の世代は `ctx`（学習では
-    更新のたびに入れ替わる）から読む。`recorder` は、対局の記録を足す相手（`record.RecordWriter`。なければ残さない）。
+    更新のたびに入れ替わる）から読む。`seating_of`（対局の番号から、局の番号 → 4席の決め方を返す関数）を渡すと、
+    席の決め方をそれに置き換える（牌譜を作るコマンド）。
+    `recorder` は、対局の記録を足す相手（`record.RecordWriter`。なければ残さない）。
     """
     modes = ("4p-single", "4p-east", "4p-half")
     probs = None
@@ -281,6 +284,9 @@ def make_game_factory(
 
         def seating(kyoku_no: int):
             return decide_seats(cfg, learner, index, kyoku_no, ctx.update, ctx.gens, mixed)
+
+        if seating_of is not None:
+            seating = seating_of(index)
 
         return Game(
             seed_base + index,

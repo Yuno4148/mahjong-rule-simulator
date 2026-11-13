@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -31,6 +32,28 @@ from .round_table import outcome_table, outlook
 from .seating import LATEST, MACHINE, SeatKind
 
 WINS = (ActionType.TSUMO, ActionType.RON)
+
+
+class Timing:
+    """対局を進める時間の内訳（秒）と、網に通した回数・場面の数。速さの見極めに使う。"""
+
+    PARTS = ("inputs", "tables", "nets", "env", "kyoku")
+
+    def __init__(self):
+        self.sec = dict.fromkeys(self.PARTS, 0.0)
+        self.calls = 0  # 網に通した回数
+        self.scenes = 0  # 網に通した場面の数
+
+    def add(self, part: str, t0: float) -> float:
+        now = time.perf_counter()
+        self.sec[part] += now - t0
+        return now
+
+    def row(self) -> dict:
+        out = {f"t_{k}": round(v, 2) for k, v in self.sec.items()}
+        out["net_calls"] = self.calls
+        out["net_batch"] = round(self.scenes / max(self.calls, 1), 1)
+        return out
 
 
 @dataclass
@@ -194,8 +217,11 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
     seed_rng: int = 0,
     on_segment: Callable[[Segment], None] | None = None,
     draw_max_shanten: int | None = None,
+    timing: Timing | None = None,
 ) -> list[Result]:
     """卓 `specs` を最後まで打つ。結果を返す（最新の重みの席の局ごとのデータは `on_segment` に渡す）。"""
+    tm = timing or Timing()
+    clock = time.perf_counter
     todo = list(specs)
     live: list[_Table] = []
     results: list[Result] = []
@@ -204,7 +230,9 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
     while todo or live:
         while todo and len(live) < n_envs:
             t = _Table(todo.pop(0), rule, recorder, seed_rng)
+            t0 = clock()
             t.start_kyoku(analysis, device)
+            tm.add("kyoku", t0)
             live.append(t)
         # 判断の場面を集める
         asks: dict[SeatKind, list[tuple[_Table, int, Scene, dict]]] = {}
@@ -240,14 +268,21 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                 if kind == MACHINE:
                     acts[pid] = t.env.zentsuppa_action(o)
                     continue
+                t0 = clock()
                 scene, info = scene_of(t.env, o, draw_max_shanten)
+                tm.add("inputs", t0)
                 asks.setdefault(kind, []).append((t, pid, scene, info))
             actions[ti] = acts
         index = {id(t): ti for ti, t in enumerate(live)}
         for kind, items in asks.items():
+            t0 = clock()
             groups = [t.groups_for(pid, analysis, device) for t, pid, _, _ in items]
+            t0 = tm.add("tables", t0)
             noises = [t.noise[pid] for t, pid, _, _ in items]
             choices = ag.choose(brains[kind], [x[2] for x in items], groups, noises, device, greedy)
+            tm.add("nets", t0)
+            tm.calls += 1
+            tm.scenes += len(items)
             for (t, pid, scene, info), g, c in zip(items, groups, choices):
                 first, second = info["first"][c.action], info["second"][c.action]
                 legal = {
@@ -276,9 +311,12 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
         for ti, t in enumerate(live):
             if t.rec:
                 t.rec.step(actions[ti], t.env.rule.aka_dora)
+            t0 = clock()
             t.obs = t.env.step(actions[ti])
+            t0 = tm.add("env", t0)
             t.tick += 1
             if t.env.done() or t.key() != t._key:
+                t0 = clock()
                 for seg in t.end_kyoku(analysis, device, keep and not greedy):
                     if on_segment:
                         on_segment(seg)
@@ -292,6 +330,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                     results.append(r)
                     continue
                 t.start_kyoku(analysis, device)
+                tm.add("kyoku", t0)
             nxt.append(t)
         live = nxt
     return results

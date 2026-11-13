@@ -25,6 +25,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import time
 from dataclasses import asdict
 
@@ -32,7 +33,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from . import nets
+from . import memory, nets
 from . import play as pl
 from .agent import Brain, to_batch
 from .analysis import load_analysis
@@ -44,6 +45,26 @@ from .seating import LATEST, MACHINE
 LEARN_SEED = 7_000_000_000_000  # 学習の対局の山（ほかの範囲と重ならない）
 EVAL_SEED = 8_000_000_000_000  # 学習中の評価の山
 POLICY_PARTS = ("push", "action", "value")
+
+
+def resource_usage(device) -> dict:
+    """メモリ（プロセス・GPU の確保量と、この更新の間の最大）と、GPU の使用率（その時点。nvidia-smi）。"""
+    out = memory.usage(device)
+    if device.type == "cuda":
+        out["gpu_peak_gb"] = round(torch.cuda.max_memory_allocated(device) / 1e9, 3)
+        try:
+            q = subprocess.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            ).stdout.split(",")
+            out["gpu_util_pct"], out["gpu_used_mb"], out["gpu_total_mb"] = (float(x) for x in q[:3])
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    out["cpus"] = os.cpu_count()
+    return out
 
 
 def rule_targets(groups: np.ndarray, round_token: np.ndarray) -> tuple[np.ndarray, int]:
@@ -117,6 +138,7 @@ class Trainer:
             self.updates, self.gens = d["updates"], d["gens"]
             self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
         self._gen_cache: dict[int, Brain] = {}
+        self.timing = pl.Timing()
 
     # ---- 卓 ----
 
@@ -181,6 +203,7 @@ class Trainer:
             on_segment=keep,
             seed_rng=self.updates * 100 + salt,
             draw_max_shanten=self.draw_max_shanten(),
+            timing=self.timing,
         )
         return segs, results
 
@@ -297,6 +320,9 @@ class Trainer:
 
     def update(self) -> dict:
         t0 = time.time()
+        self.timing = pl.Timing()
+        if self.device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(self.device)
         segs, results = self.collect()
         t1 = time.time()
         steps, adv, ret, raw = self.advantages(segs)
@@ -327,6 +353,8 @@ class Trainer:
             "tol_mean": float(np.mean(tols)) if tols else 0.0,
             "floor_mean": float(np.mean([st.choice.floor for st in steps])) if steps else 0.0,
             **stats,
+            **self.timing.row(),
+            **resource_usage(self.device),
         }
         if self.updates % self.cfg.learn_gen_every == 0:
             self.save_generation()

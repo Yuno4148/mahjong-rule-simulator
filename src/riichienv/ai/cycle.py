@@ -31,6 +31,7 @@ import numpy as np
 
 from . import analysis as an
 from . import learn as ln
+from . import memory
 from . import play as pl
 from . import reads as rd
 from .agent import Brain
@@ -56,6 +57,7 @@ def _commit() -> str:
 
 
 def log_line(run: str, row: dict) -> None:
+    row = {**row, "rss_gb": round(memory.rss_gb(), 3)}
     print(json.dumps(row, ensure_ascii=False), flush=True)
     with open(os.path.join(run, "cycle_log.jsonl"), "a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -70,26 +72,33 @@ def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> Non
             **{k: getattr(cfg, k) for k in ("rec_seed", "rec_solo_ratio", "rec_machine_prob", "n_envs")},
         }
     )
+    t0 = time.time()
     played = make_records(models, rec_cfg, normalizer, device, run, east, half)
-    log_line(run, {"stage": "boot_records", **played})
+    log_line(run, {"stage": "boot_records", "seconds": round(time.time() - t0, 1), **played})
+    t0 = time.time()
     result = an.build_analysis(run, cfg)
     log_line(
         run,
         {
             "stage": "boot_analysis",
+            "seconds": round(time.time() - t0, 1),
             "loss": result.get("loss"),
             "games": result.get("games"),
             "round_rms": result.get("round_rms"),
         },
     )
     brain = Brain(cfg.brain_width, cfg.brain_layers).to(resolve_device(cfg.device))
+    t0 = time.time()
     meta = rd.build_data(run, cfg)
+    t1 = time.time()
     report = rd.fit_reads(brain, run, cfg, resolve_device(cfg.device))
     rd.save_brain(os.path.join(run, "brain.pt"), brain, {"reads": report})
     log_line(
         run,
         {
             "stage": "boot_reads",
+            "seconds_data": round(t1 - t0, 1),
+            "seconds_fit": round(time.time() - t1, 1),
             "data": meta,
             "loss": {k: v["loss"] for k, v in report.items()},
             "naive": {k: v.get("naive") for k, v in report.items()},
@@ -193,8 +202,11 @@ def main(argv: list[str] | None = None) -> None:
                 lock.touch()
                 log_line(args.run, {"stage": "learn", **row})
                 if tr.updates % cfg.learn_eval_every == 0:
+                    t0 = time.time()
                     ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)
-                    log_line(args.run, {"stage": "eval", "update": tr.updates, **ev})
+                    log_line(
+                        args.run, {"stage": "eval", "update": tr.updates, "seconds": round(time.time() - t0, 1), **ev}
+                    )
                 if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
                     log_line(args.run, rebuild(tr))
     except LockedError as e:

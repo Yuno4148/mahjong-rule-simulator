@@ -924,6 +924,18 @@ impl RiichiEnv {
         )
     }
 
+    /// The truth of the current state, for building the targets of a reading model. It reads
+    /// hidden information (every hand, the wall, the ura dora): never use it as an input for
+    /// playing. Four-player games only.
+    pub fn ai_truth(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let GameStateVariant::FourPlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ai_truth supports four-player games only",
+            ));
+        };
+        crate::ai_truth::truth_dict(py, s)
+    }
+
     /// The action the "zentsuppa" machine (a fixed-rule opponent for AI training) takes for
     /// an observation this game gave to a player. One of the observation's legal actions.
     ///

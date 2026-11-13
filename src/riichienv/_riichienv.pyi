@@ -1017,6 +1017,32 @@ class RiichiEnv:
     def ai_conditions_now(self) -> dict[str, Any]:
         """``ai_conditions`` of this game's current round (its own rule and game length). Four-player games only."""
         ...
+    def ai_truth(self) -> dict[str, Any]:
+        """
+        The truth of the current state, for building the targets of a reading model. It reads hidden
+        information (every hand, the wall, the ura dora): never use it as an input for playing.
+        Four-player games only (``ValueError`` otherwise).
+
+        Per seat (little-endian bytes, ``numpy.frombuffer``; tile kinds are the 34 kinds, 1m first):
+
+        - ``shanten``: list of 4, the minimum of the general, seven-pairs and thirteen-orphans shanten
+          (a hand with melds counts as general; -1 for a completed shape).
+        - ``hand_counts``: uint8, 4 x 34, closed-hand tiles by kind (meld tiles not included).
+        - ``ron``: uint8, 4 x 34, 1 if the seat could ron on that tile if another seat discarded it now
+          (a completed shape with a yaku, not furiten; the engine's own check). Non-red tiles.
+        - ``ron_tier`` / ``ron_tier_no_ippatsu``: int16, 4 x 34, the tier (the index in the ron payments of
+          ``ai_conditions``, for the seat's dealer / non-dealer) of that ron, with the ura dora of a riichi
+          seat, honba and sticks excluded; -1 where it is not possible. The first counts ippatsu.
+        - ``tsumo_tier``: int16, 4 x 34, the tier of a tsumo win on each wait (ura dora included; ippatsu,
+          haitei and rinshan excluded); -1 where the tsumo does not win.
+        - ``safe_tiles`` / ``unsafe_tiles``: list of 4, the seat's hand tiles that are safe against all the
+          other three seats (every danger combo of the discard is 0), and the others.
+        - ``wall_counts``: uint8, 34, the tiles left in the live wall (the dead wall excluded), the same for all seats.
+
+        Ron and tsumo are counted only for a hand of 3n+1 tiles (the seat to discard has 3n+2: shanten and
+        counts only).
+        """
+        ...
     def zentsuppa_action(self, obs: Observation) -> Action:
         """
         The action of the "zentsuppa" machine (a fixed-rule opponent for AI training) for an
@@ -1112,6 +1138,15 @@ def ai_round_progress(obs: Observation) -> dict[str, Any]:
     """
     ``wall_remaining``, ``remaining_draws`` (per seat; nobody calls, nobody declares a kan),
     ``ippatsu`` and ``haitei_seat`` (who draws the last tile).
+    """
+    ...
+
+def ai_round_schedule(game_mode: int, round_wind: int, oya: int, rule: GameRule) -> dict[str, Any]:
+    """
+    The rounds that follow a round, from plain values: ``remaining`` (rounds after this one, if the dealer
+    keeps changing; the extension not counted), ``dealer_turns`` (per seat, this round included),
+    ``in_extension`` (south round of an east game / west round of a half game, if the rule has it) and
+    ``extension_left`` (rounds left in the extension after this one, None outside it).
     """
     ...
 

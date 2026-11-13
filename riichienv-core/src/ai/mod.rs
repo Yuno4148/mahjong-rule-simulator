@@ -10,5 +10,7 @@ pub mod hand_state;
 pub mod progress;
 pub mod river;
 pub mod shape;
+pub mod schedule;
 pub mod tokens;
+pub mod truth;
 pub mod zentsuppa;

@@ -1,8 +1,8 @@
 """局の分析モデル：局の始まりの点数状況から、4人の最終順位の並べ方（24通り）の確率を出す。
 
 - 点数状況（`Situation`）：4人の持ち点（起家から数えた絶対の席の順）・親・場風・本場・供託・対局の長さ・残りの局数・
-  残りの親番・延長の印。入力（`features`）は、この値だけから作る。残りの局数と残りの親番は、本体のトークン
-  （`ai_tokens`）の値を読む。延長の判定は、本体に数える値がないので、場風・親・対局の長さから数える。
+  残りの親番・延長の印。入力（`features`）は、この値だけから作る。残りの局数・残りの親番・延長の判定は、本体の
+  局の予定（`ai_round_schedule`）の値を読む。対局の途中の観測は要らない。
 - 出力：24通りの並べ方（順位の順に席を並べた組）の確率。足し合わせて、各席の1〜4位の確率（`rank_probs`）と、
   成績の見込み（`expected_payoff`。天鳳だけ）を出す。
 - データは、記録（`RUN/records/`）を再生して局の始まりごとに作り（`build_data`）、`RUN/analysis_data.npz` に置く。
@@ -26,9 +26,11 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
+from riichienv import GameRule
+from riichienv import _riichienv as core
+
 from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
-from .features import PLAYER_DEALER_TURNS, ROUND_REMAINING
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .payoff import TENHOU_NAME, TENHOU_TABLE, game_length, is_multi, payoff_name
 from .record import read_records, replay
@@ -37,6 +39,7 @@ FEATURE_VERSION = 1
 ANALYSIS_DIM = 52
 SCORE_UNIT = 10000.0
 LENGTHS = ("east", "half")
+GAME_MODES = {"east": 1, "half": 2}  # 本体の対局の長さの番号
 PERMS = list(itertools.permutations(range(4)))  # 順位の順に席を並べた組（1位の席から）
 # MATRIX[並べ方, 席, 順位（0が1位）] = 1：その並べ方で、その席がその順位になる
 MATRIX = torch.tensor([[[float(perm[r] == s) for r in range(4)] for s in range(4)] for perm in PERMS])
@@ -65,24 +68,29 @@ class Situation:
     ext_left: int = -1  # 延長に入っているとき、延長で残っている局の数（今の局を除く）。入っていなければ -1
 
     @classmethod
+    def from_values(
+        cls, scores, oya: int, wind: int, honba: int, sticks: int, length: str, rule: GameRule
+    ) -> Situation:
+        """値から作る。`scores` は4人の持ち点（絶対の席の順）、`length` は east か half。"""
+        plan = core.ai_round_schedule(GAME_MODES[length], wind, oya, rule)
+        left = plan["extension_left"]
+        return cls(
+            tuple(int(s - rule.starting_score) for s in scores),
+            oya,
+            wind,
+            honba,
+            sticks,
+            length,
+            min(plan["remaining"], 7),
+            tuple(plan["dealer_turns"]),
+            -1 if left is None else left,
+        )
+
+    @classmethod
     def from_env(cls, env, game_mode: str) -> Situation:
         """対局の途中の `env`（局の始まり）から作る。"""
-        obs = env.get_observations([0])[0]
-        tokens = env.ai_tokens(obs)
-        remaining = int(np.frombuffer(tokens["round"], "<f4")[ROUND_REMAINING].argmax())
-        players = np.frombuffer(tokens["players"], "<f4").reshape(4, -1)  # 席0から見た並び＝絶対の席の順
-        length = game_length(game_mode)
-        extension = env.round_wind > LENGTHS.index(length)
-        return cls(
-            tuple(int(s - env.rule.starting_score) for s in env.scores()),
-            env.oya,
-            env.round_wind,
-            env.honba,
-            env.riichi_sticks,
-            length,
-            remaining,
-            tuple(int(t) for t in players[:, PLAYER_DEALER_TURNS]),
-            3 - env.oya if extension else -1,
+        return cls.from_values(
+            env.scores(), env.oya, env.round_wind, env.honba, env.riichi_sticks, game_length(game_mode), env.rule
         )
 
     def to_row(self) -> list[int]:

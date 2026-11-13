@@ -174,13 +174,7 @@ pub fn compute_hand_state(hand: &[u8], melds: &[Meld], ctx: &HandStateContext) -
     let hand_counts = tile_counts(hand.iter().copied());
     let meld_counts = tile_counts(melds.iter().flat_map(|m| m.tiles.iter().copied()));
 
-    // 残り枚数：4枚から、見えている枚数を引いたもの。見えている枚数には、自分の手牌と
-    // 副露も含める（渡された見えている枚数に含まれていなくても、少なくともその分は引く）。
-    let mut remaining = [0u8; TILE_MAX];
-    for t in 0..TILE_MAX {
-        let own = hand_counts[t] + meld_counts[t];
-        remaining[t] = 4u8.saturating_sub(ctx.seen_counts[t].max(own));
-    }
+    let remaining = remaining_counts(&hand_counts, &meld_counts, ctx.seen_counts);
 
     // 一般手
     let len_div3 = (hand.len() / 3) as u8;
@@ -280,7 +274,23 @@ where
     }
 }
 
-fn tile_counts<I: IntoIterator<Item = u8>>(tiles: I) -> [u8; TILE_MAX] {
+/// 残り枚数：4枚から、見えている枚数を引いたもの。見えている枚数には、自分の手牌と
+/// 副露も含める（渡された見えている枚数に含まれていなくても、少なくともその分は引く）。
+pub fn remaining_counts(
+    hand_counts: &[u8; TILE_MAX],
+    meld_counts: &[u8; TILE_MAX],
+    seen: &[u8; TILE_MAX],
+) -> [u8; TILE_MAX] {
+    let mut remaining = [0u8; TILE_MAX];
+    for t in 0..TILE_MAX {
+        let own = hand_counts[t] + meld_counts[t];
+        remaining[t] = 4u8.saturating_sub(seen[t].max(own));
+    }
+    remaining
+}
+
+/// 牌（136種の番号）を、牌の種類ごとに数える。
+pub fn tile_counts<I: IntoIterator<Item = u8>>(tiles: I) -> [u8; TILE_MAX] {
     let mut counts = [0u8; TILE_MAX];
     for t in tiles {
         let idx = (t / 4) as usize;

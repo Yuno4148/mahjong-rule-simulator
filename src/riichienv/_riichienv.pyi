@@ -976,6 +976,44 @@ class RiichiEnv:
         - ``shapes``: the shape of each table
         """
         ...
+    def ai_shape(self, obs: Observation, draw_max_shanten: int | None = None) -> dict[str, Any]:
+        """
+        Hand shape of every candidate of an observation this game gave to a player. Four-player games only.
+
+        ``out["discard"]`` / ``out["call"]`` / ``out["kan"]`` are lists with one dict per candidate, in the
+        order of ``ai_tokens`` (pass included in ``call``). A candidate is the 13 tiles after it (after the
+        call and its discard; the hand as it is for pass). Every table is raw little-endian bytes
+        (``numpy.frombuffer`` with the dtype below, reshaped to ``cand["shapes"][name]``). ``out["combo_columns"]``
+        names the columns of ``combos``. Color is 0 manzu, 1 pinzu, 2 souzu, 3 honors; the block kinds, in this
+        order, are shuntsu, koutsu, ryanmen, kanchan, penchan, toitsu, isolated. "Remaining" is 4 minus the
+        tiles the player sees (the player's own hand and melds, every discard, melds and dora indicator).
+
+        - ``shanten`` (3,) int16: general, chiitoitsu, kokushi (99 when the form cannot be); ``min_shanten``
+        - ``ukeire`` (3, 34) uint8: remaining tiles that advance each form; ``tenpai``
+        - ``wait_kinds`` / ``waits`` (34,) uint8: for a tenpai hand, the waiting kinds (0/1) and their remaining
+          tiles; ``furiten`` (the waits include a tile the player discarded or passed, or this candidate's own
+          discard); ``good_shape`` (waits x 4 minus the tiles the player's own hand and melds use is at least 6)
+        - ``split_color`` (S,) uint8, ``split_counts`` (S, 7), ``split_pos`` (S, 7, 9), ``split_uke`` (S, 6, 9):
+          every split of every color. Positions are 0-8 in the color (ryanmen 0-5 for 2-3..7-8, penchan 0 for 12
+          and 1 for 89, honors 0-6). The six ukes: shuntsu by a taatsu (horizontal), koutsu by a pair (vertical),
+          taatsu by an isolated tile (horizontal) and the uke of the taatsu it makes, pair by an isolated tile
+          (vertical) and the uke of the pair it makes; the values are remaining tiles. A color with no tiles has
+          one empty split. ``split_offsets`` is the row of the first split of each color
+        - ``meld_pos`` (4, 2, 9) uint8: melds by color: [shuntsu positions, koutsu positions (kans included)]
+        - ``combos`` (C, 17) int16: every whole-hand combination (one split per color), the fewest shanten first;
+          columns in ``combo_columns``. ``pick_*`` is the split number inside that color. weak_* is -1 when
+          there is no taatsu or pair
+        - ``draw`` (34, 7) int16: per tile kind that can be drawn: remaining, shanten after drawing and discarding
+          the best tile (-1 when the draw wins), ukeire total, tenpai, good shape, class bits (1 advance, 2 improve,
+          4 good tenpai by advancing, 8 good tenpai while staying tenpai), discard kind (-1 for none). Zeros
+          (discard -1) for a tile that cannot be drawn
+        - ``draw_summary`` (4, 3) float32: for advance / improve / good-by-advance / good-by-staying: kinds, remaining
+          tiles, and the rate (remaining tiles / ``unseen_total``; one draw, not the number of draws left)
+        - ``draw_analyzed``: False when ``draw_max_shanten`` is given and the shanten of the candidate is
+          greater (the draw tables are zeros then)
+        - ``unseen_total``, ``shapes``
+        """
+        ...
     def ai_conditions_now(self) -> dict[str, Any]:
         """``ai_conditions`` of this game's current round (its own rule and game length). Four-player games only."""
         ...

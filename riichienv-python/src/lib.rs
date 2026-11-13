@@ -2,6 +2,7 @@ use pyo3::prelude::*;
 
 mod ai_conditions;
 mod ai_river;
+mod ai_shape;
 mod env;
 
 #[pyfunction]

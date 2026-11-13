@@ -114,23 +114,27 @@ pub fn record_discard<T: Copy + Into<u32>>(
     }
 }
 
-/// 自分の待ちの見え方：相手が、34種の牌それぞれで自分に当たるかのコンボ数。
-/// 全員に見えている牌だけで数え（自分の手牌は含めない）、フリテンは自分のもの。
-pub fn visible_combos(obs: &Observation, rule: &GameRule) -> [ComboCounts; TILE_MAX] {
+/// 自分がフリテンになる牌の種類：自分の捨て牌と、見逃した牌（リーチ後・同巡内）。
+pub fn own_furiten(obs: &Observation, rule: &GameRule) -> [bool; TILE_MAX] {
     let me = obs.player_id as usize;
-    let seen = public_seen(
-        obs.discards.each_ref().map(|d| d.as_slice()),
-        obs.melds.each_ref().map(|m| m.as_slice()),
-        &obs.dora_indicators,
-    );
-    let furiten = target_furiten(
+    target_furiten(
         me,
         obs.discards.each_ref().map(|d| d.as_slice()),
         obs.riichi_discard_counts[me],
         obs.last_discard_counts[me],
         rule.doujun_furiten,
+    )
+}
+
+/// 自分の待ちの見え方：相手が、34種の牌それぞれで自分に当たるかのコンボ数。
+/// 全員に見えている牌だけで数え（自分の手牌は含めない）、フリテンは自分のもの。
+pub fn visible_combos(obs: &Observation, rule: &GameRule) -> [ComboCounts; TILE_MAX] {
+    let seen = public_seen(
+        obs.discards.each_ref().map(|d| d.as_slice()),
+        obs.melds.each_ref().map(|m| m.as_slice()),
+        &obs.dora_indicators,
     );
-    combo_counts(&unseen_counts(&seen), &furiten)
+    combo_counts(&unseen_counts(&seen), &own_furiten(obs, rule))
 }
 
 /// 手に残る牌のうち、相手に対して安全な牌の枚数。下家・対面・上家のそれぞれと、3人全員。

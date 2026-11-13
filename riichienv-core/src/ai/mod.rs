@@ -9,5 +9,6 @@ pub mod danger;
 pub mod hand_state;
 pub mod progress;
 pub mod river;
+pub mod shape;
 pub mod tokens;
 pub mod zentsuppa;

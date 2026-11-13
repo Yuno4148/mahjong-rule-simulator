@@ -19,7 +19,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
-import torch
 
 from riichienv import ActionType, RiichiEnv
 
@@ -79,6 +78,8 @@ class Result:
     deal_in: int = 0  # learner が放銃した局の数
     riichi: int = 0  # learner がリーチした局の数
     calls: int = 0  # learner が鳴いた回数
+    draws: int = 0  # 流局（途中流局を含む）の局の数
+    high_start: bool = False  # 始まりの点数状況を指定した卓か
     goals: list[int] = field(default_factory=lambda: [0, 0, 0])  # learner の取りに行くものの数
 
 
@@ -94,9 +95,10 @@ class _Table:
         self.rng = np.random.default_rng([seed_rng, spec.seed])
         self.length = game_length(spec.game_mode)
         self.kyoku_no = -1
-        self.pending: dict[int, int] = {}  # 席 → 2歩目に切る牌
+        self.pending: dict[int, tuple[int, int]] = {}  # 席 → (2歩目に切る牌, 選んだ歩の番号)
+        self.tick = 0  # 進めた歩の数
         self.log_pos = 0
-        self.result = Result(spec.seed, spec.game_mode, spec.learner, [], [], [], 0)
+        self.result = Result(spec.seed, spec.game_mode, spec.learner, [], [], [], 0, high_start=spec.start is not None)
 
     def key(self):
         e = self.env
@@ -169,6 +171,8 @@ class _Table:
                 r.riichi += int(ev["actor"] == me)
             elif ev["type"] in ("chi", "pon", "daiminkan"):
                 r.calls += int(ev["actor"] == me)
+            elif ev["type"] == "ryukyoku":
+                r.draws += 1
         out = []
         if keep:
             for s, steps in self.steps.items():
@@ -216,8 +220,13 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                 if win is not None:
                     acts[pid] = win
                     continue
-                if pid in t.pending and any(a.action_type == ActionType.DISCARD for a in legal):
-                    tile = t.pending.pop(pid)
+                # 鳴き・リーチの直後の打牌だけ、選んだ牌を切る（鳴きが成立しなかったときは、普通に判断する）
+                if (
+                    pid in t.pending
+                    and t.pending[pid][1] == t.tick - 1
+                    and any(a.action_type == ActionType.DISCARD for a in legal)
+                ):
+                    tile = t.pending.pop(pid)[0]
                     acts[pid] = next(
                         (a for a in legal if a.action_type == ActionType.DISCARD and a.tile == tile),
                         next(a for a in legal if a.action_type == ActionType.DISCARD),
@@ -247,7 +256,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                 act = legal[(int(first.action_type), first.tile, tuple(sorted(first.consume_tiles)))]
                 actions[index[id(t)]][pid] = act
                 if second is not None:
-                    t.pending[pid] = second
+                    t.pending[pid] = (second, t.tick)
                 if pid == t.spec.learner:
                     t.result.goals[c.goal] += 1
                 if kind == LATEST and keep:
@@ -268,6 +277,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
             if t.rec:
                 t.rec.step(actions[ti], t.env.rule.aka_dora)
             t.obs = t.env.step(actions[ti])
+            t.tick += 1
             if t.env.done() or t.key() != t._key:
                 for seg in t.end_kyoku(analysis, device, keep and not greedy):
                     if on_segment:
@@ -287,7 +297,6 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
     return results
 
 
-@torch.no_grad()
 def eval_tables(seed: int, games: int, game_mode: str) -> list[TableSpec]:
     """評価と目標の判定の卓：学ぶ側1人（席を回す）と、全ツッパの機械3人。"""
 

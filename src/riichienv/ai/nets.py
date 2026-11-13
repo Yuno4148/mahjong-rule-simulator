@@ -271,7 +271,7 @@ def compare(x: dict[str, Tensor], opp: dict[str, Tensor], progress: dict[str, Te
     # 高打点の下限
     pts = x["cand"][..., CAND_POINTS : CAND_POINTS + 170].view(b, c, 34, 5)
     riichi = x["cand"][..., CAND_KIND + 1] > 0.5
-    tier_ron = torch.where(riichi.unsqueeze(-1), pts[..., 1], pts[..., 0]) * 22.0 - 1.0  # 段（なしは −1）
+    tier_ron = torch.round(torch.where(riichi.unsqueeze(-1), pts[..., 1], pts[..., 0]) * 22.0) - 1.0  # 段（なしは −1）
     waits = x["cand"][..., CAND_WAITS : CAND_WAITS + 34] * 4.0
     meet = ((tier_ron >= floor.view(-1, 1, 1).float()) & (tier_ron >= 0)).float()
     tenpai_meet = (meet * waits).sum(-1) / waits.sum(-1).clamp_min(1e-6)

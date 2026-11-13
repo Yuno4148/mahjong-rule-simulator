@@ -90,7 +90,8 @@ def test_rule_targets_on_a_fixed_table():
 
 def test_high_start_is_a_valid_situation():
     rng = np.random.default_rng(0)
-    for learner in range(4):
+    for n in range(2000):
+        learner = n % 4
         s = ln.high_start(rng, learner)
         assert sum(s["scores"]) == 100000 and min(s["scores"]) == s["scores"][learner]
         third = sorted(s["scores"])[1]
@@ -154,7 +155,7 @@ def test_cycle_runs_end_to_end(tmp_path):
         args += [f"--{k.replace('_', '-')}", str(v)]
     cy.main(args)
     rows = [json.loads(line) for line in open(os.path.join(run, "cycle_log.jsonl"))]
-    stages = [r["stage"] for r in rows]
+    stages = [r["stage"] for r in rows if r["stage"] != "config"]
     assert stages[:3] == ["boot_records", "boot_analysis", "boot_reads"]
     assert stages.count("learn") == 2 and "eval" in stages and "rebuild" in stages
     for r in rows:

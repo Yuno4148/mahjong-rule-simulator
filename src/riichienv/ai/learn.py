@@ -36,7 +36,7 @@ from . import nets
 from . import play as pl
 from .agent import Brain, to_batch
 from .analysis import load_analysis
-from .checkpoint import resolve_device
+from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
 from .reads import _full, _half, load_brain, save_brain
 from .seating import LATEST, MACHINE
@@ -81,8 +81,10 @@ def rule_targets(groups: np.ndarray, round_token: np.ndarray) -> tuple[np.ndarra
 
 def high_start(rng: np.random.Generator, learner: int) -> dict:
     """高い手が要る点数状況：南場、学ぶ側が4着で、3着との点差が 8,000〜16,000 点。"""
-    gap = int(rng.integers(8, 17)) * 1000
-    third = int(rng.integers(200, 301)) * 100
+    g = int(rng.integers(8, 17))
+    gap = g * 1000
+    # 1着 ≥ 2着 ≥ 3着 が作れる範囲で、3着の点数を引く（3着 ≤ 25,000 + 2.5 × 点差）
+    third = int(rng.integers(200, min(300, 250 + (5 * g) // 2) + 1)) * 100
     mine = third - gap
     rest = 100000 - mine - third  # 1着と2着の合計
     second = int(rng.integers(third // 100, rest // 200 + 1)) * 100
@@ -106,11 +108,14 @@ class Trainer:
         self.opt = torch.optim.Adam(params, lr=cfg.learn_lr)
         self.updates = 0
         self.gens: list[int] = []
+        self.rebuilt_at = 0  # 最後に読みのモデルを作り直し終えた更新の番号
+        self.last_ev = 0.0  # 直近の更新の、価値の当たり具合
         if resume and os.path.exists(state_path):
             d = torch.load(state_path, map_location=self.device, weights_only=False)
             self.brain.load_state_dict(d["brain"])
             self.opt.load_state_dict(d["opt"])
             self.updates, self.gens = d["updates"], d["gens"]
+            self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
         self._gen_cache: dict[int, Brain] = {}
 
     # ---- 卓 ----
@@ -120,16 +125,17 @@ class Trainer:
             self._gen_cache = {g: load_brain(os.path.join(self.run, "gens", f"gen_{g:05d}.pt"), self.device)}
         return self._gen_cache[g]
 
-    def specs(self) -> list[pl.TableSpec]:
+    def specs(self, salt: int = 0) -> list[pl.TableSpec]:
+        """学習の対局の卓。`salt` を変えると、同じ更新の番号でも別の山・別の乱数になる（価値の合わせ直しで使う）。"""
         cfg = self.cfg
-        rng = np.random.default_rng([cfg.seed, self.updates])
+        rng = np.random.default_rng([cfg.seed, self.updates, salt])
         gen = self.gens[-1] if self.gens else None
         out = []
         for i in range(cfg.learn_games):
             learner = i % 4
             mode = "4p-east" if rng.random() < cfg.learn_east_ratio else "4p-half"
-            seed = LEARN_SEED + self.updates * 10_000 + i
-            table_rng = np.random.default_rng([cfg.seed, self.updates, i])
+            seed = LEARN_SEED + self.updates * 10_000 + salt * 100 + i
+            table_rng = np.random.default_rng([cfg.seed, self.updates, salt, i])
 
             def seats(k: int, learner=learner, table_rng=table_rng):
                 r = np.random.default_rng([int(table_rng.integers(1 << 30)), k])
@@ -151,7 +157,10 @@ class Trainer:
 
     # ---- 1回の更新 ----
 
-    def collect(self) -> tuple[list[pl.Segment], list[pl.Result]]:
+    def draw_max_shanten(self) -> int | None:
+        return None if self.cfg.learn_draw_max_shanten < 0 else self.cfg.learn_draw_max_shanten
+
+    def collect(self, salt: int = 0) -> tuple[list[pl.Segment], list[pl.Result]]:
         segs: list[pl.Segment] = []
 
         def keep(seg: pl.Segment):
@@ -162,17 +171,16 @@ class Trainer:
         brains = {LATEST: self.brain}
         if self.gens:
             brains[self.gens[-1]] = self._gen_brain(self.gens[-1])
-        dms = None if self.cfg.learn_draw_max_shanten < 0 else self.cfg.learn_draw_max_shanten
         results = pl.play(
-            self.specs(),
+            self.specs(salt),
             brains,
             self.analysis,
             self.cfg.rule,
             self.device,
             self.cfg.n_envs,
             on_segment=keep,
-            seed_rng=self.updates,
-            draw_max_shanten=dms,
+            seed_rng=self.updates * 100 + salt,
+            draw_max_shanten=self.draw_max_shanten(),
         )
         return segs, results
 
@@ -206,6 +214,7 @@ class Trainer:
         rng = np.random.default_rng([cfg.seed, self.updates, 1])
         stats: dict[str, list[float]] = {}
         targets = [rule_targets(st.groups, st.scene.round.astype(np.float32)) for st in steps]
+        stop_policy = False  # 方策の動きが learn_target_kl を超えたら、残りは価値だけを学ぶ
         for _ in range(cfg.learn_epochs):
             order = rng.permutation(len(steps))
             for i in range(0, len(order), cfg.learn_minibatch):
@@ -250,12 +259,11 @@ class Trainer:
                 m = ft >= 0
                 if m.any():
                     rule = rule - d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0][m].mean()
+                policy = 0.0 if stop_policy else 1.0
                 loss = (
-                    loss_pi
+                    policy * (loss_pi - cfg.learn_ent_decide * ent_d - cfg.learn_ent_action * ent_a)
                     + cfg.learn_value_coef * loss_v
-                    - cfg.learn_ent_decide * ent_d
-                    - cfg.learn_ent_action * ent_a
-                    + cfg.learn_rule_coef * rule
+                    + cfg.learn_rule_coef * rule * policy
                 )
                 if not torch.isfinite(loss):
                     raise FloatingPointError("学習の損失が有限でない")
@@ -264,33 +272,60 @@ class Trainer:
                 nn.utils.clip_grad_norm_([p for k in POLICY_PARTS for p in getattr(self.brain, k).parameters()], 1.0)
                 self.opt.step()
                 kl = float(((old_a - new_a).mean() + (old_d - new_d).mean()).detach())
+                if kl > cfg.learn_target_kl and not stop_policy:
+                    stop_policy = True
+                    stats.setdefault("stopped_at", []).append(float(len(stats.get("kl", []))))
                 for k, v in (
                     ("loss_pi", loss_pi),
                     ("loss_v", loss_v),
                     ("ent_decide", ent_d),
                     ("ent_action", ent_a),
                     ("rule", rule),
+                    ("rule_n", float((tt >= 0).sum() + (ft >= 0).sum())),
                     ("kl", kl),
                 ):
                     stats.setdefault(k, []).append(float(v.detach()) if torch.is_tensor(v) else float(v))
         return {k: float(np.mean(v)) for k, v in stats.items()}
 
+    @staticmethod
+    def value_ev(steps, ret) -> float:
+        """価値の当たり具合：1 − Var(局の成績の目標 − 価値) ÷ Var(目標)。"""
+        if not steps:
+            return 0.0
+        v = np.array([st.choice.value for st in steps])
+        return float(1.0 - np.var(ret - v) / max(np.var(ret), 1e-8))
+
     def update(self) -> dict:
         t0 = time.time()
         segs, results = self.collect()
+        t1 = time.time()
         steps, adv, ret, raw = self.advantages(segs)
+        ev = self.value_ev(steps, ret)
         stats = self.ppo(steps, adv, ret) if steps else {}
         self.updates += 1
+        self.last_ev = ev
         goals = np.sum([r.goals for r in results], 0)
+        kyokus = max(sum(r.kyokus for r in results), 1)
+        plain = [r for r in results if not r.high_start]
+        tols = [st.choice.tol for st in steps]
         row = {
             "update": self.updates,
             "games": len(results),
             "steps": len(steps),
             "seconds": round(time.time() - t0, 1),
+            "seconds_collect": round(t1 - t0, 1),
             "reward_rms": float(np.sqrt(np.mean([s.reward**2 for s in segs]))) if segs else 0.0,
             "adv_raw_std": float(raw.std()) if len(raw) else 0.0,
-            "learner_payoff": float(np.mean([r.payoff[r.learner] for r in results])) if results else 0.0,
+            "ev": ev,
+            "learner_payoff": float(np.mean([r.payoff[r.learner] for r in plain])) if plain else 0.0,
+            "win": sum(r.win for r in results) / kyokus,
+            "deal_in": sum(r.deal_in for r in results) / kyokus,
+            "riichi": sum(r.riichi for r in results) / kyokus,
+            "calls": sum(r.calls for r in results) / kyokus,
+            "draw": sum(r.draws for r in results) / kyokus,
             "goal_share": (goals / max(goals.sum(), 1)).round(3).tolist(),
+            "tol_mean": float(np.mean(tols)) if tols else 0.0,
+            "floor_mean": float(np.mean([st.choice.floor for st in steps])) if steps else 0.0,
             **stats,
         }
         if self.updates % self.cfg.learn_gen_every == 0:
@@ -299,15 +334,16 @@ class Trainer:
         return row
 
     def value_warmup(self, max_updates: int) -> list[float]:
-        """読みの網を作り直した直後：方策を動かさず、価値だけを学ばせる（価値の当たり具合が戻るまで。上限あり）。"""
+        """読みの網を作り直した直後：方策を動かさず、価値だけを学ばせる。価値の当たり具合が、作り直しの前の値
+        （`last_ev`）の9割に戻るまで（上限 `max_updates` 回）。山は、本番の更新と重ならないように変える。"""
         out = []
-        for _ in range(max_updates):
-            segs, _ = self.collect()
+        opt = torch.optim.Adam(self.brain.value.parameters(), lr=self.cfg.learn_lr)
+        for k in range(max_updates):
+            segs, _ = self.collect(salt=50 + k)
             steps, _, ret, _ = self.advantages(segs)
-            v = np.array([st.choice.value for st in steps])
-            ev = 1.0 - np.var(ret - v) / max(np.var(ret), 1e-8)
-            out.append(float(ev))
-            opt = torch.optim.Adam(self.brain.value.parameters(), lr=self.cfg.learn_lr)
+            out.append(self.value_ev(steps, ret))
+            if out[-1] >= 0.9 * self.last_ev:
+                break
             for i in range(0, len(steps), self.cfg.learn_minibatch):
                 mb = steps[i : i + self.cfg.learn_minibatch]
                 x = to_batch([_full(s.scene) for s in mb], [s.groups for s in mb], self.device)
@@ -316,19 +352,19 @@ class Trainer:
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
-            if len(out) > 1 and out[-1] >= 0.9 * max(out[0], 1e-3):
-                break
         return out
 
     # ---- 保存 ----
 
     def save(self) -> None:
-        torch.save(
+        save_cpu(
             {
                 "brain": self.brain.state_dict(),
                 "opt": self.opt.state_dict(),
                 "updates": self.updates,
                 "gens": self.gens,
+                "rebuilt_at": self.rebuilt_at,
+                "last_ev": self.last_ev,
             },
             os.path.join(self.run, "learn.pt"),
         )
@@ -345,7 +381,18 @@ def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: in
     out = {}
     for mode in ("4p-east", "4p-half"):
         specs = pl.eval_tables(seed + (0 if mode == "4p-east" else 10**9), games, mode)
-        res = pl.play(specs, {LATEST: brain}, analysis, cfg.rule, device, cfg.n_envs, greedy=True, keep=False)
+        dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
+        res = pl.play(
+            specs,
+            {LATEST: brain},
+            analysis,
+            cfg.rule,
+            device,
+            cfg.n_envs,
+            greedy=True,
+            keep=False,
+            draw_max_shanten=dms,
+        )
         pay = np.array([r.payoff[r.learner] for r in res])
         ranks = np.array([r.ranks[r.learner] for r in res])
         kyokus = max(sum(r.kyokus for r in res), 1)

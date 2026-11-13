@@ -82,14 +82,14 @@ class AiConfig:
     brain_layers: int = 3  # Transformer の層の数
     reads_seed: int = 0  # 読みのデータの乱数と、学習用・確かめ用の分け方
     reads_val_ratio: float = 0.05  # 確かめ用に取り分ける対局の割合
-    reads_opp_per_game: int = 100  # 1対局から、相手の読みのデータに使う場面の上限
-    reads_prog_per_game: int = 150  # 1対局から、手の進行の読みのデータに使う場面の上限（モデルで打った席）
+    reads_opp_per_game: int = 40  # 1対局から、相手の読みのデータに使う場面の上限
+    reads_prog_per_game: int = 60  # 1対局から、手の進行の読みのデータに使う場面の上限（モデルで打った席）
     reads_games_per_shard: int = 200  # データのファイル1つに入れる対局の数
     reads_epochs: int = 3
     reads_lr: float = 3e-4
     reads_batch: int = 256
     reads_density_fallback: bool = False  # 濃淡の損失を、そろえる前の割合にかける（損失が有限でなくなったときの逃げ道）
-    reads_recent_games: int = 2000  # 作り直しのときに、読みのモデルに使う新しい記録の対局の数
+    reads_recent_games: int = 1200  # 作り直しのときに、読みのモデルに使う新しい記録の対局の数
     learn_games: int = 32  # 1回の更新に入れる対局の数
     learn_east_ratio: float = 0.0  # 学習の対局のうち東風戦の割合（残りは半荘戦）
     learn_machine_prob: float = 0.1  # 学習の対局で、学ぶ側以外の席が全ツッパの機械になる確率（局ごと）
@@ -99,7 +99,8 @@ class AiConfig:
     learn_reward_scale: float = 30.0  # 局の成績を割る大きさ（仮。区切り3で、局の成績の大きさを測って決める）
     learn_lr: float = 1e-4
     learn_epochs: int = 2
-    learn_minibatch: int = 256  # 判断の場面の数
+    learn_minibatch: int = 1024  # 判断の場面の数
+    learn_target_kl: float = 0.015  # 方策の動きがこれを超えたら、その更新の残りは方策と迷いの項を外す（価値は続ける）
     learn_clip: float = 0.2
     learn_gae_lambda: float = 0.95
     learn_ent_action: float = 0.03  # 迷いを残す項の重み：行動

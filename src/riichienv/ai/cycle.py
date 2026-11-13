@@ -22,6 +22,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
+import time
 from dataclasses import asdict
 
 import numpy as np
@@ -32,13 +35,24 @@ from . import play as pl
 from . import reads as rd
 from .agent import Brain
 from .checkpoint import load_player, resolve_device
-from .config import AiConfig, add_config_arguments, config_from_args
+from .config import REC_HALF_OFFSET, AiConfig, add_config_arguments, config_from_args
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .make_records import make_records, recorded_seeds
 from .record import RecordWriter
 from .seating import LATEST, MACHINE
 
 CYCLE_SEED_OFFSET = 200_000_000  # 循環の牌譜の山（牌譜を作る対局の山の範囲の中の、東風戦・半荘戦と重ならない所）
+
+
+def _commit() -> str:
+    """このコードの git のコミット（分からなければ空）。"""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        return subprocess.run(
+            ["git", "-C", here, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+    except OSError:
+        return ""
 
 
 def log_line(run: str, row: dict) -> None:
@@ -59,12 +73,29 @@ def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> Non
     played = make_records(models, rec_cfg, normalizer, device, run, east, half)
     log_line(run, {"stage": "boot_records", **played})
     result = an.build_analysis(run, cfg)
-    log_line(run, {"stage": "boot_analysis", "loss": result.get("loss"), "games": result.get("games")})
+    log_line(
+        run,
+        {
+            "stage": "boot_analysis",
+            "loss": result.get("loss"),
+            "games": result.get("games"),
+            "round_rms": result.get("round_rms"),
+        },
+    )
     brain = Brain(cfg.brain_width, cfg.brain_layers).to(resolve_device(cfg.device))
     meta = rd.build_data(run, cfg)
     report = rd.fit_reads(brain, run, cfg, resolve_device(cfg.device))
     rd.save_brain(os.path.join(run, "brain.pt"), brain, {"reads": report})
-    log_line(run, {"stage": "boot_reads", "data": meta, "loss": {k: v["loss"] for k, v in report.items()}})
+    log_line(
+        run,
+        {
+            "stage": "boot_reads",
+            "data": meta,
+            "loss": {k: v["loss"] for k, v in report.items()},
+            "naive": {k: v.get("naive") for k, v in report.items()},
+            "count": {k: v.get("count") for k, v in report.items()},
+        },
+    )
 
 
 def brain_records(tr: ln.Trainer, games: int) -> int:
@@ -73,7 +104,7 @@ def brain_records(tr: ln.Trainer, games: int) -> int:
     folder = os.path.join(tr.run, "records")
     done = recorded_seeds(folder)
     base = cfg.rec_seed + CYCLE_SEED_OFFSET
-    start = max([s - base + 1 for s in done if s >= base] + [0])
+    start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
     specs = []
     for i in range(start, start + games):
         rng = np.random.default_rng([cfg.rec_seed, base + i])
@@ -84,26 +115,43 @@ def brain_records(tr: ln.Trainer, games: int) -> int:
         mode = "4p-east" if rng.random() < 0.5 else "4p-half"
         specs.append(pl.TableSpec(base + i, mode, learner, lambda _k, kinds=kinds: kinds))
     writer = RecordWriter(folder, cfg.record_games_per_file)
-    pl.play(specs, {LATEST: tr.brain}, tr.analysis, cfg.rule, tr.device, cfg.n_envs, keep=False, recorder=writer)
+    pl.play(
+        specs,
+        {LATEST: tr.brain},
+        tr.analysis,
+        cfg.rule,
+        tr.device,
+        cfg.n_envs,
+        keep=False,
+        recorder=writer,
+        draw_max_shanten=tr.draw_max_shanten(),
+    )
     return games
 
 
 def rebuild(tr: ln.Trainer) -> dict:
     """読みのモデル（局の分析・相手の読み・手の進行）を、新しい牌譜で前の重みから作り直し、価値を合わせ直す。"""
     cfg = tr.cfg
+    t0 = time.time()
     brain_records(tr, cfg.cycle_record_games)
     result = an.build_analysis(tr.run, cfg, resume=True)
     tr.analysis, _ = an.load_analysis(os.path.join(tr.run, "analysis.pt"), tr.device)
     rd.build_data(tr.run, cfg, max_games=cfg.reads_recent_games, recent=True)
     report = rd.fit_reads(tr.brain, tr.run, cfg, tr.device)
     warm = tr.value_warmup(cfg.cycle_value_warmup_max)
+    tr.rebuilt_at = tr.updates
     tr.save()
     return {
         "stage": "rebuild",
         "update": tr.updates,
+        "seconds": round(time.time() - t0, 1),
+        "games": result.get("games"),
         "analysis_loss": result.get("loss"),
+        "round_rms": result.get("round_rms"),
         "reads_loss": {k: v["loss"] for k, v in report.items()},
+        "reads_count": {k: v.get("count") for k, v in report.items()},
         "value_ev": warm,
+        "ev_before": tr.last_ev,
     }
 
 
@@ -121,15 +169,28 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     cfg = config_from_args(args)
     os.makedirs(args.run, exist_ok=True)
+    log_line(
+        args.run,
+        {"stage": "config", "commit": _commit(), "args": sys.argv[1:] if argv is None else argv, **asdict(cfg)},
+    )
     try:
-        with RunLock(args.run, cfg.lock_timeout_min, args.take_over):
+        with RunLock(args.run, cfg.lock_timeout_min, args.take_over) as lock:
             if not os.path.exists(os.path.join(args.run, "brain.pt")):
                 if not args.stage1:
                     raise SystemExit("RUN/brain.pt がないので、--stage1 で第1段階のモデルを渡す")
                 bootstrap(args.run, cfg, args.stage1, args.boot_east, args.boot_half)
             tr = ln.Trainer(args.run, cfg, resume=True)
+            # 作り直しの途中で切れていたら、先に作り直す
+            if (
+                tr.updates > 0
+                and tr.updates % cfg.cycle_rebuild_every == 0
+                and tr.rebuilt_at != tr.updates
+                and tr.updates < args.updates
+            ):
+                log_line(args.run, rebuild(tr))
             while tr.updates < args.updates:
                 row = tr.update()
+                lock.touch()
                 log_line(args.run, {"stage": "learn", **row})
                 if tr.updates % cfg.learn_eval_every == 0:
                     ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)

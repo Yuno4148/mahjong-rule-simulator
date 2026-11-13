@@ -12,6 +12,8 @@ trap 'exit 130' INT TERM
 cd "$MJ_REPO"
 
 cycle() {  # cycle <フォルダの名前> <更新の回数（合計）>
+  # 読みのデータ（数GB）は、ドライブではなく Colab の手元のディスクに置く（切れたら、次の作り直しで作り直す）
+  export MJ_READS_DIR="/content/reads_$1"
   python -m riichienv.ai.cycle --run "$MJ_BASE/runs/$1" --updates "$2" \
     --stage1 "$MJ_BASE/runs/entall_e03/checkpoint.pt" --boot-east 1000 --boot-half 1000 \
     --n-envs 64 --take-over 2>&1 | tee -a "$MJ_BASE/status/cycle_$1.log"

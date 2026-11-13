@@ -39,7 +39,7 @@ from riichienv import ActionType
 
 from . import nets
 from .agent import Brain
-from .checkpoint import resolve_device
+from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
 from .inputs import PASS, RIICHI, Scene, batch, scene_of
 from .record import read_records, replay
@@ -371,7 +371,7 @@ def _records(files: list[str], recent: bool):
 def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bool = False, log=print) -> dict:
     """記録から、読みのモデルのデータを作る。`max_games` は使う対局の数の上限（`recent` なら新しい方から）。
     記録の対局の数と、使い方が変わっていなければ、作り直さない。"""
-    folder = os.path.join(run, "reads")
+    folder = reads_dir(run)
     meta_path = os.path.join(folder, "meta.json")
     files = record_files(run)
     source = sum(1 for f in files for _ in read_records(f))
@@ -401,7 +401,8 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
             break
         val = np.random.default_rng([cfg.reads_seed, rec["seed"]]).random() < cfg.reads_val_ratio
         val_games += int(val)
-        opp, prog = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng)
+        dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
+        opp, prog = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
         for s in opp:
             s["val"] = val
         for s in prog:
@@ -420,8 +421,13 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
     return meta
 
 
+def reads_dir(run: str) -> str:
+    """読みのデータの置き場所。環境変数 MJ_READS_DIR があればそこ（Colab の手元のディスクなど）、なければ RUN/reads。"""
+    return os.environ.get("MJ_READS_DIR") or os.path.join(run, "reads")
+
+
 def shards(run: str):
-    for path in sorted(glob.glob(os.path.join(run, "reads", "shard_*.pkl"))):
+    for path in sorted(glob.glob(os.path.join(reads_dir(run), "shard_*.pkl"))):
         with open(path, "rb") as f:
             yield pickle.load(f)
 
@@ -623,7 +629,7 @@ def evaluate_reads(brain: Brain, run: str, part: str, cfg: AiConfig, device, w) 
 
 
 def save_brain(path: str, brain: Brain, info: dict | None = None) -> None:
-    torch.save({"state": brain.state_dict(), "width": brain.width, "layers": brain.layers, "info": info or {}}, path)
+    save_cpu({"state": brain.state_dict(), "width": brain.width, "layers": brain.layers, "info": info or {}}, path)
 
 
 def load_brain(path: str, device="cpu") -> Brain:

@@ -94,6 +94,23 @@ def test_model_output_shapes():
     assert kan.shape == (b, 3) and (kan[:, 0] == 0).all()
 
 
+def test_linear_inputs_are_contiguous(monkeypatch):
+    # MPS は、線形の計算の入力が連続した並びでないとき、形ごとに計算グラフを作る（メモリの断片化のもと）
+    m, b = small_models(CFG), 3
+    r, p = torch.zeros(b, ROUND_DIM), torch.zeros(b, 4, PLAYER_DIM)
+    d, dm = torch.randn(b, 5, DISCARD_DIM), torch.ones(b, 5, dtype=torch.bool)
+    seen, linear = [], torch.nn.functional.linear
+
+    def spy(x, *a, **k):
+        seen.append(x.is_contiguous())
+        return linear(x, *a, **k)
+
+    monkeypatch.setattr(torch.nn.functional, "linear", spy)
+    push = m.push.push(r, p, "discard", d, dm)
+    m.discard(p, d, dm, push)
+    assert seen and all(seen)
+
+
 def test_sampling_and_kan_none_is_zero():
     gen = torch.Generator().manual_seed(0)
     # 「しない」は0に固定。候補の点数が十分低ければ、ほぼ必ずしない。候補が0を超えれば、評価ではそのカン。

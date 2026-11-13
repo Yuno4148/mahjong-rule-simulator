@@ -41,8 +41,8 @@ class TokenEncoder(nn.Module):
         self.kind = nn.Parameter(torch.randn(len(dims), width) * 0.02)
         self.summary = nn.Parameter(torch.randn(1, 1, width) * 0.02)
         layer = nn.TransformerEncoderLayer(
-            width, heads, ff, dropout=0.0, activation="gelu", batch_first=True, norm_first=True
-        )
+            width, heads, ff, dropout=0.0, activation="gelu", batch_first=False, norm_first=True
+        )  # 列を先にする：中の線形の計算に連続した並びを渡す（MPS は連続でない入力のとき、形ごとに計算グラフを作る）
         self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(width)
 
@@ -66,9 +66,9 @@ class TokenEncoder(nn.Module):
             valid.append(mask if mask is not None else torch.ones(batch, n, dtype=torch.bool, device=first.device))
             spans[name] = (pos, pos + n)
             pos += n
-        h = self.encoder(torch.cat(parts, 1), src_key_padding_mask=~torch.cat(valid, 1))
-        h = self.norm(h)
-        return h[:, 0], {name: h[:, a:b] for name, (a, b) in spans.items()}
+        seq = torch.cat(parts, 1).transpose(0, 1).contiguous()  # (列, 束, 幅)
+        h = self.norm(self.encoder(seq, src_key_padding_mask=~torch.cat(valid, 1)))
+        return h[0], {name: h[a:b].transpose(0, 1).contiguous() for name, (a, b) in spans.items()}
 
 
 def add_columns(cands: Tensor, push: Tensor, flags: tuple[float, ...] | None = None) -> Tensor:

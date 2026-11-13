@@ -143,7 +143,7 @@ class Choice:
 
 
 @torch.no_grad()
-def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greedy: bool) -> list[Choice]:
+def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greedy: bool, gen=None) -> list[Choice]:
     """場面の並びについて、決定と行動を選ぶ。`noises` は場面ごとの局の乱数（評価では使わない）。"""
     x = to_batch(scenes, groups, device)
     x2, opp, progress = brain.reads(x)
@@ -168,7 +168,7 @@ def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greed
     if greedy:
         action = la.argmax(-1)
     else:
-        action = torch.multinomial(la.exp(), 1)[:, 0]
+        action = torch.multinomial(la.exp(), 1, generator=gen)[:, 0]
     lp_action = la.gather(-1, action[:, None])[:, 0]
     value = brain.value_of(x2)
     out = []

@@ -22,13 +22,11 @@ RUN には、局の分析モデル（analysis.pt）と、読みの網を学ば�
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import math
 import os
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
 import numpy as np
@@ -140,9 +138,6 @@ class Trainer:
             self.updates, self.gens = d["updates"], d["gens"]
             self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
         self._gen_cache: dict[int, Brain] = {}
-        self._prefetch = None  # PPO の間に打っている、次の更新の対局（Future）
-        self.target: int | None = None  # 回す更新の回数の合計（分かっていれば。最後の更新の後に、次の対局を打たない）
-        self._bg = ThreadPoolExecutor(max_workers=1)
 
     # ---- 卓 ----
 
@@ -222,12 +217,6 @@ class Trainer:
         )
         return segs, results, timing
 
-    def drop_prefetch(self) -> None:
-        """PPO の間に打ち始めた次の更新の対局を、待ってから捨てる（読みのモデルを作り直す前と、終わるとき）。"""
-        if self._prefetch is not None:
-            self._prefetch.result()
-            self._prefetch = None
-
     def advantages(self, segs: list[pl.Segment]):
         lam = self.cfg.learn_gae_lambda
         steps, adv, ret = [], [], []
@@ -248,6 +237,42 @@ class Trainer:
         ret = np.array(ret, np.float32)
         adv_n = (adv - adv.mean()) / (adv.std() + 1e-8)
         return steps, adv_n, ret, adv
+
+    @torch.no_grad()
+    def _fastpath_gap(self, mb, dev, train_d, train_a) -> dict:
+        """食い違いの原因を確かめる：同じ小分けの確率を、評価の状態で、Transformer の推論の近道を使う・使わないの
+        両方で計算し、学習の状態（勾配あり）の値との差の最大を出す。近道の設定は、終わったら元に戻す。"""
+        mha = getattr(torch.backends, "mha", None)
+        if mha is None or not hasattr(mha, "set_fastpath_enabled"):
+            return {}
+        before = mha.get_fastpath_enabled()
+        out = {}
+        try:
+            self.brain.eval()
+            for on in (False, True):
+                mha.set_fastpath_enabled(on)
+                x = to_batch([_full(s.scene) for s in mb], [s.groups for s in mb], dev)
+                x2, opp, progress = self.brain.reads(x)
+                d = self.brain.decide_logits(x2)
+                goal = torch.tensor([s.choice.goal for s in mb], device=dev)
+                tol = torch.from_numpy(np.stack([s.choice.tol for s in mb])).to(dev)
+                floor = torch.tensor([s.choice.floor for s in mb], device=dev)
+                act = torch.tensor([s.choice.action for s in mb], device=dev)
+                lp_d = (
+                    d["goal"].gather(-1, goal[:, None])[:, 0]
+                    + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
+                    + d["floor"].gather(-1, floor[:, None])[:, 0]
+                )
+                lp_a = self.brain.action_logits(x2, opp, progress, goal, tol, floor).gather(-1, act[:, None])[:, 0]
+                tag = "on" if on else "off"
+                out[f"fastpath_{tag}_gap_decide"] = [float((lp_d - train_d).abs().max())]
+                out[f"fastpath_{tag}_gap_action"] = [float((lp_a - train_a).abs().max())]
+        finally:
+            mha.set_fastpath_enabled(before)
+            self.brain.train()
+            self.brain.opp.eval()
+            self.brain.progress.eval()
+        return out
 
     def ppo(self, steps, adv, ret) -> dict:  # noqa: PLR0915  PPO の1回の流れを1か所で読めるようにする
         cfg = self.cfg
@@ -317,6 +342,7 @@ class Trainer:
                 self.opt.step()
                 kl = float(((old_a - new_a).mean() + (old_d - new_d).mean()).detach())
                 if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との食い違い（0 に近いはず）
+                    stats.update(self._fastpath_gap(mb, dev, new_d.detach(), new_a.detach()))
                     stats["kl0_action"] = [float((old_a - new_a).abs().mean().detach())]
                     stats["kl0_decide"] = [float((old_d - new_d).abs().mean().detach())]
                 if kl > cfg.learn_target_kl and not stop_policy:
@@ -346,17 +372,8 @@ class Trainer:
         t0 = time.time()
         if self.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(self.device)
-        stale = self._prefetch is not None
-        if stale:
-            segs, results, timing = self._prefetch.result()
-            self._prefetch = None
-        else:
-            segs, results, timing = self.collect()
+        segs, results, timing = self.collect()
         t1 = time.time()
-        if self.cfg.learn_overlap and (self.target is None or self.updates + 1 < self.target):
-            # 次の更新の対局を、今の重みの写しで、PPO の間に打ち始める（1つ前の重みで打つことになる）
-            snapshot = copy.deepcopy(self.brain).eval()
-            self._prefetch = self._bg.submit(self.collect, 0, self.updates + 1, snapshot, list(self.gens))
         steps, adv, ret, raw = self.advantages(segs)
         ev = self.value_ev(steps, ret)
         stats = self.ppo(steps, adv, ret) if steps else {}
@@ -372,7 +389,6 @@ class Trainer:
             "steps": len(steps),
             "seconds": round(time.time() - t0, 1),
             "seconds_collect": round(t1 - t0, 1),
-            "stale": int(stale),
             "reward_rms": float(np.sqrt(np.mean([s.reward**2 for s in segs]))) if segs else 0.0,
             "adv_raw_std": float(raw.std()) if len(raw) else 0.0,
             "ev": ev,
@@ -481,7 +497,6 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     cfg = config_from_args(args)
     tr = Trainer(args.run, cfg, args.resume)
-    tr.target = tr.updates + args.updates
     with open(os.path.join(args.run, "learn_config.json"), "w") as f:
         json.dump(asdict(cfg), f, ensure_ascii=False, indent=1)
     for _ in range(args.updates):
@@ -494,7 +509,6 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(ev, ensure_ascii=False), flush=True)
             with open(os.path.join(args.run, "learn_eval.jsonl"), "a") as f:
                 f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-    tr.drop_prefetch()
 
 
 if __name__ == "__main__":

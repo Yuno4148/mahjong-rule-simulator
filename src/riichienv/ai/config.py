@@ -108,7 +108,6 @@ class AiConfig:
     learn_value_coef: float = 0.5
     learn_rule_coef: float = 0.1  # 規則で決まる場面の、押し引きの正解の損失の重み
     learn_draw_max_shanten: int = -1  # 1枚引いて変わる範囲を数える手の向聴数の上限（−1 なら絞らない）
-    learn_overlap: bool = True  # 今回の PPO（GPU）の間に、次の更新の対局（CPU）を、1つ前の重みで打ち始める
     learn_threads: int = 0  # 入力の組み立ての並列の数（0 なら CPU の数）
     learn_eval_games: int = 256  # 学習中の評価の対局の数（東風戦・半荘戦のそれぞれ）
     learn_eval_every: int = 10  # 評価の間隔（更新の回数）

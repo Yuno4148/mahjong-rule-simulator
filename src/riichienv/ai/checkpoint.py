@@ -17,6 +17,7 @@ from . import memory
 from .config import AiConfig, without_workplace
 from .features import Normalizer
 from .models import AiModels
+from .payoff import payoff_name
 
 
 @dataclass
@@ -104,6 +105,7 @@ def save_checkpoint(
         "config": asdict(cfg),
         "normalizer": asdict(normalizer),
         "commit": code_commit(),
+        "payoff": payoff_name(cfg.rule),  # 成績の式の名前と版
         "state": asdict(state),
         "torch_generator": generator.get_state(),
         "numpy_rng": rng.bit_generator.state,

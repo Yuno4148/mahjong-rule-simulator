@@ -55,6 +55,10 @@ class AiConfig:
     # メモリがこれを超えたら、保存して止める（0なら使わない）。MPS はプロセス + GPU の確保量、CUDA はプロセスだけ
     max_memory_gb: float = 5.0
 
+    # --- 対局の記録（record.py）：入にすると、学習の対局を RUN/records/ に残す ---
+    record: bool = False
+    record_games_per_file: int = 1000  # 1つのファイルに入れる対局の数
+
     # --- 山（seed）の範囲。互いに重ならない、離れた範囲に置く（`seed_ranges` と、そのテストを参照） ---
     # 学習の山は `seed × 10^7 + 対局の番号`（10^12 未満）。ほかは下の始まりから。本体の seed は u64。
     eval_seed: int = 1_000_000_000_000  # 評価（1局だけの対局）。東風戦・半荘戦の評価は + 10^9 から

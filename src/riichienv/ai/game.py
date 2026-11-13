@@ -49,6 +49,8 @@ from .features import (
     ObsRec,
     outcome_features,
 )
+from .payoff import payoff
+from .record import RecordWriter
 from .seating import LATEST, MACHINE, SeatKind, decide_seats
 
 CALLS = {ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN}
@@ -395,6 +397,8 @@ class Game:
       `release()` で、要る結果（`result`・`starts` など）だけを残す。
     - `keep_turns` を False にすると、手番の記録を最初から残さない（評価・データ集めで使う）。
     - `keep_samples` は、押し度の記録（`result.samples`。評価で使う）を `learner` の席について残すか。
+    - `recorder`（`record.RecordWriter`）を渡すと、終わった対局を1件ずつ記録のファイルに足す（None なら残さない）。
+    - 東風戦・半荘戦の最終的なポイントは、成績の式（`payoff.payoff`）の値。
     """
 
     def __init__(
@@ -408,6 +412,7 @@ class Game:
         seating: Callable[[int], tuple[SeatKind, ...]] | None = None,
         keep_turns: bool = True,
         keep_samples: bool = True,
+        recorder: RecordWriter | None = None,
     ):
         self.seed = seed
         self.learner = learner
@@ -418,6 +423,7 @@ class Game:
         self.need_outcome = need_outcome and self.multi
         self.keep_turns = keep_turns
         self.keep_samples = keep_samples
+        self._rec = recorder.open_game(seed, game_mode, rule) if recorder else None
         self.seating = seating or (lambda kyoku_no: decide_seats(None, learner, 0, kyoku_no, mixed=False))
         self.result: GameResult | None = None
         self.seats: dict[int, Seat] = {}  # 今の局の、機械でない席
@@ -466,6 +472,8 @@ class Game:
                 for seat in self.seats.values():
                     if seat.tracked:
                         seat.end_tenpai = self._tenpai_after(env, obs, actions, seat.index)
+            if self._rec:
+                self._rec.step(actions, env.rule.aka_dora)
             obs = env.step(actions)
             if env.done() or (self.multi and self._kyoku_key(env) != self._key):
                 yield from self._end_kyoku(env)
@@ -529,6 +537,8 @@ class Game:
         self.kinds = self.seating(self._kyoku_no - 1)
         if self.kinds[self.learner] != LATEST:
             raise RuntimeError("学ぶ側（learner）の席は、最新の重みでなければならない")
+        if self._rec:
+            self._rec.kyoku(self.kinds)
         samples = self._samples if self.keep_samples else None
         self.seats = {
             s: Seat(s, self.normalizer, kind, self.keep_turns, samples if s == self.learner else None)
@@ -565,7 +575,7 @@ class Game:
         self._kyokus.append(stats[self.learner])
         self.seats = {}
         if done:
-            target = [float(p) for p in env.points()]
+            target = payoff(env, self.rule, self.game_mode) if self.multi else [0.0] * 4
             self.final_abs = list(target)
         else:
             yield from self._observe_kyoku(env)  # 次の局の始まりを記録し、その予測をもらう（席はまだ決めない）
@@ -626,13 +636,15 @@ class Game:
     def _finish(self, env: RiichiEnv, start: int) -> GameResult:
         me = self.learner
         k = self._kyokus
+        if self._rec:
+            self._rec.finish(env, self.rule)
         return GameResult(
             seed=self.seed,
             learner=me,
             delta=(env.scores()[me] - start) / 1000.0,
             calls=sum(x[4] for x in k),
             samples=self._samples,
-            final_points=float(env.points()[me]) if self.multi else 0.0,
+            final_points=self.final_abs[me] if self.multi else 0.0,
             rank=int(env.ranks()[me]) if self.multi else 0,
             kyokus=k,
         )

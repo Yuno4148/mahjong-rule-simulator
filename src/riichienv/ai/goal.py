@@ -2,7 +2,7 @@
 
 決まった山（seed）の決まった回数（既定は1万回。`--games` か設定の `goal_games` で変える）を、学ぶ側1人と
 全ツッパの機械3人で、席を回して打つ。学ぶ側は最も高いものを選ぶ（評価）。東風戦と半荘戦で同じ山を使う。
-学ぶ側の最終的なポイント（素点＋順位点。本体の `points()`）の平均と、その95%の信頼区間（正規近似：
+学ぶ側の最終的なポイント（成績の式。`payoff.py`）の平均と、その95%の信頼区間（正規近似：
 平均 ± 1.96 × 標準誤差）を出し、「信頼区間の下の端が 0 を上回るか」を判定する。東風戦・半荘戦の両方で
 上回れば、目標の達成。和了率・テンパイ率・放銃率（局ごと）と、押し度の分布、押し度と危険度・他家のリーチ
 との関係も記録する（段階1の評価と同じ）。相手に過去の自分は混ぜない。山は、学習・学習中の評価・予測の
@@ -27,6 +27,7 @@ from .config import AiConfig
 from .evaluate import MODE_WEIGHTS, play_evaluation
 from .features import Normalizer
 from .models import AiModels
+from .payoff import payoff_name
 
 MODES = {m: MODE_WEIGHTS[m] for m in ("east", "half")}
 Z95 = 1.96  # 95% の信頼区間の係数
@@ -62,7 +63,7 @@ def run_goal_evaluation(
     games = games if games is not None else cfg.goal_games
     seed_base = seed_base if seed_base is not None else cfg.goal_seed
     models.eval()
-    out: dict = {"games": games, "seed_base": seed_base}
+    out: dict = {"games": games, "seed_base": seed_base, "payoff": payoff_name(cfg.rule)}
     for mode in modes:
         acc, seconds = play_evaluation(models, cfg, normalizer, device, games, seed_base, mode)
         entry = goal_stats(acc.points)

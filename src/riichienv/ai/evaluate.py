@@ -30,6 +30,7 @@ from .config import AiConfig, seed_ranges
 from .features import Normalizer
 from .game import GameResult
 from .models import AiModels
+from .payoff import payoff_name
 from .ppo import PUSH_HIGH, PUSH_LOW
 from .runner import Actor, Runner, make_game_factory
 
@@ -202,6 +203,8 @@ def run_evaluation(
     acc, seconds = play_evaluation(models, cfg, normalizer, device, games, seed_base, mode, greedy)
     out = acc.summary()
     out["seconds"] = seconds
+    if mode != "single":
+        out["payoff"] = payoff_name(cfg.rule)
     return out
 
 

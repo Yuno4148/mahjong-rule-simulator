@@ -46,7 +46,7 @@ import time
 import numpy as np
 import torch
 
-from . import generations, memory, report
+from . import generations, memory, record, report
 from .checkpoint import (
     TrainState,
     code_commit,
@@ -295,6 +295,7 @@ class Trainer:
                 keep_samples=False,
                 mixed=cfg.train_opponents == "self",  # machine：学ぶ側1人と全ツッパの機械3人
                 ctx=self.ctx,
+                recorder=record.writer_from(cfg, out),
             ),
             start_index=self.state.games_started,
         )

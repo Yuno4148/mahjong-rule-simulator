@@ -255,6 +255,7 @@ def make_game_factory(
     keep_samples: bool = True,
     mixed: bool = False,
     ctx: SeatContext | None = None,
+    recorder=None,
 ):
     """index 番目の対局：seed は `seed_base + index`、学ぶ側（必ず最新）の席は index を4で割った余り。
 
@@ -262,7 +263,7 @@ def make_game_factory(
     なければ、設定の `game_mode` の1つの長さ（段階1）。
 
     席の決め方は `seating.decide_seats`（`mixed`・`ctx` もそちら）。更新の番号と、その更新の世代は `ctx`（学習では
-    更新のたびに入れ替わる）から読む。
+    更新のたびに入れ替わる）から読む。`recorder` は、対局の記録を足す相手（`record.RecordWriter`。なければ残さない）。
     """
     modes = ("4p-single", "4p-east", "4p-half")
     probs = None
@@ -282,7 +283,16 @@ def make_game_factory(
             return decide_seats(cfg, learner, index, kyoku_no, ctx.update, ctx.gens, mixed)
 
         return Game(
-            seed_base + index, learner, normalizer, mode, cfg.rule, need_outcome, seating, keep_turns, keep_samples
+            seed_base + index,
+            learner,
+            normalizer,
+            mode,
+            cfg.rule,
+            need_outcome,
+            seating,
+            keep_turns,
+            keep_samples,
+            recorder,
         )
 
     return factory

@@ -7,7 +7,7 @@
     "calls": 7,
     "deal_in": true,
     "delta": -4.6,
-    "final_points": -9.6,
+    "final_points": -120.0,
     "kyokus": [
      [
       0.0,
@@ -64,7 +64,7 @@
     "calls": 8,
     "deal_in": true,
     "delta": -21.7,
-    "final_points": -26.7,
+    "final_points": -120.0,
     "kyokus": [
      [
       0.0,
@@ -128,7 +128,7 @@
     "calls": 5,
     "deal_in": true,
     "delta": -3.8,
-    "final_points": -8.8,
+    "final_points": 0.0,
     "kyokus": [
      [
       0.0,
@@ -178,7 +178,7 @@
     "calls": 4,
     "deal_in": true,
     "delta": -12.6,
-    "final_points": -17.6,
+    "final_points": -120.0,
     "kyokus": [
      [
       0.0,
@@ -242,7 +242,7 @@
     "calls": 10,
     "deal_in": true,
     "delta": -8.1,
-    "final_points": -13.1,
+    "final_points": -180.0,
     "kyokus": [
      [
       0.0,
@@ -313,7 +313,7 @@
     "calls": 8,
     "deal_in": true,
     "delta": -22.6,
-    "final_points": -27.6,
+    "final_points": -180.0,
     "kyokus": [
      [
       0.0,

@@ -250,12 +250,6 @@ def _cur_ranks(rows: np.ndarray) -> np.ndarray:
     return np.array([current_ranks(r[0:4]) for r in rows])
 
 
-def _naive_code(rows: np.ndarray) -> np.ndarray:
-    """素朴な見積もりの表の引き方（対局の長さ・延長か・残りの局数・今の順位）。(N, 席)"""
-    base = (rows[:, 8] * 2 + (rows[:, 14] >= 0)) * 8 + np.minimum(rows[:, 9], 7)
-    return base[:, None] * 4 + _cur_ranks(rows) - 1
-
-
 def _by(exp: np.ndarray, actual: np.ndarray, key: np.ndarray) -> dict:
     """`key`（行ごと (N,)、または席ごと (N, 4)）の値ごとに、成績の見込みを10に区切った当たり具合。"""
     out = {}
@@ -266,7 +260,8 @@ def _by(exp: np.ndarray, actual: np.ndarray, key: np.ndarray) -> dict:
 
 
 def evaluate_model(model: AnalysisModel, train, val, cfg: AiConfig) -> dict:
-    """確かめ用のデータで、確かめの項目を計算する。`train`・`val` は (rows, y, last)。"""
+    """確かめ用のデータで、確かめの項目を計算する（基準は、記録の実際の最終順位と成績）。`val` は (rows, y, last)。
+    `train` は使わない（呼ぶ側の形を保つために残す）。"""
     model.cpu().eval()
     rows, y, last = val
     length = rows[:, 8]
@@ -277,10 +272,6 @@ def evaluate_model(model: AnalysisModel, train, val, cfg: AiConfig) -> dict:
     onehot = np.eye(4)[rank]  # (N, 席, 順位)
     actual = TABLES.numpy()[length[:, None], rank]  # (N, 席) 実際の成績
     label = np.where(rows[:, 14] >= 0, "extension", np.array(LENGTHS)[length])
-    # 素朴な見積もり：学習用の、(長さ, 延長か, 残りの局数, 今の順位) ごとの最終順位の頻度（+1 でなだらかにする）
-    counts = np.ones((128, 4))
-    np.add.at(counts, (_naive_code(train[0]).ravel(), _rank_index(train[1]).ravel()), 1)
-    naive = counts[_naive_code(rows)] / counts[_naive_code(rows)].sum(-1, keepdims=True)
     ce = lambda p: float(-np.log(np.maximum((p * onehot).sum(-1), 1e-12)).mean())  # noqa: E731
     # 自分の点数を1,000点増やしたとき、成績の見込みが下がった割合（先頭 5,000 局。席ごと）
     raised = np.repeat(rows[:5000], 4, axis=0)
@@ -303,7 +294,6 @@ def evaluate_model(model: AnalysisModel, train, val, cfg: AiConfig) -> dict:
         "loss": {
             "model_perm": float(-np.log(np.maximum(perm.numpy()[np.arange(len(y)), y], 1e-12)).mean()),
             "model_rank": ce(probs.numpy()),
-            "naive_rank": ce(naive),
         },
         "plus_1000_down": {"rate": float(down.mean()), "n": int(down.size)},
         "payoff_sum_max_error": {

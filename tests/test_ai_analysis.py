@@ -220,7 +220,6 @@ def test_training_runs_saves_and_reports_everything(made):
     assert set(result["round_rms"]) == {"by_length", "by_remaining", "all"} and set(result["loss"]) == {
         "model_perm",
         "model_rank",
-        "naive_rank",
     }
     assert result["payoff_sum_max_error"]["east"] < 1e-3 and 0 <= result["plus_1000_down"]["rate"] <= 1
     assert all({"pred_mean", "actual_mean", "n"} <= set(b) for b in result["rank_calibration"])

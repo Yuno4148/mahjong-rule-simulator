@@ -177,7 +177,7 @@ def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> Non
             "seconds_fit": round(time.time() - t1, 1),
             "data": meta,
             "loss": {k: v["loss"] for k, v in report.items()},
-            "naive": {k: v.get("naive") for k, v in report.items()},
+            "calibration": {k: v.get("calibration") for k, v in report.items()},
             "count": {k: v.get("count") for k, v in report.items()},
         },
     )
@@ -235,6 +235,7 @@ def rebuild(tr: ln.Trainer) -> dict:
         "round_rms": result.get("round_rms"),
         "reads_loss": {k: v["loss"] for k, v in report.items()},
         "reads_count": {k: v.get("count") for k, v in report.items()},
+        "reads_calibration": {k: v.get("calibration") for k, v in report.items()},
         "value_ev": warm,
         "ev_before": tr.last_ev,
     }

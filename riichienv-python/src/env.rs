@@ -635,10 +635,18 @@ impl RiichiEnv {
         }
     }
 
-    /// Every win of the game so far: (seat, yaku ids). Not cleared at the start of the next round.
+    /// Every win of the game so far: (seat, yaku ids, point changes of this win by seat).
+    /// Not cleared at the start of the next round.
     #[getter]
-    pub fn get_win_log(&self) -> Vec<(u8, Vec<u32>)> {
+    pub fn get_win_log(&self) -> Vec<(u8, Vec<u32>, Vec<i32>)> {
         with_variant!(self, |s| s.win_log.clone())
+    }
+
+    /// Every exhaustive draw of the game so far: who was tenpai by the rule's own judgment.
+    /// Not cleared at the start of the next round.
+    #[getter]
+    pub fn get_draw_log(&self) -> Vec<Vec<bool>> {
+        with_variant!(self, |s| s.draw_log.clone())
     }
 
     #[getter]

@@ -65,9 +65,13 @@ pub struct GameState {
 
     pub win_results: HashMap<u8, WinResult>,
     pub last_win_results: HashMap<u8, WinResult>,
-    /// Every win of the game so far, in order: (seat, yaku ids). Unlike `win_results`, it is not
-    /// cleared when the next round starts, so a caller can read the yaku of a mid-game win.
-    pub win_log: Vec<(u8, Vec<u32>)>,
+    /// Every win of the game so far, in order: (seat, yaku ids, point changes of this win by
+    /// seat). Unlike `win_results`, it is not cleared when the next round starts, so a caller
+    /// can read the yaku and the points of a mid-game win.
+    pub win_log: Vec<(u8, Vec<u32>, Vec<i32>)>,
+    /// Every exhaustive draw of the game so far, in order: who was tenpai by the rule's own
+    /// judgment, by seat. Not cleared when the next round starts.
+    pub draw_log: Vec<Vec<bool>>,
     pub round_end_scores: Option<Vec<i32>>,
 
     pub mjai_log: Vec<String>,
@@ -154,6 +158,7 @@ impl GameState {
             win_results: HashMap::new(),
             last_win_results: HashMap::new(),
             win_log: Vec::new(),
+            draw_log: Vec::new(),
             round_end_scores: None,
             mjai_log: Vec::new(),
             player_event_counts: [0; NP],
@@ -193,6 +198,7 @@ impl GameState {
     pub fn reset(&mut self) {
         self.mjai_log = Vec::new();
         self.win_log.clear();
+        self.draw_log.clear();
         self.mjai_log_per_player = Default::default();
         self.player_event_counts = [0; NP];
         self.kyoku_start_event_counts = [0; NP];
@@ -875,7 +881,7 @@ impl GameState {
                                     break;
                                 }
                             }
-                            self.win_log.push((pid, val.yaku.clone()));
+                            self.win_log.push((pid, val.yaku.clone(), deltas.to_vec()));
                             self.win_results.insert(pid, val);
 
                             if !self.skip_mjai_logging {
@@ -1088,7 +1094,8 @@ impl GameState {
                                 break;
                             }
                         }
-                        self.win_log.push((w_pid, val.yaku.clone()));
+                        self.win_log
+                            .push((w_pid, val.yaku.clone(), this_deltas.to_vec()));
                         self.win_results.insert(w_pid, val);
 
                         if w_pid == self.oya {
@@ -1859,6 +1866,7 @@ impl GameState {
             for (i, tp) in tenpai.iter_mut().enumerate() {
                 *tp = self.is_tenpai_for_rule(i as u8);
             }
+            self.draw_log.push(tenpai.clone());
             for (i, p) in self.players.iter().enumerate() {
                 if p.nagashi_eligible && self.rule.nagashi_mangan {
                     nagashi_winners.push(i as u8);

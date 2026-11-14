@@ -99,7 +99,10 @@ class AiConfig:
     learn_reward_scale: float = 30.0  # 局の成績を割る大きさ（仮。区切り3で、局の成績の大きさを測って決める）
     learn_lr: float = 1e-4
     learn_epochs: int = 2
-    learn_minibatch: int = 1024  # 判断の場面の数
+    # 判断の場面の数。Colab（T4）向けの値。M1 8GB の MPS では、逆伝播のために持つ分が 8〜12GB になり入らない見込み
+    # （見積もり。Mac で回すときは、ppo.py の MPS_CHUNK_TURNS と同じく、束に分けて逆伝播し勾配を足す直しが要る。
+    # docs/ai_mps_memory_notes.md の6章）
+    learn_minibatch: int = 1024
     learn_target_kl: float = 0.015  # 方策の動きがこれを超えたら、その更新の残りは方策と迷いの項を外す（価値は続ける）
     learn_clip: float = 0.2
     learn_gae_lambda: float = 0.95

@@ -268,6 +268,7 @@ class Trainer:
         stop_policy = False  # 方策の動きが learn_target_kl を超えたら、残りは価値だけを学ぶ
         for _ in range(cfg.learn_epochs):
             order = rng.permutation(len(steps))
+            # ミニバッチを1回で逆伝播する（M1 8GB の MPS には入らない見込み。config.py の learn_minibatch の注を参照）
             for i in range(0, len(order), cfg.learn_minibatch):
                 idx = order[i : i + cfg.learn_minibatch]
                 mb = [steps[j] for j in idx]

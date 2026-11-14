@@ -2,17 +2,15 @@
 # Colab で走らせるコマンド（司令役が書く。コマンドは手順書 docs/ai_runbook.md と同じ）。
 # ノートブックが、MJ_BASE（マイドライブ/mahjong_ai）と MJ_REPO（取ったコード）を渡す。
 #
-# 今の中身：本番のモデル（再設計）の、監査の後の直し（2026-11-14）を入れた短い試し回し（trial5）。
-#   trial4 は、PPO で GPU のメモリが足りずに止まった。ミニバッチを小分けに通す直し（学習の中身は同じ）を入れ、
-#   新しいフォルダで最初から作る。
-#   1. 最初の牌譜（entall_e03 で東風戦 40・半荘戦 40）→ 局の分析モデル → 読みのモデル（役・降りの正解、
-#      高い手が要る局の始まりの一覧も作る）。
-#   2. 学習を始める前の評価 → 更新を4回（1回64卓。東風戦と半荘戦が半々。同時に64卓）。更新3回の所で、
-#      評価と読みのモデルの作り直しが1回ずつ入る。
-#   見るもの：方策の動き（kl_end・stopped_at・policy_steps）、決定の迷い（ent_goal・ent_tol・ent_floor）、
-#   押し引きの決定と行動の食い違い（fold_unsafe・tol0_unsafe）、各段の時間、GPU・メモリの負荷。
-#   結果は MJ_BASE/runs/trial5/cycle_log.jsonl（1行ずつ）、MJ_BASE/runs/trial5/report.txt（評価の比べる表）、
-#   MJ_BASE/status/cycle_trial5.log。
+# 今の中身：本番のモデル（再設計）の学習（redesign1）。更新の回数に上限は置かない（止めるまで回る）。
+#   学習に入るものは、このモデル自身が打った対局の結果だけ（第1段階のモデルと全ツッパの機械の牌譜は使わない）。
+#   1. まだ何も学んでいないモデル自身の対局（東風戦 200・半荘戦 200。量は仮）で、最初の牌譜を作る
+#      → 局の分析モデル → 相手の読みのモデル・手の進行の読みのモデル。
+#   2. 学習を始める前の評価 → 更新を続ける（1回64卓。東風戦と半荘戦が半々）。10回ごとに評価、50回ごとに
+#      読みのモデルと局の分析モデルの作り直し（どれも設定の既定値。仮の値で、結果を見て変える）。
+#   Mac のためのメモリの上限（5GB で自分から止まる）は、Colab では外す（--max-memory-gb 0）。
+#   結果は MJ_BASE/runs/redesign1/cycle_log.jsonl（1行ずつ）、MJ_BASE/runs/redesign1/report.txt（評価の比べる表）、
+#   MJ_BASE/status/cycle_redesign1.log。
 # 切れて押し直したときは、続きから回る。停止ボタン（Ctrl-C）で止めたときは、このスクリプトも止まる。
 
 trap 'exit 130' INT TERM
@@ -24,13 +22,9 @@ cycle() {  # cycle <フォルダの名前> <更新の回数（合計）> [設定
   # 読みのデータ（数GB）は、ドライブではなく Colab の手元のディスクに置く（切れたら、次の作り直しで作り直す）
   export MJ_READS_DIR="/content/reads_$NAME"
   python -m riichienv.ai.cycle --run "$MJ_BASE/runs/$NAME" --updates "$UPDATES" \
-    --stage1 "$MJ_BASE/runs/entall_e03/checkpoint.pt" --take-over "$@" 2>&1 | tee -a "$MJ_BASE/status/cycle_$NAME.log"
+    --take-over "$@" 2>&1 | tee -a "$MJ_BASE/status/cycle_$NAME.log"
   echo "$NAME の終了コード：${PIPESTATUS[0]}"
 }
 
-TRIAL=(--boot-east 40 --boot-half 40 --learn-eval-every 3 --learn-eval-games 32 --cycle-rebuild-every 3
-       --cycle-record-games 32 --reads-recent-games 80 --cycle-value-warmup-max 1)
-cycle trial5 4 "${TRIAL[@]}" --learn-games 64 --n-envs 64
-
-# 本番（試し回しの結果を見て、量を決めてから戻す）：
-# cycle redesign1 300 --boot-east 1000 --boot-half 1000 --n-envs 64
+# 更新の回数は「合計がこの数になるまで」。上限を置かないので、届かない大きな数を渡す。
+cycle redesign1 1000000 --boot-east 200 --boot-half 200 --max-memory-gb 0

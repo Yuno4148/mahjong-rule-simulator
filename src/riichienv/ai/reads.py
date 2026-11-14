@@ -7,18 +7,16 @@
   - テンパイまでの遠さ（相手の本当の向聴数：テンパイ・一向聴・二向聴以上）
   - 待ち（いま、その牌を切ったら、その相手にロンされるか）
   - ロンされたときの点数の段（ロンできる牌だけ。自分がツモった後の場面は一発を含め、他家が捨てた後の場面は含めない）
-  - ツモられたときの点数の段（待ちの牌ごとのツモの段を、山に残っている枚数で重み付けした分布）
+  - ツモられたときの点数の段（その相手が、同じ局のこの後に、実際にツモでアガったときの実際の点数の段。
+    ツモでアガらなかった相手は学ばない）
   - 手の中の濃淡（相手3人の手牌の、種類ごとの枚数と「それ以外」）
-  - 押し引きの様子（その相手の、同じ局のこの後の最初の打牌で、降りたか。3人全員に安全な牌を切ったか。
-    リーチしている相手と、同じ局に次の打牌がない相手は学ばない。安全な牌を切ったかは、その相手の手に、
-    安全な牌とそうでない牌の両方があったときだけ学ぶ）
-  - 「降りた」の定義（`_folded`。利用者の了承：向聴数が増え、かつ危険な相手に安全な牌を切った）：その打牌で
-    向聴数が増え、その時点でリーチしている相手（危険な相手）が1人以上いて、その全員に対して切った牌が安全
-    （当たりうる形の数がすべて0）であること。リーチしている相手がいなければ、降りたとは数えない。切った牌の
-    安全が分からないとき（局の最後の打牌など）は学ばない
+  - その相手の、同じ局のこの後の最初の打牌で起きたこと（2つ。どちらも、牌譜に残る出来事そのもの）：
+    向聴数を増やしたか。当たりうる形の数が3人全員に対して0の牌を切ったか（その相手の手に、そういう牌と
+    そうでない牌の両方があったときだけ学ぶ）。リーチしている相手と、同じ局に次の打牌がない相手は学ばない。
+    「降りた」という解釈は付けない（利用者の指摘：解釈は、こちらが作った答えになる）
 - 手の進行の読み（モデルで打った席の、選んだ候補だけ。確率どおりに選んだ対局の記録だけを使う）：
   テンパイまでの進み、鳴く回数、リーチするか、最初のテンパイの形、局の終わり方（流局のときのテンパイは、
-  本体が流局で判定した値 `draw_log`）、途中で降りたか（上の定義の打牌があったか）、アガった巡目、アガった
+  本体が流局で判定した値 `draw_log`）、この後に向聴数を増やす打牌をしたか、アガった巡目、アガった
   ときの点数の段（本体の `win_log` の実際の点数の動きを、条件計算機の一覧に当てた段。一覧に当たらない
   ダブロンの2人目などは、正解の計算の値）、アガったときの役（`win_log`。アガった場面だけ学ぶ）。
 
@@ -62,7 +60,7 @@ from .record import read_records, replay
 
 WINS = (ActionType.TSUMO, ActionType.RON)
 CALLS = (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
-DATA_VERSION = 4
+DATA_VERSION = 5
 NOT_YAKU = frozenset({31, 32, 33, 34})  # 本体の役の番号のうち、役でないもの：ドラ・赤ドラ・裏ドラ・抜きドラ（yaku.rs）
 
 
@@ -139,17 +137,17 @@ class Point:
     kyoku: int
     scenes: dict
     wins: dict = None  # この歩でアガった席 → (役の番号, 席ごとの点数の動き)（本体の win_log の増えた分）
-    riichi: tuple = ()  # この歩の前に、リーチしている席（4席の真偽）
     situation: tuple = ()  # この歩の前の点数状況：(持ち点4つ, 親, 場風, 本場, 供託)
     draw: tuple | None = None  # この歩で流局したときの、本体が判定したテンパイ（4席の真偽）
 
 
 def _deciders(st, pending: set[int]) -> list[int]:
-    """その歩で判断する席（選べる行動が2つ以上で、アガれず、鳴き・リーチの後の打牌でない席）。"""
+    """その歩で判断する席（選べる行動が2つ以上で、鳴き・リーチの後の打牌でない席。アガれる場面も、アガるか
+    見送るかを行動を選ぶモデルが決めるので、判断の場面に入る）。"""
     out = []
     for pid, act in st.actions.items():
         legal = st.obs[pid].legal_actions()
-        if len(legal) <= 1 or any(a.action_type in WINS for a in legal):
+        if len(legal) <= 1:
             continue
         if pid in pending and act.action_type == ActionType.DISCARD:
             pending.discard(pid)
@@ -222,7 +220,6 @@ def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict, l
                 kyoku,
                 {},
                 {},
-                tuple(bool(v) for v in env.riichi_declared),
                 situation,
             )
         )
@@ -313,11 +310,12 @@ def game_samples(record: dict, opp_cap: int, prog_cap: int, rng: np.random.Gener
     prog_pick = sample([(i, s) for i, s in every if kinds[i][s] != "machine"], prog_cap)
     _fill_scenes(record, points, opp_pick | prog_pick, draw_max_shanten)
     opp_out, prog_out = [], []
+    tsumo_wins = _tsumo_wins(record, points)
     for i, p in enumerate(points):
         events = kyoku_events[p.kyoku] if p.kyoku < len(kyoku_events) else []
         for me, (scene, info) in p.scenes.items():
             if (i, me) in opp_pick:
-                opp_out.append(_opp_sample(scene, p, points, discards, safe, me, i))
+                opp_out.append(_opp_sample(scene, p, points, discards, safe, me, i, tsumo_wins.get(p.kyoku)))
             if (i, me) in prog_pick:
                 s = _prog_sample(scene, info, p, points, discards, safe, me, i, kyoku_last[p.kyoku], events, record)
                 if s is not None:
@@ -329,21 +327,6 @@ def _nth(discards, points, seat: int, step: int) -> int:
     """席 `seat` の、歩 `step` の打牌が、その局の何枚目の打牌か（0から）。"""
     kyoku = points[step].kyoku
     return sum(1 for d in discards[seat] if d[0] < step and points[d[0]].kyoku == kyoku)
-
-
-def _folded(points, discards, safe, seat: int, d) -> bool | None:
-    """席 `seat` の打牌 `d`（歩, 前の向聴数, 後の向聴数）が「降りた」か。分からなければ None。
-
-    降りた：向聴数が増え、その時点でリーチしている相手（危険な相手）が1人以上いて、その全員に安全な牌を切った。"""
-    step, before, after = d
-    q = points[step]
-    danger = [x for x in range(4) if x != seat and q.riichi[x]]
-    if after <= before or not danger:
-        return False
-    known = safe.get((q.kyoku, seat, _nth(discards, points, seat, step)))
-    if known is None:
-        return None
-    return all(known[(x - seat) % 4 - 1] for x in danger)
 
 
 def _actual_tier(record: dict, q: Point, me: int, tsumo: bool, deltas: list[int]) -> int | None:
@@ -361,7 +344,24 @@ def _actual_tier(record: dict, q: Point, me: int, tsumo: bool, deltas: list[int]
     return int(t[rows[0], cols["tier"]]) if len(rows) else None
 
 
-def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dict:
+def _tsumo_wins(record: dict, points: list[Point]) -> dict[int, tuple[int, int]]:
+    """局ごとの、実際のツモのアガリ：局の番号 → (アガった席, 実際の点数の段)。段が決まらないものは入れない。"""
+    out = {}
+    for i, q in enumerate(points):
+        for seat, (_, deltas) in (q.wins or {}).items():
+            a = q.actions.get(seat)
+            if a is None or a.action_type != ActionType.TSUMO:
+                continue
+            tier = _actual_tier(record, q, seat, True, deltas)
+            if tier is None and a.tile is not None and i > 0:  # 一覧に当たらないとき（包など）は、正解の計算の値
+                t = int(points[i - 1].truth.tsumo_tier[seat, a.tile // 4])
+                tier = t if t >= 0 else None
+            if tier is not None:
+                out[q.kyoku] = (seat, tier)
+    return out
+
+
+def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int, tsumo_win) -> dict:
     tr = p.truth
     own_turn = not (scene.cand_kinds == PASS).any()
     opps = [(me + o) % 4 for o in (1, 2, 3)]
@@ -369,13 +369,13 @@ def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dic
     wait = np.stack([tr.ron[o] for o in opps])
     tiers = tr.ron_tier if own_turn else tr.ron_tier_no_ippatsu
     ron_tier = np.stack([np.where(tr.ron[o], np.minimum(tiers[o], nets.TIERS - 1), -1) for o in opps])
+    # ツモられたときの点数：その相手が、この局のこの後に実際にツモでアガったときだけ、実際の点数の段を学ぶ
     tsumo = np.zeros((3, nets.TIERS), np.float32)
-    for j, o in enumerate(opps):
-        for k in range(34):
-            if tr.tsumo_tier[o, k] >= 0 and tr.wall[k] > 0:
-                tsumo[j, min(int(tr.tsumo_tier[o, k]), nets.TIERS - 1)] += tr.wall[k]
-    tsumo_mask = tsumo.sum(1) > 0
-    tsumo = tsumo / np.maximum(tsumo.sum(1, keepdims=True), 1)
+    tsumo_mask = np.zeros(3, bool)
+    if tsumo_win is not None and tsumo_win[0] in opps:
+        j = opps.index(tsumo_win[0])
+        tsumo[j, min(tsumo_win[1], nets.TIERS - 1)] = 1.0
+        tsumo_mask[j] = True
     unseen = np.round(scene.kinds[:, 36].astype(np.float32) * 4).astype(np.int64)
     dens = np.zeros((34, 4), np.float32)
     for j, o in enumerate(opps):
@@ -389,15 +389,13 @@ def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dic
         nxt = next((d for d in discards[o] if d[0] >= i and points[d[0]].kyoku == p.kyoku), None)  # 同じ局の次の打牌
         if nxt is None:
             continue
-        step = nxt[0]
+        step, before, after = nxt
         q = points[step]
-        fold = _folded(points, discards, safe, o, nxt)
-        if fold is not None:
-            push[j, 0] = float(fold)
-            push_mask[j, 0] = True
+        push[j, 0] = float(after > before)  # 向聴数を増やしたか
+        push_mask[j, 0] = True
         known = safe.get((q.kyoku, o, _nth(discards, points, o, step)))
         if known is not None and q.truth.safe[o] > 0 and q.truth.unsafe[o] > 0:
-            push[j, 1] = float(all(known))  # 3人全員に安全な牌を切ったか
+            push[j, 1] = float(all(known))  # 当たりうる形の数が3人全員に対して0の牌を切ったか
             push_mask[j, 1] = True
     return {
         "scene": _half(scene),
@@ -432,10 +430,7 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
     )
     drawn = points[last].draw  # 流局のときのテンパイは、本体が流局で判定した値（なければ、最後の歩の向聴数）
     end = _end_kind(events, me, drawn[me] if drawn else int(points[last].truth.shanten[me]) == 0)
-    folds = [_folded(points, discards, safe, me, d) for d in mine]
-    folded = any(f is True for f in folds)
-    # 安全かが分からない打牌（局の最後の打牌など）があり、降りた打牌がほかにないなら、決まらないので学ばない
-    folded_mask = folded or not any(f is None for f in folds)
+    shanten_up = any(d[2] > d[1] for d in mine)  # この後に、向聴数を増やす打牌をしたか
     win_turn, win_tier = -1, -1
     yaku = np.zeros(nets.YAKU, np.float32)
     won = False
@@ -479,8 +474,7 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
         "good": good,
         "wait_kinds": wait_kinds,
         "end": end,
-        "folded": float(folded),
-        "folded_mask": float(folded_mask),
+        "shanten_up": float(shanten_up),
         "win_turn": win_turn,
         "win_tier": min(win_tier, nets.TIERS - 1) if win_tier >= 0 else -1,
         "yaku": yaku,
@@ -637,7 +631,7 @@ def prog_loss(out: dict, y: dict, c: torch.Tensor) -> tuple[torch.Tensor, dict]:
         "good": _bce(pick(out["good"]), y["good"].clamp_min(0).float(), y["good"] >= 0),
         "wait_kinds": _ce(pick(out["wait_kinds"]), y["wait_kinds"]),
         "end": _ce(pick(out["end"]), y["end"]),
-        "folded": _bce(pick(out["folded"]), y["folded"], y["folded_mask"]),
+        "shanten_up": _bce(pick(out["shanten_up"]), y["shanten_up"], torch.ones_like(y["shanten_up"])),
         "win_turn": _ce(pick(out["win_turn"]), y["win_turn"]),
         "win_tier": _ce(pick(out["win_tier"]), y["win_tier"]),
         "yaku": _bce(pick(out["yaku"]), y["yaku"], y["yaku_mask"].unsqueeze(-1).expand_as(y["yaku"])),
@@ -668,7 +662,7 @@ def opp_targets(samples, device) -> dict:
 def prog_targets(samples, device) -> dict:
     ints = ("tenpai_turn", "calls", "good", "wait_kinds", "end", "win_turn", "win_tier")
     y = {k: torch.tensor([s[k] for s in samples], dtype=torch.int64) for k in ints}
-    for k in ("riichi", "folded", "folded_mask", "yaku_mask"):
+    for k in ("riichi", "shanten_up", "yaku_mask"):
         y[k] = torch.tensor([s[k] for s in samples], dtype=torch.float32)
     y["yaku"] = _stack(samples, "yaku", np.float32)
     return {k: v.to(device) for k, v in y.items()}
@@ -787,8 +781,8 @@ def evaluate_reads(brain: Brain, run: str, part: str, cfg: AiConfig, device, w) 
                 cal.classes("ron_tier", out["ron"], y["ron_tier"])
                 cal.add("tsumo_tier", torch.softmax(out["tsumo"], -1), y["tsumo"], y["tsumo_mask"].unsqueeze(-1))
                 push = torch.sigmoid(out["push"])
-                cal.add("push_fold", push[..., 0], y["push"][..., 0], y["push_mask"][..., 0])
-                cal.add("push_safe", push[..., 1], y["push"][..., 1], y["push_mask"][..., 1])
+                cal.add("next_shanten_up", push[..., 0], y["push"][..., 0], y["push_mask"][..., 0])
+                cal.add("next_safe_tile", push[..., 1], y["push"][..., 1], y["push_mask"][..., 1])
                 cal.add("density", out["density"] / 4.0, y["density"] / 4.0)  # 枚数 ÷ 4
                 hands = nets.opponent_hand_sizes(x["players"])
                 dens_err = max(dens_err, float((out["density"][..., :3].sum(1) - hands).abs().max()))
@@ -802,7 +796,7 @@ def evaluate_reads(brain: Brain, run: str, part: str, cfg: AiConfig, device, w) 
                     cal.classes(k, _pick(out[k], c), y[k])
                 cal.add("riichi", torch.sigmoid(_pick(out["riichi"], c)), y["riichi"])
                 cal.add("good", torch.sigmoid(_pick(out["good"], c)), y["good"].clamp_min(0).float(), y["good"] >= 0)
-                cal.add("folded", torch.sigmoid(_pick(out["folded"], c)), y["folded"], y["folded_mask"])
+                cal.add("shanten_up", torch.sigmoid(_pick(out["shanten_up"], c)), y["shanten_up"])
                 cal.add("yaku", torch.sigmoid(_pick(out["yaku"], c)), y["yaku"], y["yaku_mask"].unsqueeze(-1))
             for k, v in parts.items():
                 sums[k] = sums.get(k, 0.0) + v * len(b)

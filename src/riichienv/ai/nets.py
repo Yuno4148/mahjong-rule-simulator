@@ -9,7 +9,7 @@
   濃淡は、見えていない枚数を4つの行き先（相手3人の手、それ以外）に配る割合に、行と列の合計を交互にそろえる
   計算（`balance`）をかけたもの。山読みの逆算（`wall_estimate`）は「それ以外」の列。
 - `ProgressNet`（手の進行の読み）：候補ごとに、テンパイまでの進み、鳴く回数、リーチするか、テンパイしたときの形、
-  局の終わり方、途中で降りたか、アガった巡目、アガったときの点数の段と役。
+  局の終わり方、この後に向聴数を増やす打牌をしたか、アガった巡目、アガったときの点数の段と役。
 - `PushNet`（押し引き）：取りに行くもの（アガリ・テンパイ・失点しないこと）、相手ごとの放銃の許容、高打点の
   下限。許容と下限は、段ごとに自由な確率（形を決めない）。
 - `ActionNet`（行動）：候補ごとの点数。点数状況（局の situation、各者の conditions、候補の riichi_conditions、
@@ -32,7 +32,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
-from .inputs import BLOCK_DIM, DIMS, LAYOUT
+from .inputs import BLOCK_DIM, DIMS, LAYOUT, N_CAND_KINDS
 
 # Transformer の「推論の近道」（評価の状態で、勾配を取らないときに使う、まとめて計算する別の手順）を使わない。
 # GPU では、近道の結果が、詰め物の入れ方（同じ場面を、ほかのどの場面と一緒に通すか）で変わり、対局のときと
@@ -65,13 +65,13 @@ PROGRESS_HEADS = {  # 手の進行の読みの出力と、その幅（押し引�
     "good": 1,
     "wait_kinds": 3,
     "end": END_KINDS,
-    "folded": 1,
+    "shanten_up": 1,
     "win_turn": TURN_BINS,
     "win_tier": TIERS,
     "yaku": YAKU,
 }
 PROGRESS_DIM = sum(PROGRESS_HEADS.values())
-BINARY_HEADS = ("riichi", "good", "folded")  # 1つの値（シグモイド）
+BINARY_HEADS = ("riichi", "good", "shanten_up")  # 1つの値（シグモイド）
 MULTI_HEADS = ("yaku",)  # 役ごとに別々の確率（シグモイド）
 
 
@@ -83,8 +83,8 @@ def _at(kind: str, name: str) -> int:
 # 入力の中の位置
 KIND_UNSEEN = 36  # 牌の種類のトークンの、見えていない枚数（÷4）
 PLAYER_MELDS = 13  # 各者のトークンの、副露の数（÷4）
-CAND_KIND = _at("cand", "action")  # 候補のトークンの、行動の種類（9）
-CAND_DISCARD = CAND_KIND + 9  # 候補のトークンの、切る牌の種類（34）
+CAND_KIND = _at("cand", "action")  # 候補のトークンの、行動の種類（N_CAND_KINDS。ツモ・ロンのアガリを含む）
+CAND_DISCARD = CAND_KIND + N_CAND_KINDS  # 候補のトークンの、切る牌の種類（34）
 CAND_TENPAI = _at("cand", "state") + 3  # 候補のトークンの、テンパイか
 CAND_WAITS = _at("cand", "waits")  # 候補のトークンの、待ち・受け入れの残り枚数（34種、÷4）
 CAND_DRAW_TILES = _at("cand", "draw_tiles")  # 候補のトークンの、引く牌ごとの印（34種 × 進む・良くなる・役ありテンパイ）

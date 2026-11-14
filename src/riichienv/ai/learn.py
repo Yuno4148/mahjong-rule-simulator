@@ -13,7 +13,8 @@
    局の中は γ＝1、λ＝`learn_gae_lambda` で有利さを出す。有利さは、集めた場面すべてでならす。
 3. PPO：押し引きの決定（取りに行くもの・相手ごとの放銃の許容・高打点の下限）と行動は、確率の比を別々に持ち、
    場面の有利さを共有する。価値の見積もりは1つ（別の網）。迷いを残す項は、決定と行動で重みを分ける。
-   規則で決まる場面（`rule_targets`）では、押し引きの正解の損失を足す。
+   押し引きの決定に、こちらが決めた正解は与えない（規則の正解の損失は、2026-11-14 に外した。利用者の指摘：
+   こちらが正解を作ると、その正解を目指してしまい、試行錯誤にならない）。
    方策の動き（確率の比 r について (r − 1) − log r の平均。負にならない。決定の分と行動の分を足す）は、
    各ミニバッチの重みを動かす前に測る。
    `learn_target_kl` を超えたら、その更新の残りは価値だけを学ぶ（押し引き・行動の網には勾配を作らないので、
@@ -75,45 +76,6 @@ def resource_usage(device) -> dict:
             pass
     out["cpus"] = os.cpu_count()
     return out
-
-
-def rule_targets(groups: np.ndarray, round_token: np.ndarray) -> tuple[np.ndarray, int]:
-    """規則で決まる場面の、押し引きの正解。(相手ごとの放銃の許容（3。なしは −1）, 高打点の下限（なしは −1）)
-
-    - 放銃の許容：その相手が自分からロンする行が、すべて対局の終わり（確定の値）の場面。正解は、自分の最終順位が
-      下がる最小の段（その段以上を打たない）。下がる段がなければ「何点でもよい」。
-    - 高打点の下限：自分が4位で、自分のロンの行（3人のどの相手からも）がすべて対局の終わりの場面。正解は、
-      3人のどの相手からのロンでも最終順位が上がる最小の段。そういう段がなければ、正解を与えない。
-    """
-    rank_now = int(np.argmax(round_token[4:8])) + 1
-    rows = lambda g: groups[g, :-1].reshape(nets.GROUP_ROWS, nets.ROW_DIM)  # noqa: E731
-    count = lambda g: round(float(groups[g, -1]) * nets.GROUP_ROWS)  # noqa: E731
-    tol = np.full(3, -1, np.int64)
-    for o in (1, 2, 3):
-        g = o * 4 + 0  # 相手 o が、自分（0）からロン
-        n = count(g)
-        r = rows(g)[:n]
-        if n and (r[:, 5] > 0.5).all():
-            final = r[:, :4].argmax(1) + 1
-            worse = np.flatnonzero(final > rank_now)
-            tol[o - 1] = int(worse[0]) if len(worse) else nets.TOL - 1
-    floor = -1
-    if rank_now == 4:
-        gs = [0 * 4 + t for t in (1, 2, 3)]
-        ns = [count(g) for g in gs]
-        if min(ns) > 0 and all((rows(g)[:n, 5] > 0.5).all() for g, n in zip(gs, ns)):
-            n = min(ns)
-            ok = np.all([rows(g)[:n, :4].argmax(1) + 1 < 4 for g in gs], 0)
-            hit = np.flatnonzero(ok)
-            if len(hit):
-                floor = min(int(hit[0]), nets.FLOOR - 1)
-    return tol, floor
-
-
-def _masked_mean(v: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
-    """`v[m].mean()` と同じ値（印が1つもなければ 0）。真偽の索引は MPS で使わない（docs/ai_mps_memory_notes.md）。"""
-    m = m.float()
-    return (v * m).sum() / m.sum().clamp_min(1.0)
 
 
 class Trainer:
@@ -266,7 +228,6 @@ class Trainer:
         self.brain.progress.eval()
         rng = np.random.default_rng([cfg.seed, self.updates, 1])
         stats: dict[str, list[float]] = {}
-        targets = [rule_targets(st.groups, st.scene.round.astype(np.float32)) for st in steps]
         stop_policy = False  # 方策の動きが learn_target_kl を超えたら、残りは価値だけを学ぶ
         policy_steps = 0
         parts = {k: list(getattr(self.brain, k).parameters()) for k in POLICY_PARTS}
@@ -275,9 +236,6 @@ class Trainer:
             for i in range(0, len(order), cfg.learn_minibatch):
                 idx = order[i : i + cfg.learn_minibatch]
                 n = len(idx)
-                tt = np.stack([targets[j][0] for j in idx])
-                ft = np.array([targets[j][1] for j in idx])
-                counts = (max(int((tt >= 0).sum()), 1), max(int((ft >= 0).sum()), 1))
                 # ミニバッチを小分け（learn_chunk 場面ずつ）に通し、勾配を足し合わせてから重みを1回動かす。
                 # 損失は小分けごとに「ミニバッチ全体の平均」への寄与にして足すので、勾配は1回で通すときと同じ
                 chunk = chunk_size(cfg)
@@ -285,9 +243,7 @@ class Trainer:
                 stopped_before = stop_policy
                 self.opt.zero_grad(set_to_none=True)
                 for c in range(0, n, chunk):
-                    part = _ppo_chunk(
-                        self, steps, idx[c : c + chunk], adv, ret, targets, n, counts, stopped_before, chunk
-                    )
+                    part = _ppo_chunk(self, steps, idx[c : c + chunk], adv, ret, n, stopped_before, chunk)
                     for k, v in part.items():
                         sums[k] = sums.get(k, 0.0) + v
                 # 方策の動き：このミニバッチで重みを動かす前に測る（それまでの歩で動いた分）
@@ -319,9 +275,8 @@ class Trainer:
                     stats.setdefault(f"grad_{k}", []).append(float(torch.stack(g).norm()) if g else 0.0)
                 nn.utils.clip_grad_norm_([p for ps in parts.values() for p in ps], 1.0)
                 self.opt.step()
-                for k in ("loss_pi", "loss_v", "ent_decide", "ent_goal", "ent_tol", "ent_floor", "ent_action", "rule"):
+                for k in ("loss_pi", "loss_v", "ent_decide", "ent_goal", "ent_tol", "ent_floor", "ent_action"):
                     stats.setdefault(k, []).append(sums[k])
-                stats.setdefault("rule_n", []).append(float((tt >= 0).sum() + (ft >= 0).sum()))
                 stats.setdefault("kl", []).append(kl)
         out = {k: float(np.mean(v)) for k, v in stats.items()}
         out["policy_steps"] = float(policy_steps)
@@ -375,6 +330,7 @@ class Trainer:
             "tol_mean": float(np.mean(tols)) if tols else 0.0,
             "floor_mean": float(np.mean([st.choice.floor for st in steps])) if steps else 0.0,
             **stats,
+            **(probe(self.brain, steps, self.device, self.cfg, seed=self.updates)),
             **timing.row(),
             **resource_usage(self.device),
         }
@@ -448,11 +404,11 @@ class Trainer:
                 os.remove(os.path.join(folder, name))
 
 
-def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: bool, chunk: int) -> dict:
+def _ppo_chunk(self, steps, idx, adv, ret, n: int, value_only: bool, chunk: int) -> dict:
     """ミニバッチの小分け1つ：順に通して損失の勾配を足し（`backward`）、記録の値の寄与を返す。
 
-    どの値も「ミニバッチ全体（n 場面）の平均」への寄与（小分けの和 ÷ n。規則の正解は、ミニバッチ全体の正解の
-    ある場面の数 `counts` で割る）。`value_only` なら、価値の損失だけの勾配を作る（打ち切った後）。"""
+    どの値も「ミニバッチ全体（n 場面）の平均」への寄与（小分けの和 ÷ n）。`value_only` なら、価値の損失だけの
+    勾配を作る（打ち切った後）。"""
     cfg = self.cfg
     dev = self.device
     mb = [steps[j] for j in idx]
@@ -492,22 +448,10 @@ def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: 
     valid = x["cand_mask"][:m]
     ent_a = (-(la.exp() * la.masked_fill(~valid, 0)).sum(-1)).sum() / n
     loss_v = ((value - rt) ** 2).sum() / n
-    # 規則で決まる場面の正解（ミニバッチ全体の、正解のある場面の数で割る）
-    tt = torch.from_numpy(np.stack([targets[j][0] for j in idx])).to(dev)
-    ft = torch.tensor([targets[j][1] for j in idx], device=dev)
-    tm, fm = (tt >= 0).float(), (ft >= 0).float()
-    rule = -(d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0] * tm).sum() / counts[0]
-    rule = rule - (d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0] * fm).sum() / counts[1]
     if value_only:
         loss = cfg.learn_value_coef * loss_v
     else:
-        loss = (
-            loss_pi
-            - cfg.learn_ent_decide * ent_d
-            - cfg.learn_ent_action * ent_a
-            + cfg.learn_value_coef * loss_v
-            + cfg.learn_rule_coef * rule
-        )
+        loss = loss_pi - cfg.learn_ent_decide * ent_d - cfg.learn_ent_action * ent_a + cfg.learn_value_coef * loss_v
     if not torch.isfinite(loss):
         raise FloatingPointError("学習の損失が有限でない")
     loss.backward()
@@ -520,12 +464,69 @@ def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: 
         "ent_tol": f(ent_tol),
         "ent_floor": f(ent_floor),
         "ent_action": f(ent_a),
-        "rule": f(rule),
         "kl_action": f(_moved(new_a - old_a).sum() / n),
         "kl_decide": f(_moved(new_d - old_d).sum() / n),
         "kl_abs_action": f((old_a - new_a).abs().sum() / n),
         "kl_abs_decide": f((old_d - new_d).abs().sum() / n),
     }
+
+
+@torch.no_grad()
+def probe(brain: Brain, steps, device, cfg: AiConfig, n: int = 1024, seed: int = 0) -> dict:
+    """押し引きの決定だけを書き換えて、行動を選ぶモデルの確率がどう変わるかを見る確かめ（学習には使わない）。
+
+    同じ場面（最大 `n` 個）で、決定の1つだけを替え、ほかはそのままにして、行動の確率を比べる。
+    - `probe_tv_goal_0_1`・`probe_tv_goal_0_2`：取りに行くものを 0（アガリ）から 1（テンパイ）・2（失点しないこと）
+      に替えたときの、行動の確率の動き（2つの確率の差の絶対値の合計 ÷ 2 の平均。0 なら何も変わらない）。
+    - `probe_tv_tol`：放銃の許容を、3人とも 0（絶対に打たない）にしたときと、3人ともいちばん上（何点でもよい）に
+      したときの、行動の確率の動き。`probe_tv_floor`：高打点の下限を、0 といちばん上で比べた動き。
+    - `probe_unsafe_goal`：取りに行くものが 0・1・2 のそれぞれのときに、当たりうる形のある牌（3人のだれかに
+      対して、当たりうる形の数が0でない牌）を切る確率の合計の平均。`probe_unsafe_tol`：許容が 0 のときと、
+      いちばん上のときの、同じ値。どちらも、当たりうる形のない牌と、ある牌の両方を切れる場面だけで数える
+      （`probe_unsafe_scenes` が、その場面の数）。"""
+    if not steps:
+        return {}
+    rng = np.random.default_rng([cfg.seed, seed, 3])
+    pick = rng.choice(len(steps), size=min(n, len(steps)), replace=False)
+    chunk = chunk_size(cfg)
+    tv = {"goal_0_1": 0.0, "goal_0_2": 0.0, "tol": 0.0, "floor": 0.0}
+    unsafe_goal, unsafe_tol, scenes = np.zeros(3), np.zeros(2), 0
+    for c in range(0, len(pick), chunk):
+        mb = [steps[j] for j in pick[c : c + chunk]]
+        m = len(mb)
+        full = fill(mb, device, chunk)
+        x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], device)
+        x2, opp, progress = brain.reads(x)
+        goal = torch.tensor([s.choice.goal for s in full], device=device)
+        tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(device)
+        floor = torch.tensor([s.choice.floor for s in full], device=device)
+        variants = (
+            [(torch.full_like(goal, g), tol, floor) for g in range(nets.GOALS)]
+            + [(goal, torch.full_like(tol, v), floor) for v in (0, nets.TOL - 1)]
+            + [(goal, tol, torch.full_like(floor, v)) for v in (0, nets.FLOOR - 1)]
+        )
+        probs = [brain.action_logits(x2, opp, progress, g, t, f)[:m].exp() for g, t, f in variants]
+        by_goal, by_tol, by_floor = probs[:3], probs[3:5], probs[5:]
+        dist = lambda a, b: float((a - b).abs().sum(-1).sum()) / 2  # noqa: E731
+        tv["goal_0_1"] += dist(by_goal[0], by_goal[1])
+        tv["goal_0_2"] += dist(by_goal[0], by_goal[2])
+        tv["tol"] += dist(*by_tol)
+        tv["floor"] += dist(*by_floor)
+        cand = x["cand"][:m]
+        discard = cand[..., nets.CAND_DISCARD : nets.CAND_DISCARD + 34].sum(-1) > 0.5
+        danger = cand[..., pl.DANGER : pl.DANGER + 15].reshape(m, -1, 3, 5).sum(-1) > 0
+        unsafe = (discard & danger.any(-1)).float()
+        both = (unsafe.sum(-1) > 0) & ((discard.float() - unsafe).sum(-1) > 0)
+        scenes += int(both.sum())
+        weight = unsafe * both.float().unsqueeze(-1)  # 当たりうる形のある牌を切る確率を、両方切れる場面だけで足す
+        unsafe_goal += [float((q * weight).sum()) for q in by_goal]
+        unsafe_tol += [float((q * weight).sum()) for q in by_tol]
+    k = len(pick)
+    out = {f"probe_tv_{name}": v / k for name, v in tv.items()}
+    out["probe_unsafe_scenes"] = scenes
+    out["probe_unsafe_goal"] = (unsafe_goal / max(scenes, 1)).round(4).tolist()
+    out["probe_unsafe_tol"] = (unsafe_tol / max(scenes, 1)).round(4).tolist()
+    return out
 
 
 def _moved(log_ratio: torch.Tensor) -> torch.Tensor:

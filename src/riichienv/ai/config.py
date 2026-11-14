@@ -116,7 +116,6 @@ class AiConfig:
     learn_ent_action: float = 0.03  # 迷いを残す項の重み：行動
     learn_ent_decide: float = 0.03  # 迷いを残す項の重み：押し引きの決定
     learn_value_coef: float = 0.5
-    learn_rule_coef: float = 0.01  # 規則で決まる場面の、押し引きの正解の損失の重み
     learn_draw_max_shanten: int = -1  # 1枚引いて変わる範囲を数える手の向聴数の上限（−1 なら絞らない）
     learn_threads: int = 0  # 入力の組み立ての並列の数（0 なら CPU の数）
     learn_eval_games: int = 256  # 学習中の評価の対局の数（東風戦・半荘戦のそれぞれ）

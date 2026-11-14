@@ -26,7 +26,8 @@ BLOCK_DIM: int = LAYOUT["blocks"]
 SITUATION_DROP = frozenset({"round.situation", "players.conditions", "cand.riichi_conditions"})
 
 # 候補の行動の種類（本体の `CandKind`）。
-DISCARD, RIICHI, ANKAN, KAKAN, KYUSHU, PASS, CHI, PON, DAIMINKAN = range(9)
+DISCARD, RIICHI, ANKAN, KAKAN, KYUSHU, PASS, CHI, PON, DAIMINKAN, TSUMO, RON = range(11)
+N_CAND_KINDS = 11
 
 
 @dataclass

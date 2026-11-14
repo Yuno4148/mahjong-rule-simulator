@@ -69,20 +69,20 @@ pub const KIND_GROUPS: Groups = &[
     ("visible", 126, 5),
     ("dora", 131, 4),
 ];
-pub const CAND_DIM: usize = 690;
+pub const CAND_DIM: usize = 692;
 pub const CAND_GROUPS: Groups = &[
-    ("action", 0, 113),
-    ("state", 113, 9),
-    ("waits", 122, 34),
-    ("draws", 156, 15),
-    ("draw_tiles", 171, 102),
-    ("dora", 273, 1),
-    ("points", 274, 170),
-    ("danger", 444, 15),
-    ("safe", 459, 4),
-    ("visible", 463, 10),
-    ("combos", 473, 177),
-    ("riichi_conditions", 650, 40),
+    ("action", 0, 115),
+    ("state", 115, 9),
+    ("waits", 124, 34),
+    ("draws", 158, 15),
+    ("draw_tiles", 173, 102),
+    ("dora", 275, 1),
+    ("points", 276, 170),
+    ("danger", 446, 15),
+    ("safe", 461, 4),
+    ("visible", 465, 10),
+    ("combos", 475, 177),
+    ("riichi_conditions", 652, 40),
 ];
 /// 候補の手全体の取り方のうち、いちばん向聴数の小さいもののブロックの位置（色4 × 種類7 × 9）と、
 /// 副露の面子の位置（色4 × 順子・刻子 × 9）。1バイトの整数。手の進行を読むモデルが使う。
@@ -100,8 +100,12 @@ pub enum CandKind {
     ChiDiscard = 6,
     PonDiscard = 7,
     Daiminkan = 8,
+    /// ツモでアガる。手の値は、引いた牌を除いた13枚で数える。
+    Tsumo = 9,
+    /// ロンでアガる。手の値は、今の13枚で数える。
+    Ron = 10,
 }
-const CAND_KINDS: usize = 9;
+pub const CAND_KINDS: usize = 11;
 
 /// 候補1つ。`first` を本体に渡し、`second`（あれば）をそのあとに切る（リーチして切る、鳴いて切る）。
 #[derive(Debug, Clone)]
@@ -427,12 +431,40 @@ struct Raw {
     consumed: Vec<u8>,
 }
 
-/// 選べる行動を、1つの並び（候補）にする。アガリ（ツモ・ロン）は入れない。
+/// 選べる行動を、1つの並び（候補）にする。アガリ（ツモ・ロン）も、候補の1つとして入れる
+/// （アガるか見送るかは、行動を選ぶモデルが決める）。
 fn raw_candidates(base: &CandidateBase) -> Vec<Raw> {
     let legal = base.obs.legal_actions_method();
     let has = |t: ActionType| legal.iter().any(|a| a.action_type == t);
+    let find = |t: ActionType| legal.iter().find(|a| a.action_type == t).cloned();
     let mut out = Vec::new();
+    // 今の手のまま（何も切らない）候補：ロン、ロンだけができるときの見送り。
+    let as_is = |kind, first: Action| Raw {
+        cand: Candidate {
+            kind,
+            first: first.clone(),
+            second: None,
+        },
+        hand: base.hand.clone(),
+        melds: base.melds.clone(),
+        state: base.hand_state(&base.hand, &base.melds),
+        discarded: None,
+        tsumogiri: false,
+        called: first.tile.filter(|_| kind == CandKind::Ron),
+        consumed: vec![],
+    };
+    let ron = find(ActionType::Ron);
     let calls = call_options_in(base);
+    if calls.is_empty()
+        && let Some(r) = ron.clone()
+    {
+        // 鳴けないがロンはできる：ロンと見送りの2つ。
+        if let Some(pass) = find(ActionType::Pass) {
+            out.push(as_is(CandKind::Pass, pass));
+        }
+        out.push(as_is(CandKind::Ron, r));
+        return out;
+    }
     if !calls.is_empty() {
         for c in calls {
             let kind = match c.call.action_type {
@@ -455,6 +487,9 @@ fn raw_candidates(base: &CandidateBase) -> Vec<Raw> {
                 melds: c.melds,
                 state: c.state,
             });
+        }
+        if let Some(r) = ron {
+            out.push(as_is(CandKind::Ron, r));
         }
         return out;
     }
@@ -537,6 +572,31 @@ fn raw_candidates(base: &CandidateBase) -> Vec<Raw> {
             consumed: vec![],
         });
     }
+    if let Some(a) = find(ActionType::Tsumo) {
+        // ツモでアガる。手の値は、引いた牌を除いた13枚で数える。
+        let drawn: Vec<u8> = base
+            .obs
+            .drawn_tile
+            .or(base.hand.last().copied())
+            .into_iter()
+            .collect();
+        let hand = crate::ai::candidates::remove_tiles(&base.hand, &drawn);
+        let state = base.hand_state(&hand, &base.melds);
+        out.push(Raw {
+            cand: Candidate {
+                kind: CandKind::Tsumo,
+                first: a,
+                second: None,
+            },
+            hand,
+            melds: base.melds.clone(),
+            state,
+            discarded: None,
+            tsumogiri: false,
+            called: None,
+            consumed: vec![],
+        });
+    }
     out
 }
 
@@ -555,7 +615,7 @@ fn cand_token(
     draw_max_shanten: Option<i8>,
 ) -> (Vec<f32>, Vec<u8>) {
     let mut t = Vec::with_capacity(CAND_DIM);
-    // action（113）
+    // action（115）
     onehot(&mut t, CAND_KINDS, Some(r.cand.kind as usize));
     onehot(&mut t, 34, r.discarded.map(|x| x as usize / 4));
     flag(&mut t, r.discarded.is_some_and(|x| base.red(x)));
@@ -563,7 +623,7 @@ fn cand_token(
     onehot(&mut t, 34, r.called.map(|x| x as usize / 4));
     let consumed = tile_counts(r.consumed.iter().copied());
     t.extend(consumed.iter().map(|&c| c as f32 / COUNT_UNIT));
-    debug_assert_eq!(t.len(), 113);
+    debug_assert_eq!(t.len(), 115);
 
     let hand_counts = tile_counts(r.hand.iter().copied());
     let meld_counts = tile_counts(r.melds.iter().flat_map(|m| m.tiles.iter().copied()));

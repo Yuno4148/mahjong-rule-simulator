@@ -9,20 +9,21 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from riichienv import RiichiEnv  # noqa: E402
+from riichienv import ActionType, RiichiEnv  # noqa: E402
 from riichienv.ai import agent as ag  # noqa: E402
 from riichienv.ai import cycle as cy  # noqa: E402
-from riichienv.ai import inputs, nets  # noqa: E402
+from riichienv.ai import (  # noqa: E402
+    explain,  # noqa: E402
+    inputs,
+    nets,
+)
 from riichienv.ai import learn as ln  # noqa: E402
 from riichienv.ai import play as pl  # noqa: E402
 from riichienv.ai import reads as rd  # noqa: E402
 from riichienv.ai.analysis import AnalysisModel  # noqa: E402
-from riichienv.ai.checkpoint import TrainState, save_checkpoint  # noqa: E402
 from riichienv.ai.config import AiConfig  # noqa: E402
 from riichienv.ai.record import GameRecorder, RecordWriter, read_records, replay  # noqa: E402
 from riichienv.ai.seating import LATEST, MACHINE  # noqa: E402
-
-from .conftest import NORM, cfg_of, small_models  # noqa: E402
 
 TINY = dict(
     brain_width=32,
@@ -99,26 +100,6 @@ def test_reads_reach_push_and_action(played):
     assert brain.value_of(x2).shape == (4,)
 
 
-def test_rule_targets_on_a_fixed_table():
-    groups = np.zeros((nets.N_GROUPS, nets.GROUP_DIM), np.float32)
-    round_token = np.zeros(80, np.float32)
-    round_token[4 + 3] = 1.0  # 自分は4位
-    for g in (4, 8, 12):  # 相手が自分からロン：すべて確定、段2以上で自分の順位が下がる（4位のまま＝下がらない）
-        rows = groups[g, :-1].reshape(nets.GROUP_ROWS, nets.ROW_DIM)
-        rows[:5, 5] = 1.0
-        rows[:5, 3] = 1.0
-        groups[g, -1] = 5 / nets.GROUP_ROWS
-    for t in (1, 2, 3):  # 自分がロン：段3以上で4位を抜ける
-        rows = groups[t, :-1].reshape(nets.GROUP_ROWS, nets.ROW_DIM)
-        rows[:6, 5] = 1.0
-        rows[:3, 3] = 1.0
-        rows[3:6, 2] = 1.0
-        groups[t, -1] = 6 / nets.GROUP_ROWS
-    tol, floor = ln.rule_targets(groups, round_token)
-    assert tol.tolist() == [nets.TOL - 1] * 3
-    assert floor == 3
-
-
 START = {"oya": 2, "round_wind": 1, "scores": [17000, 12000, 46000, 25000], "honba": 0, "kyotaku": 0}
 
 
@@ -164,6 +145,7 @@ def test_yaku_truth_from_win_log(tmp_path):
     for rec in read_records(path):
         _, prog, _ = rd.game_samples(rec, 0, 200, np.random.default_rng(0))
         for s in prog:
+            assert s["shanten_up"] in (0.0, 1.0) and "folded" not in s
             if s["yaku_mask"]:
                 wins += 1
                 assert s["win_tier"] >= 0 and s["yaku"].sum() >= 1
@@ -171,6 +153,82 @@ def test_yaku_truth_from_win_log(tmp_path):
             else:
                 assert s["yaku"].sum() == 0
     assert wins > 0
+
+
+def test_truths_are_what_happened_in_the_record(tmp_path):
+    # 正解は、牌譜に残る出来事そのもの：アガリの点数の段は実際の点数の動きから、流局のテンパイは本体の判定から、
+    # 相手がツモでアガったときの点数の段は、その相手が実際にツモでアガった局だけ
+    path = _machine_records(str(tmp_path), games=4)
+    wins = fitted = draws = tsumo_truths = 0
+    for rec in read_records(path):
+        points, _, safe, _ = rd._replay_points(rec)
+        for q in points:
+            for seat, (_, deltas) in (q.wins or {}).items():
+                wins += 1
+                tsumo = q.actions[seat].action_type == ActionType.TSUMO
+                assert sum(deltas) >= 0 and deltas[seat] > 0
+                fitted += rd._actual_tier(rec, q, seat, tsumo, deltas) is not None
+            if q.draw is not None:
+                draws += 1
+                assert len(q.draw) == 4
+        assert all(len(v) == 3 for v in safe.values())  # 下家・対面・上家のそれぞれに安全か
+        opp, _, _ = rd.game_samples(rec, 200, 0, np.random.default_rng(0))
+        tsumo_kyokus = set(rd._tsumo_wins(rec, points))
+        for s in opp:
+            assert s["tsumo_mask"].sum() <= 1
+            if s["tsumo_mask"].any():
+                tsumo_truths += 1
+                assert s["tsumo"][s["tsumo_mask"]].sum() == 1.0
+        assert tsumo_kyokus or not any(s["tsumo_mask"].any() for s in opp)
+    assert wins > 0 and fitted >= wins * 0.8 and tsumo_truths > 0
+
+
+def test_winning_is_a_candidate_the_model_chooses():
+    # アガれる場面で、「ツモでアガる」「ロンでアガる」が候補に入り（ロンには見送りも並ぶ）、規則では決めない
+    env = RiichiEnv(game_mode="4p-east", seed=0, rule="tenhou")
+    obs, seen = env.reset(), set()
+    while not env.done() and seen != {inputs.TSUMO, inputs.RON}:
+        for o in obs.values():
+            types = {a.action_type for a in o.legal_actions()}
+            if types & {ActionType.TSUMO, ActionType.RON}:
+                scene, info = inputs.scene_of(env, o)
+                kinds = set(scene.cand_kinds.tolist())
+                if ActionType.TSUMO in types:
+                    assert inputs.TSUMO in kinds and inputs.DISCARD in kinds
+                    seen.add(inputs.TSUMO)
+                else:
+                    assert inputs.RON in kinds and inputs.PASS in kinds
+                    seen.add(inputs.RON)
+                i = scene.cand_kinds.tolist().index(inputs.TSUMO if ActionType.TSUMO in types else inputs.RON)
+                assert info["first"][i].action_type in (ActionType.TSUMO, ActionType.RON)
+        obs = env.step({p: env.zentsuppa_action(o) for p, o in obs.items()})
+    assert seen == {inputs.TSUMO, inputs.RON}
+    table = SimpleNamespace(pending={}, tick=0, kinds={0: LATEST}, env=env)
+    win_obs = SimpleNamespace(
+        legal_actions=lambda: [
+            SimpleNamespace(action_type=ActionType.RON),
+            SimpleNamespace(action_type=ActionType.PASS),
+        ]
+    )
+    assert pl._fixed_action(table, 0, win_obs) is None  # モデルに通す
+
+
+def test_decision_is_shown_in_words_and_points(played):
+    _, steps = played
+    st = steps[0]
+    c = ag.Choice(2, np.array([0, 3, nets.TOL - 1]), 0, st.choice.action, 0.0, 0.0, 0.0)
+    text = explain.decision_text(st.groups, c)
+    assert "失点しないこと" in text and "下家には絶対に打たない" in text and "上家には何点でも打ってよい" in text
+    assert "点以上は打たない" in text and "高打点の下限：何点でもよい" in text
+    assert explain.action_text(st.scene, st.choice.action)
+
+
+def test_probe_reports_how_actions_move_with_the_decision(played):
+    brain, steps = played
+    out = ln.probe(brain, steps[:60], torch.device("cpu"), AiConfig(learn_chunk=32), n=50)
+    for k in ("probe_tv_goal_0_1", "probe_tv_goal_0_2", "probe_tv_tol", "probe_tv_floor"):
+        assert 0.0 <= out[k] <= 1.0
+    assert len(out["probe_unsafe_goal"]) == 3 and len(out["probe_unsafe_tol"]) == 2
 
 
 def test_mismatch_counts():
@@ -225,26 +283,19 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
 def test_cycle_runs_end_to_end(tmp_path):
     run = str(tmp_path / "run")
     os.makedirs(run)
-    stage1 = str(tmp_path / "stage1.pt")
-    s1cfg = cfg_of(game_mode="4p-half")
-    models = small_models(s1cfg)
-    save_checkpoint(
-        stage1,
-        models,
-        torch.optim.Adam(models.parameters()),
-        s1cfg,
-        NORM,
-        TrainState(),
-        torch.Generator(),
-        np.random.default_rng(0),
-    )
-    args = ["--run", run, "--updates", "2", "--stage1", stage1, "--boot-east", "3", "--boot-half", "1", "--take-over"]
+    args = ["--run", run, "--updates", "2", "--boot-east", "3", "--boot-half", "1", "--take-over"]
     for k, v in TINY.items():
         args += [f"--{k.replace('_', '-')}", str(v)]
     cy.main(args)
     rows = [json.loads(line) for line in open(os.path.join(run, "cycle_log.jsonl"))]
     stages = [r["stage"] for r in rows if r["stage"] != "config"]
     assert stages[:3] == ["boot_records", "boot_analysis", "boot_reads"]
+    # 学習に入る牌譜は、このモデル自身の対局だけ（機械の席はない）
+    for path in sorted(os.listdir(os.path.join(run, "records"))):
+        for rec in read_records(os.path.join(run, "records", path)):
+            assert all(k["seats"] == [LATEST] * 4 for k in rec["kyokus"])
+    learn_rows = [r for r in rows if r["stage"] == "learn"]
+    assert all("probe_tv_goal_0_2" in r and r["kl"] >= 0 for r in learn_rows)
     assert stages.count("learn") == 2 and "eval" in stages and "rebuild" in stages
     for r in rows:
         if r["stage"] == "learn":
@@ -295,18 +346,10 @@ def test_linear_inputs_are_contiguous_and_no_tensor_indexing(played, monkeypatch
     with torch.autograd.profiler.profile() as prof:
         ag.choose(brain, [s.scene for s in steps[:5]], [s.groups for s in steps[:5]], [], "cpu", True)
         la, d, v = _heads(brain, steps[:20])
-        tt = torch.tensor([[0, -1, 2]] * 20)
-        rule = ln._masked_mean(d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0], tt >= 0)
-        (la.logsumexp(-1).sum() + v.sum() + rule).backward()
+        (la.logsumexp(-1).sum() + v.sum() + d["tol"].sum()).backward()
     assert seen and all(seen)
     names = {e.name for e in prof.function_events}
     assert not names & {"aten::index", "aten::index_put_", "aten::nonzero"}
-
-
-def test_masked_mean_matches_boolean_index():
-    v, m = torch.randn(6, 3), torch.rand(6, 3) > 0.5
-    assert ln._masked_mean(v, m).item() == pytest.approx(v[m].mean().item(), abs=1e-6)
-    assert ln._masked_mean(v, torch.zeros_like(m)).item() == 0.0
 
 
 def test_sequence_first_encoder_matches_batch_first():
@@ -412,9 +455,9 @@ def test_win_log_is_cleared_on_reset():
     obs = env.reset()
     while not env.win_log and not env.done():
         obs = env.step({p: env.zentsuppa_action(o) for p, o in obs.items()})
-    assert env.win_log
+    assert env.win_log and len(env.win_log[0]) == 3 and sum(env.win_log[0][2]) >= 0
     env.reset()
-    assert env.win_log == []
+    assert env.win_log == [] and env.draw_log == []
 
 
 def test_ppo_stop_after_moving_keeps_policy_still(played):
@@ -484,8 +527,8 @@ def test_chunked_ppo_matches_one_pass(played):
     assert all(s0[k] == pytest.approx(s1[k], rel=1e-4, abs=1e-6) for k in s0)
 
 
-def test_chunked_ppo_with_rules_and_stop_matches_one_pass(played):
-    # 規則の正解のある場面を含め、本物の Adam で途中で打ち切っても、小分けありとなしで同じ学習になる
+def test_chunked_ppo_with_stop_matches_one_pass(played):
+    # 本物の Adam で途中で打ち切っても、小分けありとなしで同じ学習になる
     brain0, steps = played
     rng = np.random.default_rng(1)
     adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
@@ -503,7 +546,6 @@ def test_chunked_ppo_with_rules_and_stop_matches_one_pass(played):
         assert all(p.grad is None for k in ("opp", "progress") for p in getattr(brain, k).parameters())
         outs.append((brain, stats))
     (b0, s0), (b1, s1) = outs
-    assert s0["rule_n"] > 0  # 規則の正解のある場面を通っている
     assert s0["policy_steps"] == s1["policy_steps"] and s0.get("stopped_at") == s1.get("stopped_at")
     assert 0 < s0["policy_steps"] < 2 * (len(steps) // 32)  # 途中で打ち切っている
     assert all(s0[k] == pytest.approx(s1[k], rel=1e-3, abs=1e-5) for k in s0)

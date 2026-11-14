@@ -3,7 +3,8 @@
 `play(tables, brains, analysis, ...)` は、卓（`TableSpec`）の並びを、同時に `n_envs` 卓ずつ最後まで打つ。
 判断の場面は、卓をまたいで世代ごとにまとめ、1回で網に通す。
 
-- アガれるときは、規則で必ずアガる。選べる行動が1つしかない場面は、網に通さない。
+- アガれる場面も、アガるか見送るかを、行動を選ぶモデルが決める（候補に「ツモでアガる」「ロンでアガる」が
+  入る）。選べる行動が1つしかない場面は、モデルに通さない。
 - 全ツッパの機械の席（`MACHINE`）は、本体の `zentsuppa_action` で打つ。
 - 局の始まりに、局の分析モデルで、4人の成績の見込みを出す（`outlook`）。局の終わりの値（次の局の始まりの見込み。
   対局が終わったときは、成績の式の確定の値）との差が、局の成績（`round_gain`）。
@@ -245,11 +246,8 @@ class _Lane:
 
 
 def _fixed_action(t: _Table, pid: int, o):
-    """網に通さずに決まる行動（アガリ・2歩目の打牌・選択肢が1つ・機械）。網に通すときは None。"""
+    """モデルに通さずに決まる行動（2歩目の打牌・選択肢が1つ・機械）。モデルに通すときは None。"""
     legal = o.legal_actions()
-    win = next((a for a in legal if a.action_type in WINS), None)
-    if win is not None:
-        return win
     # 鳴き・リーチの直後の打牌だけ、選んだ牌を切る（鳴きが成立しなかったときは、普通に判断する）
     if pid in t.pending and t.pending[pid][1] == t.tick - 1 and any(a.action_type == ActionType.DISCARD for a in legal):
         tile = t.pending.pop(pid)[0]

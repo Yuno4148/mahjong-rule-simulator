@@ -151,16 +151,20 @@ def recorded_tables(folder: str) -> set[int]:
 def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes: list[str], first: bool = False) -> int:
     """このモデル自身で牌譜を作る（4席とも同じ打ち手。確率どおりに選ぶ）。`modes` は対局ごとの長さ。
 
-    卓の番号は、記録済みの続きから取る。`first`（最初の牌譜）のときは、`modes` を0番からの並びとして、
-    記録済みの分を飛ばす（途中で切れて押し直しても、打ち足しすぎない）。"""
+    山は、対局ごとに、その場で引いた乱数で決める。卓の番号は、記録済みの続きから取る。`first`（最初の牌譜）の
+    ときは、`modes` を0番からの並びとして、まだ記録のない番号だけを打つ（途中で切れて押し直しても、
+    打ち足しすぎず、打ちかけだった卓も打ち直す）。"""
     folder = os.path.join(run, "records")
     done = recorded_tables(folder)
     base = cfg.rec_seed + CYCLE_SEED_OFFSET
     start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
+    todo = [(i, m) for i, m in enumerate(modes)]
     if first:
-        modes = modes[start:]
+        todo = [(i, m) for i, m in todo if base + i not in done]
+    else:
+        todo = [(start + i, m) for i, m in todo]
     kinds = (LATEST,) * 4
-    specs = [pl.TableSpec(base + start + i, mode, (start + i) % 4, lambda _k: kinds) for i, mode in enumerate(modes)]
+    specs = [pl.TableSpec(base + i, mode, i % 4, lambda _k: kinds, random_wall=True) for i, mode in todo]
     writer = RecordWriter(folder, cfg.record_games_per_file)
     dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
     pl.play(
@@ -174,7 +178,7 @@ def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes:
         recorder=writer,
         draw_max_shanten=dms,
     )
-    return len(modes)
+    return len(todo)
 
 
 def bootstrap(run: str, cfg: AiConfig, east: int, half: int) -> None:

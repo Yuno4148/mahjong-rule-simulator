@@ -599,3 +599,44 @@ def test_greedy_play_also_gives_segments_and_records_keep_the_table_and_candidat
     assert sum(1 for _ in replay(rec)) == len(rec["steps"])
     assert all("cand" in v for v in rec["extra"].values())
     assert cy.recorded_tables(str(tmp_path / "records")) == {7}
+
+
+def test_learning_walls_are_drawn_at_random_and_evaluation_walls_are_fixed(tmp_path):
+    # 学習の対局と牌譜を作る対局は、山の種をその場で引く（回すたびに違う山）。評価は、卓の番号から決まる山
+    torch.manual_seed(0)
+    brain, ana = ag.Brain(32, 1), AnalysisModel(16, 2)
+    seeds = {True: [], False: []}
+    for random_wall in (True, False):
+        for n in range(2):
+            folder = str(tmp_path / f"{random_wall}{n}")
+            spec = pl.TableSpec(5, "4p-east", 0, lambda k: (LATEST,) * 4, random_wall=random_wall)
+            pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, keep=False, recorder=RecordWriter(folder, 10))
+            rec = next(read_records(os.path.join(folder, "records_000000.jsonl.gz")))
+            assert rec["table"] == 5 and sum(1 for _ in replay(rec)) == len(rec["steps"])
+            seeds[random_wall].append(rec["seed"])
+    assert seeds[False][0] == seeds[False][1] == pl.mix_seed(5)
+    assert seeds[True][0] != seeds[True][1]
+    tr = SimpleNamespace(
+        cfg=AiConfig(learn_games=3), updates=0, gens=[], chosen_gens=lambda salt=0: [], high_starts=lambda: []
+    )
+    assert all(s.random_wall for s in ln.Trainer.specs(tr))
+    assert not any(s.random_wall for s in pl.eval_tables(1, 3, "4p-east"))
+
+
+def test_second_winner_of_a_double_ron_is_matched_without_honba_and_sticks():
+    # ダブロンの2人目は、本場も供託も取らない。本場1の場面でも、本場なしの一覧の段に当てる
+    rec = {"rule": "tenhou", "game_mode": "4p-east"}
+    sit = ((25000, 25000, 25000, 25000), 0, 0, 1, 1)  # 本場1・供託1
+    rows = {}
+    for honba, sticks in ((1, 1), (0, 0)):
+        c = rd.core.ai_conditions(list(sit[0]), 0, 0, honba, sticks, 1, rd.GameRule.preset("tenhou"))
+        cols = {n: j for j, n in enumerate(c["columns"])}
+        t = np.frombuffer(c["table"], "<i4").reshape(c["rows"], len(cols))
+        pick = t[(t[:, cols["kind"]] == 0) & (t[:, cols["winner"]] == 1) & (t[:, cols["loser"]] == 3)]
+        rows[(honba, sticks)] = [(int(r[cols["tier"]]), [int(r[cols[f"delta{s}"]]) for s in range(4)]) for r in pick]
+    for tier, deltas in rows[(1, 1)][:8]:  # 1人目（または1人だけ）：その場面の本場と供託
+        q = SimpleNamespace(situation=sit, wins={1: ([], deltas)})
+        assert rd._actual_tier(rec, q, 1, False, deltas) == tier
+    for tier, deltas in rows[(0, 0)][:8]:  # 2人目：本場なし・供託なし
+        q = SimpleNamespace(situation=sit, wins={2: ([], [0, 0, 0, 0]), 1: ([], deltas)})
+        assert rd._actual_tier(rec, q, 1, False, deltas) == tier

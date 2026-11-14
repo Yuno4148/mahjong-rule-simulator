@@ -334,22 +334,20 @@ def _nth(discards, points, seat: int, step: int) -> int:
 def _actual_tier(record: dict, q: Point, me: int, tsumo: bool, deltas: list[int]) -> int | None:
     """アガリの実際の点数の動き `deltas` が、アガった歩の前の点数状況の一覧（条件計算機）のどの段にあたるか。
 
-    ダブロンの2人目は、供託（と、ルールによっては本場）を取らないので、供託なし・本場なしの一覧にも当てる。
-    どれにも当たる行がなければ None（包など）。"""
+    その歩で最初にアガった席は、その場面の本場と供託の一覧に当てる。ダブロンの2人目以降は、本体が本場も
+    供託も渡さないので、本場なし・供託なしの一覧に当てる。当たる行がなければ None（包など）。"""
     scores, oya, round_wind, honba, sticks = q.situation
+    if q.wins and next(iter(q.wins)) != me:  # 2人目以降（q.wins の並びは、本体がアガリを処理した順）
+        honba, sticks = 0, 0
     length = GAME_MODES[game_length(record["game_mode"])]
-    rule = GameRule.preset(record["rule"])
-    for h, k in dict.fromkeys([(honba, sticks), (honba, 0), (0, 0)]):
-        c = core.ai_conditions(list(scores), oya, round_wind, h, k, length, rule)
-        cols = {n: j for j, n in enumerate(c["columns"])}
-        t = np.frombuffer(c["table"], "<i4").reshape(c["rows"], len(cols))
-        hit = (t[:, cols["kind"]] == int(tsumo)) & (t[:, cols["winner"]] == me)
-        for s in range(4):
-            hit &= t[:, cols[f"delta{s}"]] == deltas[s]
-        rows = np.flatnonzero(hit)
-        if len(rows):
-            return int(t[rows[0], cols["tier"]])
-    return None
+    c = core.ai_conditions(list(scores), oya, round_wind, honba, sticks, length, GameRule.preset(record["rule"]))
+    cols = {n: j for j, n in enumerate(c["columns"])}
+    t = np.frombuffer(c["table"], "<i4").reshape(c["rows"], len(cols))
+    hit = (t[:, cols["kind"]] == int(tsumo)) & (t[:, cols["winner"]] == me)
+    for s in range(4):
+        hit &= t[:, cols[f"delta{s}"]] == deltas[s]
+    rows = np.flatnonzero(hit)
+    return int(t[rows[0], cols["tier"]]) if len(rows) else None
 
 
 def _tsumo_wins(record: dict, points: list[Point]) -> dict[int, tuple[int, int]]:

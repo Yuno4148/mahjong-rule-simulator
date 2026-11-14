@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -62,13 +63,16 @@ class Timing:
 
 @dataclass
 class TableSpec:
-    """1つの卓：山の seed、対局の長さ（`4p-east` か `4p-half`）、学ぶ側の席、局ごとの4席の打ち手。"""
+    """1つの卓：卓の番号、対局の長さ（`4p-east` か `4p-half`）、学ぶ側の席、局ごとの4席の打ち手。"""
 
-    seed: int
+    seed: int  # 卓の番号（`random_wall` でなければ、山はこの番号から決まる）
     game_mode: str
     learner: int
     seats: Callable[[int], tuple[SeatKind, ...]]  # 局の通し番号 → 4席の打ち手
     start: dict | None = None  # 始まりの点数状況（本体の reset の引数。None なら対局の最初から）
+    # True なら、山の種を、その場で引いた乱数にする（回すたびに違う山。学習の対局と、牌譜を作る対局）。
+    # False なら、卓の番号から決まる山（評価のように、同じ山で比べたいとき）
+    random_wall: bool = False
 
 
 @dataclass
@@ -150,8 +154,9 @@ class _Table:
         self.spec = spec
         self.rule = rule
         # 本体は「seed ＋ 局の通し番号」で山を作るので、番号が続く卓は、同じ山を1局ずつずれて共有してしまう。
-        # 卓の番号を混ぜてから本体に渡す（記録には、再生に使う本体の seed と、卓の番号の両方を残す）
-        env_seed = mix_seed(spec.seed)
+        # 山の種は、その場で引いた乱数（`random_wall`）か、卓の番号を混ぜたものにして、本体に渡す
+        # （記録には、再生に使う本体の seed と、卓の番号の両方を残す）
+        env_seed = secrets.randbits(62) if spec.random_wall else mix_seed(spec.seed)
         self.env = RiichiEnv(game_mode=spec.game_mode, seed=env_seed, rule=rule)
         self.obs = self.env.reset(**(spec.start or {}))
         self.rec = recorder.open_game(env_seed, spec.game_mode, rule) if recorder else None
@@ -159,7 +164,7 @@ class _Table:
             self.rec.rec["table"] = spec.seed
         if self.rec and spec.start:
             self.rec.rec["start"] = spec.start
-        self.rng = np.random.default_rng([seed_rng, spec.seed])
+        self.rng = np.random.default_rng([seed_rng, env_seed])
         self.length = game_length(spec.game_mode)
         self.kyoku_no = -1
         self.pending: dict[int, tuple[int, int]] = {}  # 席 → (2歩目に切る牌, 選んだ歩の番号)

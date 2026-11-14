@@ -160,7 +160,7 @@ class Trainer:
                         kinds.append(LATEST)
                 return tuple(kinds)
 
-            out.append(pl.TableSpec(seed, mode, learner, seats, start))
+            out.append(pl.TableSpec(seed, mode, learner, seats, start, random_wall=True))
         return out
 
     # ---- 1回の更新 ----

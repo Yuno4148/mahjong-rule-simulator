@@ -214,7 +214,7 @@ def wall_estimate(out: dict[str, Tensor]) -> Tensor:
 
 
 def read_inputs(x: dict[str, Tensor], out: dict[str, Tensor]) -> dict[str, Tensor]:
-    """前からの相手の読みの値を足した写し（手の進行の読み・行動・価値の網が受け取る）：各者にテンパイまでの遠さと
+    """前からの相手の読みの値を足した写し（手の進行の読み・行動の網が受け取る）：各者にテンパイまでの遠さと
     押し引きの様子（OPP_EXTRA）、候補に切る牌が相手3人それぞれにロンされる確率（CAND_EXTRA）。"""
     t = torch.softmax(out["tenpai"], -1)
     p = torch.sigmoid(out["push"])
@@ -227,7 +227,7 @@ def read_inputs(x: dict[str, Tensor], out: dict[str, Tensor]) -> dict[str, Tenso
 
 
 def push_inputs(x: dict[str, Tensor], out: dict[str, Tensor]) -> dict[str, Tensor]:
-    """相手の読みの出力すべてを足した写し（押し引きの網が受け取る）：各者（PUSH_OPP_EXTRA）、牌の種類
+    """相手の読みの出力すべてを足した写し（押し引きの網と価値の網が受け取る。価値の網は各者・牌の種類だけを使う）：各者（PUSH_OPP_EXTRA）、牌の種類
     （KIND_EXTRA）、候補（PUSH_CAND_EXTRA）。"""
     b = x["kinds"].shape[0]
     t = torch.softmax(out["tenpai"], -1)
@@ -278,7 +278,11 @@ def progress_features(progress: dict[str, Tensor]) -> Tensor:
 
 
 READ_EXTRA = {"players": OPP_EXTRA, "cand": CAND_EXTRA}  # `read_inputs` で足した幅
-PUSH_EXTRA = {"players": PUSH_OPP_EXTRA, "kinds": KIND_EXTRA, "cand": PUSH_CAND_EXTRA + PROGRESS_DIM}  # 押し引きの網
+PUSH_EXTRA = {
+    "players": PUSH_OPP_EXTRA,
+    "kinds": KIND_EXTRA,
+    "cand": PUSH_CAND_EXTRA + PROGRESS_DIM,
+}  # 押し引きの網（価値の網は、このうち各者・牌の種類）
 
 
 class ProgressNet(nn.Module):

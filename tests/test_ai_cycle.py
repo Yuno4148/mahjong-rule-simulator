@@ -88,6 +88,11 @@ def test_reads_reach_push_and_action(played):
     assert x2["kinds"].shape[-1] == x["kinds"].shape[-1]
     assert x2["cand"].shape[-1] == x["cand"].shape[-1] + nets.CAND_EXTRA + nets.PROGRESS_DIM
     assert set(prog) == set(nets.PROGRESS_HEADS)
+    # 手の進行の読みは前からの読みだけ。学習のとき（reads._reads_input）と対局のときで同じ入力
+    assert brain.progress.enc.proj["players"].in_features == x["players"].shape[-1] + nets.OPP_EXTRA
+    assert brain.progress.enc.proj["kinds"].in_features == x["kinds"].shape[-1]
+    p2 = brain.progress(rd._reads_input(brain, x)[0])
+    assert all(torch.equal(p2[k], prog[k]) for k in prog)
     # 局の見込み（価値）は、相手の読みの出力すべてを受け取る
     assert brain.value.enc.proj["players"].in_features == x["players"].shape[-1] + nets.PUSH_OPP_EXTRA
     assert brain.value.enc.proj["kinds"].in_features == x["kinds"].shape[-1] + nets.KIND_EXTRA
@@ -421,6 +426,7 @@ def test_ppo_stop_after_moving_keeps_policy_still(played):
     rng = np.random.default_rng(0)
     adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
     cfg = AiConfig(learn_minibatch=8, learn_epochs=3, learn_target_kl=1e-4, learn_lr=1e-2)
+    # 1e-9 では、float32 の丸め（最初の歩の前の動き 約1e-7）で、重みを1回も動かす前に打ち切ってしまう
     params = [p for k in ln.POLICY_PARTS for p in getattr(brain, k).parameters()]
     snaps = []
 

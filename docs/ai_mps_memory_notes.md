@@ -95,11 +95,11 @@ MPS で学習・推論するコードは、次を守る。
 - 直したもの：
   - 索引：reads.py の `prog_loss` の `pick` を gather に。learn.py の規則の正解の損失を `_masked_mean` に。analysis.py の `expected_payoff` を index_select に。
   - 連続：nets.py の Encoder を列が先に（重みは同じ。古い保存がそのまま読める）。相手3人ぶんの切り出し2か所に `.contiguous()`。
-  - 形：inputs.py の `batch` で、端末が MPS のとき、捨て牌16・副露8・候補（とブロック）16の倍数に詰める。`inputs.fill` で、推論（agent.py の `choose`、読みの学習の `_loss_of`）の束を 8・16・32・64（超えたら64の倍数）に、PPO と価値の合わせ直しの端数のミニバッチを `learn_minibatch` に、最後の場面の写しで埋め、網の出力を元の行に切る。
+  - 形：inputs.py の `batch` で、端末が MPS のとき、捨て牌16・副露8・候補（とブロック）16の倍数に詰める。`inputs.fill` で、推論（agent.py の `choose`、読みの学習の `_loss_of`）の束を 8・16・32・64（超えたら64の倍数）に、PPO と価値の合わせ直しの小分け（2026-11-14 から。端数を含む）を `min(learn_chunk, learn_minibatch)` に、最後の場面の写しで埋め、網の出力を元の行に切る。
   - empty_cache：learn.py の `update` で、前の先打ちが終わり次が始まる前に1回。reads.py の `fit_reads` の終わりに1回。
   - メモリ：cycle.py の記録に `memory.usage()`（物理フットプリントを含む）を入れ、上限を超えたら先打ちを止めて終わる。
 - テスト（tests/test_ai_cycle.py）：線形の入力が連続でテンソルでの索引がないこと、`_masked_mean`、列を先にした Encoder が同じ出力、詰め方、詰めても出力と選んだものが同じ、詰めても PPO の勾配と記録の値が同じ。
-- **未決（実行の前に決める）**：本番の `learn_minibatch` 1024 場面は、M1 8GB には入らない見込み（監査役の算数：逆伝播のために持つ分で 8〜12GB）。段階1と同じく、ミニバッチを分けて逆伝播する直しが要る（別のコミット。分ける大きさは測って決める）。
+- ~~**未決（実行の前に決める）**：本番の `learn_minibatch` 1024 場面は、M1 8GB には入らない見込み（監査役の算数：逆伝播のために持つ分で 8〜12GB）。段階1と同じく、ミニバッチを分けて逆伝播する直しが要る（別のコミット。分ける大きさは測って決める）。~~ 2026-11-14：`learn_chunk`（既定 256 場面）ずつに分けて逆伝播し、勾配を足す直しを入れた（Colab の T4 でも 1,024 場面を1回で通すとメモリが足りなかった）。M1 8GB に入る `learn_chunk` の値は、まだ測っていない。
 - **初回の実行で、3章の道具で見ること**：
   - `PYTORCH_MPS_LOG_PROFILE_INFO=1` の `run=1`（作った計算グラフ）が、更新3回目以降に数百個以下で増えない。線形の層が `id=G` で出ない。
   - `heap -s` の MPSGraphExecutable と MTLCommandBuffer の数が、更新3回目と13回目で平ら。

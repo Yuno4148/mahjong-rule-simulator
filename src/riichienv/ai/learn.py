@@ -279,12 +279,14 @@ class Trainer:
                 counts = (max(int((tt >= 0).sum()), 1), max(int((ft >= 0).sum()), 1))
                 # ミニバッチを小分け（learn_chunk 場面ずつ）に通し、勾配を足し合わせてから重みを1回動かす。
                 # 損失は小分けごとに「ミニバッチ全体の平均」への寄与にして足すので、勾配は1回で通すときと同じ
-                chunk = cfg.learn_chunk if cfg.learn_chunk > 0 else n
+                chunk = chunk_size(cfg)
                 sums: dict[str, float] = {}
                 stopped_before = stop_policy
                 self.opt.zero_grad(set_to_none=True)
                 for c in range(0, n, chunk):
-                    part = _ppo_chunk(self, steps, idx[c : c + chunk], adv, ret, targets, n, counts, stopped_before)
+                    part = _ppo_chunk(
+                        self, steps, idx[c : c + chunk], adv, ret, targets, n, counts, stopped_before, chunk
+                    )
                     for k, v in part.items():
                         sums[k] = sums.get(k, 0.0) + v
                 # 方策の動き：このミニバッチで重みを動かす前に測る（それまでの歩で動いた分）
@@ -393,7 +395,7 @@ class Trainer:
             if out[-1] >= 0.9 * self.last_ev:
                 break
             size = self.cfg.learn_minibatch
-            chunk = self.cfg.learn_chunk if self.cfg.learn_chunk > 0 else size
+            chunk = chunk_size(self.cfg)
             for i in range(0, len(steps), size):
                 n = min(size, len(steps) - i)
                 opt.zero_grad()
@@ -445,7 +447,7 @@ class Trainer:
                 os.remove(os.path.join(folder, name))
 
 
-def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: bool) -> dict:
+def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: bool, chunk: int) -> dict:
     """ミニバッチの小分け1つ：順に通して損失の勾配を足し（`backward`）、記録の値の寄与を返す。
 
     どの値も「ミニバッチ全体（n 場面）の平均」への寄与（小分けの和 ÷ n。規則の正解は、ミニバッチ全体の正解の
@@ -454,7 +456,7 @@ def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: 
     dev = self.device
     mb = [steps[j] for j in idx]
     m = len(mb)  # MPS では端数を写しで埋め（形を1種類にする）、網の出力を m 行に切る
-    full = fill(mb, dev, cfg.learn_chunk if cfg.learn_chunk > 0 else cfg.learn_minibatch)
+    full = fill(mb, dev, chunk)
     x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], dev)
     x2, opp, progress = self.brain.reads(x)
     goal = torch.tensor([s.choice.goal for s in full], device=dev)
@@ -465,9 +467,10 @@ def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: 
     old_a = torch.tensor([s.choice.logp_action for s in mb], device=dev)
     a = torch.from_numpy(adv[idx]).to(dev)
     rt = torch.from_numpy(ret[idx]).to(dev)
-    la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)[:m]
+    with torch.set_grad_enabled(not value_only):  # 価値だけの歩では、方策の網は動きを測るためだけに通す
+        la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)[:m]
+        d = {k: v[:m] for k, v in self.brain.decide_logits(x2).items()}
     goal, tol, floor = goal[:m], tol[:m], floor[:m]
-    d = {k: v[:m] for k, v in self.brain.decide_logits(x2).items()}
     new_d = (
         d["goal"].gather(-1, goal[:, None])[:, 0]
         + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
@@ -522,6 +525,11 @@ def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: 
         "kl_abs_action": f((old_a - new_a).abs().sum() / n),
         "kl_abs_decide": f((old_d - new_d).abs().sum() / n),
     }
+
+
+def chunk_size(cfg: AiConfig) -> int:
+    """ミニバッチを小分けに通す大きさ（MPS で埋める大きさも同じ）。ミニバッチより大きくしない。"""
+    return min(cfg.learn_chunk, cfg.learn_minibatch) if cfg.learn_chunk > 0 else cfg.learn_minibatch
 
 
 def keep_generations(gens: list[int], recent: int, old: int, old_every: int) -> list[int]:

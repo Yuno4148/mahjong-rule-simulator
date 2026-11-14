@@ -482,3 +482,33 @@ def test_chunked_ppo_matches_one_pass(played):
     for a, b in zip(g0, g1):
         assert a.keys() == b.keys() and all(torch.allclose(a[k], b[k], atol=1e-5) for k in a)
     assert all(s0[k] == pytest.approx(s1[k], rel=1e-4, abs=1e-6) for k in s0)
+
+
+def test_chunked_ppo_with_rules_and_stop_matches_one_pass(played):
+    # 規則の正解のある場面を含め、本物の Adam で途中で打ち切っても、小分けありとなしで同じ学習になる
+    brain0, steps = played
+    rng = np.random.default_rng(1)
+    adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
+    outs = []
+    for chunk in (0, 7):
+        torch.manual_seed(0)
+        brain = ag.Brain(32, 1)
+        brain.load_state_dict(brain0.state_dict())
+        params = [p for k in ln.POLICY_PARTS for p in getattr(brain, k).parameters()]
+        cfg = AiConfig(learn_minibatch=32, learn_chunk=chunk, learn_epochs=2, learn_target_kl=0.02, learn_lr=1e-3)
+        tr = SimpleNamespace(
+            cfg=cfg, device=torch.device("cpu"), brain=brain, opt=torch.optim.Adam(params, 1e-3), updates=0
+        )
+        stats = ln.Trainer.ppo(tr, steps, adv, ret)
+        assert all(p.grad is None for k in ("opp", "progress") for p in getattr(brain, k).parameters())
+        outs.append((brain, stats))
+    (b0, s0), (b1, s1) = outs
+    assert s0["rule_n"] > 0  # 規則の正解のある場面を通っている
+    assert s0["policy_steps"] == s1["policy_steps"] and s0.get("stopped_at") == s1.get("stopped_at")
+    assert 0 < s0["policy_steps"] < 2 * (len(steps) // 32)  # 途中で打ち切っている
+    assert all(s0[k] == pytest.approx(s1[k], rel=1e-3, abs=1e-5) for k in s0)
+    # 重み：本来の勾配が0の重み（丸めの差を Adam が大きくする）は除いて比べる
+    skip = ("score.bias", "norm2.bias", "in_proj_bias")
+    for (name, p0), (_, p1) in zip(b0.named_parameters(), b1.named_parameters()):
+        if not name.endswith(skip):
+            assert torch.allclose(p0, p1, atol=1e-4), name

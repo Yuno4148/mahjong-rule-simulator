@@ -103,9 +103,8 @@ class AiConfig:
     learn_reward_scale: float = 30.0  # 局の成績を割る大きさ（仮。区切り3で、局の成績の大きさを測って決める）
     learn_lr: float = 1e-4
     learn_epochs: int = 2
-    # 判断の場面の数。Colab（T4）向けの値。M1 8GB の MPS では、逆伝播のために持つ分が 8〜12GB になり入らない見込み
-    # （見積もり。Mac で回すときは、ppo.py の MPS_CHUNK_TURNS と同じく、束に分けて逆伝播し勾配を足す直しが要る。
-    # docs/ai_mps_memory_notes.md の6章）
+    # 判断の場面の数（重みを1回動かす単位）。逆伝播のために持つ分は、`learn_chunk` 場面ずつに分けて通すので、
+    # その大きさで決まる（Mac の M1 8GB に入る値は、まだ測っていない。docs/ai_mps_memory_notes.md の6章）
     learn_minibatch: int = 1024
     # 1つのミニバッチを、この数の場面ずつ小分けに通して勾配を足す（0 なら分けない）。重みを動かすのは
     # ミニバッチごとに1回で、勾配は分けないときと同じ。GPU のメモリだけが変わる

@@ -50,7 +50,7 @@ from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
 from .record import RecordWriter, read_records
 from .seating import LATEST
 
-CYCLE_SEED_OFFSET = 200_000_000  # 循環の牌譜の山（牌譜を作る対局の山の範囲の中の、東風戦・半荘戦と重ならない所）
+CYCLE_SEED_OFFSET = 200_000_000  # 循環の牌譜の卓の番号の始まり（記録済みの卓を数えるための番号。山は対局ごとの乱数）
 
 
 def _commit() -> str:

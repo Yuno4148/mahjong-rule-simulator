@@ -53,7 +53,7 @@ from .inputs import fill
 from .reads import _full, _half, high_starts_path, load_brain, save_brain
 from .seating import LATEST, MACHINE
 
-LEARN_SEED = 7_000_000_000_000  # 学習の対局の山（ほかの範囲と重ならない）
+LEARN_SEED = 7_000_000_000_000  # 学習の対局の卓の番号の始まり（山は、対局ごとにその場で引いた乱数で決まる）
 EVAL_SEED = 8_000_000_000_000  # 学習中の評価の卓の番号（山は、対局ごとにその場で引いた乱数で決まる）
 POLICY_PARTS = ("push", "action", "value")
 
@@ -129,7 +129,8 @@ class Trainer:
             return json.load(f)
 
     def specs(self, salt: int = 0) -> list[pl.TableSpec]:
-        """学習の対局の卓。`salt` を変えると、同じ更新の番号でも別の山・別の乱数になる（価値の合わせ直しで使う）。"""
+        """学習の対局の卓。`salt` を変えると、同じ更新の番号でも、卓の番号と、席・対局の長さの決め方が別になる
+        （価値の合わせ直しで使う）。山は、卓の番号とは関係なく、対局ごとにその場で引いた乱数で決まる。"""
         cfg = self.cfg
         u = self.updates
         pool = self.chosen_gens(salt)
@@ -169,7 +170,7 @@ class Trainer:
         return None if self.cfg.learn_draw_max_shanten < 0 else self.cfg.learn_draw_max_shanten
 
     def collect(self, salt: int = 0) -> tuple[list[pl.Segment], list[pl.Result], pl.Timing]:
-        """学習の対局を打つ（今の重みで。山と乱数は、更新の番号と `salt` で決まる）。"""
+        """学習の対局を打つ（今の重みで。山は、対局ごとにその場で引いた乱数で決まる）。"""
         u = self.updates
         timing = pl.Timing()
         segs: list[pl.Segment] = []
@@ -342,7 +343,7 @@ class Trainer:
 
     def value_warmup(self, max_updates: int) -> list[float]:
         """読みの網を作り直した直後：方策を動かさず、価値だけを学ばせる。価値の当たり具合が、作り直しの前の値
-        （`last_ev`）の9割に戻るまで（上限 `max_updates` 回）。山は、本番の更新と重ならないように変える。"""
+        （`last_ev`）の9割に戻るまで（上限 `max_updates` 回）。対局は、そのつど新しく打つ（山は対局ごとの乱数）。"""
         out = []
         opt = torch.optim.Adam(self.brain.value.parameters(), lr=self.cfg.learn_lr)
         for k in range(max_updates):

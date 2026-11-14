@@ -16,7 +16,6 @@ use crate::ai::conditions::{ConditionTable, Situation};
 use crate::ai::danger::danger_combos;
 use crate::ai::hand_state::seen_counts;
 use crate::hand_evaluator::HandEvaluator;
-use crate::parser::parse_tile;
 use crate::shanten::{calc_chitoi, calc_kokushi, calc_normal};
 use crate::state::GameState;
 use crate::state::legal_actions::GameStateLegalActions;
@@ -187,11 +186,8 @@ pub fn truth(state: &GameState) -> Truth {
         game_mode: state.game_mode,
     };
     let table = ConditionTable::new(sit, &state.rule);
-    let ura: Vec<u8> = state
-        ._get_ura_markers()
-        .iter()
-        .filter_map(|m| parse_tile(m).ok())
-        .collect();
+    // 裏ドラ表示牌は、牌の番号のまま取る（文字列を経ると、字牌が読めずに落ちる）。
+    let ura: Vec<u8> = state._get_ura_indicators();
     let mut probe = state.clone();
     let seats = std::array::from_fn(|s| seat_truth(state, &table, &mut probe, &ura, s as u8));
 
@@ -207,6 +203,7 @@ pub fn truth(state: &GameState) -> Truth {
 mod tests {
     use super::*;
     use crate::parser::parse_hand_internal;
+    use crate::parser::parse_tile;
     use crate::rule::GameRule;
 
     fn kind(text: &str) -> usize {

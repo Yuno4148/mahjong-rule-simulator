@@ -553,8 +553,8 @@ def mismatch_rates(results: list[pl.Result]) -> dict:
     """押し引きの決定と行動の食い違いの割合（play.py の `mismatch`）。"""
     m = np.sum([r.mismatch for r in results], 0) if results else np.zeros(4)
     return {
-        "fold_scenes": int(m[0]),
-        "fold_unsafe": float(m[1] / max(m[0], 1)),
+        "goal2_scenes": int(m[0]),
+        "goal2_unsafe": float(m[1] / max(m[0], 1)),
         "tol0_count": int(m[2]),
         "tol0_unsafe": float(m[3] / max(m[2], 1)),
     }

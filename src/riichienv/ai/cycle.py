@@ -27,6 +27,7 @@ RUN/report.txt に書く。
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -46,8 +47,7 @@ from .agent import Brain
 from .checkpoint import resolve_device
 from .config import REC_HALF_OFFSET, AiConfig, add_config_arguments, config_from_args
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
-from .make_records import recorded_seeds
-from .record import RecordWriter
+from .record import RecordWriter, read_records
 from .seating import LATEST
 
 CYCLE_SEED_OFFSET = 200_000_000  # 循環の牌譜の山（牌譜を作る対局の山の範囲の中の、東風戦・半荘戦と重ならない所）
@@ -82,7 +82,7 @@ def short_line(row: dict) -> str:
             f"狙い {row.get('goal_share')} "
             f"迷い(決定/行動) {row.get('ent_decide', 0):.2f}/{row.get('ent_action', 0):.2f} "
             f"動き {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
-            f"食い違い(降り/許容0) {row.get('fold_unsafe', 0):.2f}/{row.get('tol0_unsafe', 0):.2f} "
+            f"食い違い(失点しない/許容0) {row.get('goal2_unsafe', 0):.2f}/{row.get('tol0_unsafe', 0):.2f} "
             f"{row.get('seconds', 0):.0f}秒"
         )
     if stage == "eval":
@@ -110,7 +110,7 @@ def write_report(run: str) -> None:
     lines = []
     for mode in REPORT_MODES:
         lines.append(f"== {mode} ==")
-        lines.append("更新   成績    ±95%   1着   2着   3着   4着   アガリ 放銃   降りの食い違い 許容0の食い違い")
+        lines.append("更新   成績    ±95%   1着   2着   3着   4着   アガリ 放銃   失点しないの食い違い 許容0の食い違い")
         for r in rows:
             e = r.get(mode)
             if e is None:
@@ -119,7 +119,7 @@ def write_report(run: str) -> None:
             lines.append(
                 f"{r['update']:>5} {e['payoff']:+7.2f} {e['ci95']:6.2f} "
                 f"{rk[0]:.3f} {rk[1]:.3f} {rk[2]:.3f} {rk[3]:.3f} {e['win']:.3f}  {e['deal_in']:.3f}  "
-                f"{e.get('fold_unsafe', 0):.3f}          {e.get('tol0_unsafe', 0):.3f}"
+                f"{e.get('goal2_unsafe', 0):.3f}          {e.get('tol0_unsafe', 0):.3f}"
             )
         lines.append("")
     with open(os.path.join(run, "report.txt"), "w") as f:
@@ -142,12 +142,23 @@ def run_eval(run: str, tr: ln.Trainer, cfg: AiConfig) -> None:
     write_report(run)
 
 
-def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes: list[str]) -> int:
-    """このモデル自身で牌譜を作る（4席とも同じ打ち手。確率どおりに選ぶ）。`modes` は対局ごとの長さ。"""
+def recorded_tables(folder: str) -> set[int]:
+    """記録のフォルダにある対局の、卓の番号（記録の `table`。古い記録は `seed`）。"""
+    paths = sorted(glob.glob(os.path.join(folder, "records_*.jsonl.gz")))
+    return {r.get("table", r["seed"]) for path in paths for r in read_records(path)}
+
+
+def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes: list[str], first: bool = False) -> int:
+    """このモデル自身で牌譜を作る（4席とも同じ打ち手。確率どおりに選ぶ）。`modes` は対局ごとの長さ。
+
+    卓の番号は、記録済みの続きから取る。`first`（最初の牌譜）のときは、`modes` を0番からの並びとして、
+    記録済みの分を飛ばす（途中で切れて押し直しても、打ち足しすぎない）。"""
     folder = os.path.join(run, "records")
-    done = recorded_seeds(folder)
+    done = recorded_tables(folder)
     base = cfg.rec_seed + CYCLE_SEED_OFFSET
     start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
+    if first:
+        modes = modes[start:]
     kinds = (LATEST,) * 4
     specs = [pl.TableSpec(base + start + i, mode, (start + i) % 4, lambda _k: kinds) for i, mode in enumerate(modes)]
     writer = RecordWriter(folder, cfg.record_games_per_file)
@@ -173,7 +184,7 @@ def bootstrap(run: str, cfg: AiConfig, east: int, half: int) -> None:
     brain = Brain(cfg.brain_width, cfg.brain_layers).to(device).eval()
     untrained = an.AnalysisModel(cfg.analysis_hidden, cfg.analysis_layers).to(device).eval()
     t0 = time.time()
-    self_records(run, cfg, brain, untrained, device, ["4p-east"] * east + ["4p-half"] * half)
+    self_records(run, cfg, brain, untrained, device, ["4p-east"] * east + ["4p-half"] * half, first=True)
     log_line(run, {"stage": "boot_records", "seconds": round(time.time() - t0, 1), "east": east, "half": half})
     t0 = time.time()
     result = an.build_analysis(run, cfg)

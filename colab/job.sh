@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Colab で走らせるコマンド（司令役が書く。コマンドは手順書 docs/ai_runbook.md と同じ）。
+# Colab で走らせるコマンド（司令役が書く。コマンドは手順書 docs/ai_runbook.md の 7.2 と同じ）。
 # ノートブックが、MJ_BASE（マイドライブ/mahjong_ai）と MJ_REPO（取ったコード）を渡す。
 #
 # 今の中身：本番のモデル（再設計）の学習（redesign1）。更新の回数に上限は置かない（止めるまで回る）。
@@ -23,8 +23,11 @@ cycle() {  # cycle <フォルダの名前> <更新の回数（合計）> [設定
   export MJ_READS_DIR="/content/reads_$NAME"
   python -m riichienv.ai.cycle --run "$MJ_BASE/runs/$NAME" --updates "$UPDATES" \
     --take-over "$@" 2>&1 | tee -a "$MJ_BASE/status/cycle_$NAME.log"
-  echo "$NAME の終了コード：${PIPESTATUS[0]}"
+  local CODE="${PIPESTATUS[0]}"
+  echo "$NAME の終了コード：$CODE"
+  return "$CODE"
 }
 
 # 更新の回数は「合計がこの数になるまで」。上限を置かないので、届かない大きな数を渡す。
 cycle redesign1 1000000 --boot-east 200 --boot-half 200 --max-memory-gb 0
+exit $?

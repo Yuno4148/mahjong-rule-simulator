@@ -12,7 +12,7 @@
 
     python -m riichienv.ai.explain --run RUN [--games 1] [--seed 0] [--greedy] [--max-scenes 200]
 
-RUN の最新の打ち手（brain.pt）どうしで対局を打ち、学ぶ側の席の判断の場面ごとに、決定と、選んだ行動を1行で出す。
+RUN の最新の打ち手（brain.pt）どうしで対局を打ち、4席それぞれの判断の場面ごとに、決定と、選んだ行動を1行で出す。
 """
 
 from __future__ import annotations

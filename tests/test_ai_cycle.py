@@ -554,3 +554,48 @@ def test_chunked_ppo_with_stop_matches_one_pass(played):
     for (name, p0), (_, p1) in zip(b0.named_parameters(), b1.named_parameters()):
         if not name.endswith(skip):
             assert torch.allclose(p0, p1, atol=1e-4), name
+
+
+def test_last_discard_of_a_round_is_not_compared_with_the_next_deal(tmp_path):
+    # 切った後の向聴数は、同じ局の次の歩から取る（局の最後の打牌を、次の局の配牌と比べない）
+    path = _machine_records(str(tmp_path), games=2)
+    for rec in read_records(path):
+        points, _, _, _ = rd._replay_points(rec)
+        for seat_discards in rd._next_discards(points).values():
+            assert all(points[step + 1].kyoku == points[step].kyoku for step, _, _ in seat_discards)
+
+
+def _deals(seed: int, rounds: int = 3) -> set:
+    """本体の seed `seed` の対局の、最初の `rounds` 局の配牌（4人の手牌。席の並びは問わない）。"""
+    env = RiichiEnv(game_mode="4p-half", seed=seed, rule="tenhou")
+    obs, out, seen = env.reset(), set(), 0
+    while not env.done() and len(out) < rounds:
+        n = sum(1 for e in env.mjai_log if e["type"] == "start_kyoku")
+        if n != seen:
+            seen = n
+            start = [e for e in env.mjai_log if e["type"] == "start_kyoku"][-1]
+            out.add(frozenset(tuple(h) for h in start["tehais"]))
+        obs = env.step({p: env.zentsuppa_action(o) for p, o in obs.items()})
+    return out
+
+
+def test_tables_with_close_numbers_do_not_share_deals():
+    # 本体は「seed ＋ 局の通し番号」で山を作るので、卓の番号をそのまま渡すと、隣の卓と配牌が重なる。混ぜて渡す
+    assert _deals(100) & _deals(101)  # 本体の今の作り（混ぜないと重なる）
+    assert not _deals(pl.mix_seed(100)) & _deals(pl.mix_seed(101))
+    assert len({pl.mix_seed(i) for i in range(1000)}) == 1000 and all(0 <= pl.mix_seed(i) < 2**63 for i in range(50))
+
+
+def test_greedy_play_also_gives_segments_and_records_keep_the_table_and_candidate(tmp_path):
+    torch.manual_seed(0)
+    brain, ana = ag.Brain(32, 1), AnalysisModel(16, 2)
+    writer = RecordWriter(str(tmp_path / "records"), 10)
+    segs = []
+    spec = pl.TableSpec(7, "4p-east", 0, lambda k: (LATEST,) * 4)
+    pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, greedy=True, recorder=writer, on_segment=segs.append)
+    assert segs  # いちばん確率の高いものを選ぶ対局でも、局ごとの場面が渡る（explain の --greedy）
+    rec = next(read_records(str(tmp_path / "records" / "records_000000.jsonl.gz")))
+    assert rec["table"] == 7 and rec["seed"] == pl.mix_seed(7)
+    assert sum(1 for _ in replay(rec)) == len(rec["steps"])
+    assert all("cand" in v for v in rec["extra"].values())
+    assert cy.recorded_tables(str(tmp_path / "records")) == {7}

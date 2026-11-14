@@ -28,6 +28,10 @@ SITUATION_DROP = frozenset({"round.situation", "players.conditions", "cand.riich
 # 候補の行動の種類（本体の `CandKind`）。
 DISCARD, RIICHI, ANKAN, KAKAN, KYUSHU, PASS, CHI, PON, DAIMINKAN, TSUMO, RON = range(11)
 N_CAND_KINDS = 11
+# 本体の候補の入力の「action」のまとまり：行動の種類 ＋ 切る牌34 ＋ 赤・ツモ切りの印2 ＋ 鳴いた牌34 ＋ 使った牌34
+assert next(n for name, _, n in LAYOUT["cand"]["groups"] if name == "action") == N_CAND_KINDS + 104, (
+    "候補の行動の種類の数が、本体（inputs.rs の CAND_KINDS）と合わない"
+)
 
 
 @dataclass

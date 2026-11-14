@@ -2090,7 +2090,7 @@ impl GameState {
         }
     }
 
-    fn _get_ura_indicators(&self) -> Vec<u8> {
+    pub(crate) fn _get_ura_indicators(&self) -> Vec<u8> {
         let mut indicators = Vec::new();
         if !self.rule.ura_dora {
             return indicators;

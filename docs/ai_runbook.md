@@ -473,18 +473,18 @@ python -m riichienv.ai.analysis --run "$RUN" [--resume] --device auto
   - `payoff_sum_max_error`：4人の成績の見込みの合計と、成績の式の合計（東風戦 −30、半荘戦 −45）の差の最大。
   - `round_rms`：局の成績（次の局の始まりの見込みとの差。最後の局は実際の成績との差）の二乗平均の平方根。全体・長さごと・残りの局数ごと。
 
-### 7.2 本番のモデル（再設計）の学習の循環（2026-11-13 追加。**まだ本格的には実行していない**。小さな設定のテストだけ）
+### 7.2 本番のモデル（再設計）の学習の循環（2026-11-13 追加。2026-11-14 改訂）
 
 1つのコマンドで、最初の牌譜から学習の循環までを回す。止めたあとは、同じコマンドで続きから回る。
 
 ```bash
-python -m riichienv.ai.cycle --run RUN --updates 300 --stage1 RUNS/entall_e03/checkpoint.pt --boot-east 1000 --boot-half 1000 --n-envs 64
+python -m riichienv.ai.cycle --run RUN --updates 1000000 --boot-east 200 --boot-half 200 --n-envs 64
 ```
 
-- **最初（RUN/brain.pt がないとき）**：第1段階のモデルと全ツッパの機械を混ぜた卓で牌譜を作り（make_records.py）、局の分析モデル（analysis.pt）、読みのモデル（相手の読み → 手の進行の読み。brain.pt）を作る。
+- **最初（RUN/brain.pt がないとき）**（2026-11-14 改訂）：まだ何も学んでいない本番のモデル自身が、4席とも同じモデルの卓で牌譜を作り（cycle.py の self_records。第1段階のモデルと全ツッパの機械の牌譜は使わない。`--stage1` はなくした）、その牌譜から、局の分析モデル（analysis.pt）、相手の読みのモデルと手の進行の読みのモデル（brain.pt）を作る。更新の回数（`--updates`）は「合計がこの数になるまで」で、上限を置かないときは届かない大きな数を渡す。途中で切れても、同じコマンドで続きから回る。
 - **そのあと**：押し引き・行動・価値の網を、局の成績から PPO で学ばせる（learn.py）。学習の対局は、1局で打ち切らず、最後まで打つ（既定は半荘戦）。`cycle_rebuild_every` 回ごとに、最新の打ち手で牌譜を作り、読みのモデルを前の重みから作り直し、価値の網だけを合わせ直す。
 - **出るファイル**：`records/`（牌譜）、`analysis.pt`・`analysis.json`、`reads/`（読みのデータ）・`reads.json`、`brain.pt`（5つの網）、`learn.pt`（続きから回すための保存）、`gens/`（世代）、`cycle_log.jsonl`（1行ずつ：`boot_*`、`learn`、`eval`、`rebuild`）。
-- **`learn` の行**：`learner_payoff`（学ぶ側の成績の式の平均。自分どうしの卓なので、同じ強さなら半荘戦 −11.25）、`goal_share`（取りに行くもの：アガリ・テンパイ・失点しないことの割合）、`loss_pi`・`loss_v`・`kl`・`ent_decide`・`ent_action`・`rule`（規則で決まる場面の正解の損失）、`seconds`。
+- **`learn` の行**：`learner_payoff`（学ぶ側の成績の式の平均。自分どうしの卓なので、同じ強さなら半荘戦 −11.25）、`goal_share`（取りに行くもの：アガリ・テンパイ・失点しないことの割合）、`loss_pi`・`loss_v`・`kl`（方策の動き。確率の比 r について (r − 1) − log r の平均で、負にならない）・`ent_decide`・`ent_action`、`probe_*`（押し引きの決定だけを書き換えたときの、行動の確率の動き。learn.py の probe）、`goal2_unsafe`・`tol0_unsafe`（決定と行動の食い違い）、`seconds`。規則の正解の損失（`rule`）は、2026-11-14 に外した。
 - **`eval` の行**：学ぶ側1人と全ツッパの機械3人で、東風戦・半荘戦を `learn_eval_games` 局ずつ。`payoff`（成績の式の平均）と `ci95`、`ranks`（1〜4位の割合）、`win`・`deal_in`・`riichi`・`calls`（局あたり）。
 - **重さの目安**（クラウドの CPU で1回だけ測った値）：入力の組み立ては、1つの判断の場面で約 3.7 ミリ秒（`--learn-draw-max-shanten 2` で約 2.5 ミリ秒、`1` で約 1.6 ミリ秒）。
 - 主な設定（`--名前 値`）：`learn-games`（1回の更新の対局の数）、`learn-reward-scale`（局の成績を割る大きさ。仮の 30）、`learn-machine-prob`、`learn-high-ratio`、`cycle-rebuild-every`、`cycle-record-games`、`reads-*`、`brain-width`・`brain-layers`。

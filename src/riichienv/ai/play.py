@@ -137,13 +137,26 @@ def mismatch(scene, c: ag.Choice) -> list[int]:
     return out
 
 
+def mix_seed(table: int) -> int:
+    """卓の番号を、本体に渡す seed に混ぜる（splitmix64 の上位63ビット）。番号が近い卓どうしで、山が重ならない。"""
+    z = (table + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (z ^ (z >> 31)) >> 1
+
+
 class _Table:
     def __init__(self, spec: TableSpec, rule: str, recorder: RecordWriter | None, seed_rng: int):
         self.spec = spec
         self.rule = rule
-        self.env = RiichiEnv(game_mode=spec.game_mode, seed=spec.seed, rule=rule)
+        # 本体は「seed ＋ 局の通し番号」で山を作るので、番号が続く卓は、同じ山を1局ずつずれて共有してしまう。
+        # 卓の番号を混ぜてから本体に渡す（記録には、再生に使う本体の seed と、卓の番号の両方を残す）
+        env_seed = mix_seed(spec.seed)
+        self.env = RiichiEnv(game_mode=spec.game_mode, seed=env_seed, rule=rule)
         self.obs = self.env.reset(**(spec.start or {}))
-        self.rec = recorder.open_game(spec.seed, spec.game_mode, rule) if recorder else None
+        self.rec = recorder.open_game(env_seed, spec.game_mode, rule) if recorder else None
+        if self.rec:
+            self.rec.rec["table"] = spec.seed
         if self.rec and spec.start:
             self.rec.rec["start"] = spec.start
         self.rng = np.random.default_rng([seed_rng, spec.seed])
@@ -353,6 +366,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                     t.rec.extra(
                         pid,
                         {
+                            "cand": c.action,
                             "goal": c.goal,
                             "tol": [int(v) for v in c.tol],
                             "floor": c.floor,
@@ -370,7 +384,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
             t.tick += 1
             if t.env.done() or t.key() != t._key:
                 t0 = clock()
-                for seg in t.end_kyoku(analysis, device, keep and not greedy):
+                for seg in t.end_kyoku(analysis, device, keep):
                     if on_segment:
                         on_segment(seg)
                 if t.env.done():

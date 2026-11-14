@@ -3,7 +3,7 @@
 対局の記録（`RUN/records/`）を再生し、判断の場面ごとに、入力（`inputs.Scene`）と正解を作る。正解は、本体の
 `ai_truth`（見えない情報を読む。正解を作るときだけ呼ぶ）と、その局のこの後の実際から作る。
 
-- 相手の読み（4つの席すべての判断の場面。全ツッパの機械の席も「自分」として使う）：
+- 相手の読みのモデル（4つの席すべての判断の場面）：
   - テンパイまでの遠さ（相手の本当の向聴数：テンパイ・一向聴・二向聴以上）
   - 待ち（いま、その牌を切ったら、その相手にロンされるか）
   - ロンされたときの点数の段（ロンできる牌だけ。自分がツモった後の場面は一発を含め、他家が捨てた後の場面は含めない）
@@ -269,7 +269,8 @@ def _next_discards(points: list[Point]) -> dict[int, list[tuple[int, int, int]]]
     out: dict[int, list] = {s: [] for s in range(4)}
     for i, p in enumerate(points):
         for s, a in p.actions.items():
-            if a.action_type == ActionType.DISCARD and i + 1 < len(points):
+            # 切った後の向聴数は、同じ局の次の歩から取る（局の最後の打牌は、次の歩が次の局の配牌なので入れない）
+            if a.action_type == ActionType.DISCARD and i + 1 < len(points) and points[i + 1].kyoku == p.kyoku:
                 out[s].append((i, int(p.truth.shanten[s]), int(points[i + 1].truth.shanten[s])))
     return out
 
@@ -307,6 +308,7 @@ def game_samples(record: dict, opp_cap: int, prog_cap: int, rng: np.random.Gener
 
     every = [(i, s) for i, p in enumerate(points) for s in p.deciders]
     opp_pick = sample(every, opp_cap)
+    # 手の進行の読みのモデルは、モデルで打った席だけ（今の循環の牌譜に機械の席はない。古い牌譜のための条件）
     prog_pick = sample([(i, s) for i, s in every if kinds[i][s] != "machine"], prog_cap)
     _fill_scenes(record, points, opp_pick | prog_pick, draw_max_shanten)
     opp_out, prog_out = [], []
@@ -331,17 +333,23 @@ def _nth(discards, points, seat: int, step: int) -> int:
 
 def _actual_tier(record: dict, q: Point, me: int, tsumo: bool, deltas: list[int]) -> int | None:
     """アガリの実際の点数の動き `deltas` が、アガった歩の前の点数状況の一覧（条件計算機）のどの段にあたるか。
-    当たる行がなければ None（ダブロンで供託を取らない2人目、包など）。"""
+
+    ダブロンの2人目は、供託（と、ルールによっては本場）を取らないので、供託なし・本場なしの一覧にも当てる。
+    どれにも当たる行がなければ None（包など）。"""
     scores, oya, round_wind, honba, sticks = q.situation
     length = GAME_MODES[game_length(record["game_mode"])]
-    c = core.ai_conditions(list(scores), oya, round_wind, honba, sticks, length, GameRule.preset(record["rule"]))
-    cols = {n: k for k, n in enumerate(c["columns"])}
-    t = np.frombuffer(c["table"], "<i4").reshape(c["rows"], len(cols))
-    hit = (t[:, cols["kind"]] == int(tsumo)) & (t[:, cols["winner"]] == me)
-    for s in range(4):
-        hit &= t[:, cols[f"delta{s}"]] == deltas[s]
-    rows = np.flatnonzero(hit)
-    return int(t[rows[0], cols["tier"]]) if len(rows) else None
+    rule = GameRule.preset(record["rule"])
+    for h, k in dict.fromkeys([(honba, sticks), (honba, 0), (0, 0)]):
+        c = core.ai_conditions(list(scores), oya, round_wind, h, k, length, rule)
+        cols = {n: j for j, n in enumerate(c["columns"])}
+        t = np.frombuffer(c["table"], "<i4").reshape(c["rows"], len(cols))
+        hit = (t[:, cols["kind"]] == int(tsumo)) & (t[:, cols["winner"]] == me)
+        for s in range(4):
+            hit &= t[:, cols[f"delta{s}"]] == deltas[s]
+        rows = np.flatnonzero(hit)
+        if len(rows):
+            return int(t[rows[0], cols["tier"]])
+    return None
 
 
 def _tsumo_wins(record: dict, points: list[Point]) -> dict[int, tuple[int, int]]:
@@ -419,7 +427,10 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
             if a is not None and a.action_type == ActionType.DISCARD:
                 later = a.tile
                 break
-    c = _chosen(info, act, later)
+    extra = record.get("extra", {}).get(f"{p.index}:{me}", {})
+    c = extra.get("cand")  # 対局のときに選んだ候補の番号（記録にあれば、それを使う）
+    if c is None or not 0 <= c < len(info["first"]) or _kind(info["first"][c]) != _kind(act):
+        c = _chosen(info, act, later)
     if c is None:
         return None
     mine = [d for d in discards[me] if i <= d[0] <= last]
@@ -463,7 +474,6 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
             if len(waits):
                 good = int(sum(4 - tr.hand[me, k] for k in waits) >= 6)
                 wait_kinds = min(len(waits), 3) - 1
-    extra = record.get("extra", {}).get(f"{p.index}:{me}", {})
     return {
         "scene": _half(scene),
         "chosen": c,

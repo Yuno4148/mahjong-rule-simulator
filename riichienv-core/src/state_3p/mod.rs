@@ -153,6 +153,7 @@ impl GameState3P {
     /// Call `_initialize_round()` afterwards to set up the first round.
     pub fn reset(&mut self) {
         self.mjai_log = Vec::new();
+        self.win_log.clear();
         self.mjai_log_per_player = Default::default();
         self.player_event_counts = [0; NP];
 

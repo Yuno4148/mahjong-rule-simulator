@@ -32,6 +32,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import time
 from dataclasses import asdict
@@ -131,15 +132,21 @@ class Trainer:
             d = torch.load(state_path, map_location=self.device, weights_only=False)
             self.brain.load_state_dict(d["brain"])
             self.opt.load_state_dict(d["opt"])
-            self.updates, self.gens = d["updates"], d["gens"]
+            self.updates = d["updates"]
+            # 世代のファイルが消えていたら（保存の前に止まったなど）、残っているものだけを使う
+            self.gens = [g for g in d["gens"] if os.path.exists(self._gen_path(g))]
             self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
         self._gen_cache: dict[int, Brain] = {}
+        self.last_gens: list[int] = []
 
     # ---- 卓 ----
 
+    def _gen_path(self, g: int) -> str:
+        return os.path.join(self.run, "gens", f"gen_{g:05d}.pt")
+
     def _gen_brain(self, g: int) -> Brain:
         if g not in self._gen_cache:
-            self._gen_cache[g] = load_brain(os.path.join(self.run, "gens", f"gen_{g:05d}.pt"), self.device)
+            self._gen_cache[g] = load_brain(self._gen_path(g), self.device)
         return self._gen_cache[g]
 
     def chosen_gens(self, salt: int = 0) -> list[int]:
@@ -211,6 +218,7 @@ class Trainer:
 
         brains = {LATEST: self.brain}
         chosen = self.chosen_gens(salt)
+        self.last_gens = chosen  # 記録用：この対局で使った世代
         self._gen_cache = {g: b for g, b in self._gen_cache.items() if g in chosen}
         for g in chosen:
             brains[g] = self._gen_brain(g)
@@ -333,7 +341,12 @@ class Trainer:
                     raise FloatingPointError("学習の損失が有限でない")
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
-                for k, ps in parts.items():  # 網ごとの勾配の大きさ（切り詰める前）
+                for (
+                    k,
+                    ps,
+                ) in parts.items():  # 網ごとの勾配の大きさ（切り詰める前。打ち切った後の押し引き・行動は数えない）
+                    if stop_policy and k != "value":
+                        continue
                     g = [p.grad.detach().norm() for p in ps if p.grad is not None]
                     stats.setdefault(f"grad_{k}", []).append(float(torch.stack(g).norm()) if g else 0.0)
                 nn.utils.clip_grad_norm_([p for ps in parts.values() for p in ps], 1.0)
@@ -398,7 +411,8 @@ class Trainer:
             "draw": sum(r.draws for r in results) / kyokus,
             "goal_share": (goals / max(goals.sum(), 1)).round(3).tolist(),
             **mismatch_rates(results),
-            "gens_used": self.chosen_gens(),
+            "gens_used": self.last_gens,
+            "high_tables": sum(1 for r in results if r.high_start),
             "tol_mean": float(np.mean(tols)) if tols else 0.0,
             "floor_mean": float(np.mean([st.choice.floor for st in steps])) if steps else 0.0,
             **stats,
@@ -408,6 +422,7 @@ class Trainer:
         if self.updates % self.cfg.learn_gen_every == 0:
             self.save_generation()
         self.save()
+        self.prune_generations()  # learn.pt に残す世代を書いた後で、残さないファイルを消す
         return row
 
     def value_warmup(self, max_updates: int) -> list[float]:
@@ -453,14 +468,20 @@ class Trainer:
         """世代を残し、残す数を超えたものを消す：新しいもの `learn_gen_recent` 個と、`learn_gen_old_every` 回ごとの
         古いもの最大 `learn_gen_old` 個。"""
         cfg = self.cfg
-        folder = os.path.join(self.run, "gens")
-        os.makedirs(folder, exist_ok=True)
-        save_brain(os.path.join(folder, f"gen_{self.updates:05d}.pt"), self.brain)
+        os.makedirs(os.path.join(self.run, "gens"), exist_ok=True)
+        save_brain(self._gen_path(self.updates), self.brain)
         self.gens = keep_generations(
             self.gens + [self.updates], cfg.learn_gen_recent, cfg.learn_gen_old, cfg.learn_gen_old_every
         )
+
+    def prune_generations(self) -> None:
+        """残さない世代のファイルを消す（learn.pt を保存した後に呼ぶ）。"""
+        folder = os.path.join(self.run, "gens")
+        if not os.path.isdir(folder):
+            return
         for name in os.listdir(folder):
-            if name.startswith("gen_") and name.endswith(".pt") and int(name[4:-3]) not in self.gens:
+            m = re.fullmatch(r"gen_(\d+)\.pt", name)
+            if m and int(m.group(1)) not in self.gens:
                 os.remove(os.path.join(folder, name))
 
 

@@ -55,7 +55,8 @@ from .record import read_records, replay
 
 WINS = (ActionType.TSUMO, ActionType.RON)
 CALLS = (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
-DATA_VERSION = 2
+DATA_VERSION = 3
+NOT_YAKU = frozenset({31, 32, 33, 34})  # 本体の役の番号のうち、役でないもの：ドラ・赤ドラ・裏ドラ・抜きドラ（yaku.rs）
 
 
 def _key(a) -> tuple:
@@ -216,7 +217,7 @@ def high_starts(record: dict, starts_at: list[dict]) -> list[dict]:
             now = int(c["current_ranks"][seat])
             if now == 1:
                 continue
-            mine = t[(t[:, cols["kind"]] == 0) & (t[:, cols["winner"]] == seat)]
+            mine = t[np.isin(t[:, cols["kind"]], (0, 1)) & (t[:, cols["winner"]] == seat)]  # 0＝ロン、1＝ツモ
             up = mine[:, cols[f"rank{seat}"]] < now
             mangan = mine[:, cols["fu"]] == 0  # 満貫以上の段は、符を持たない
             if up.any() and not (up & ~mangan).any():
@@ -365,7 +366,10 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
         (a := q.actions.get(me)) is not None and a.action_type == ActionType.RIICHI for q in points[i : last + 1]
     )
     end = _end_kind(events, me, int(points[last].truth.shanten[me]) == 0)
-    folded = any(d[2] > d[1] and safe.get((p.kyoku, me, _nth(discards, points, me, d[0]))) is True for d in mine)
+    known = [(d[2] > d[1], safe.get((p.kyoku, me, _nth(discards, points, me, d[0])))) for d in mine]
+    folded = any(up and ok is True for up, ok in known)
+    # 安全かが分からない打牌（局の最後の打牌など）で向聴数が増えたなら、降りたかが決まらないので学ばない
+    folded_mask = folded or not any(up and ok is None for up, ok in known)
     win_turn, win_tier = -1, -1
     yaku = np.zeros(nets.YAKU, np.float32)
     won = False
@@ -375,7 +379,7 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
             if q.wins and me in q.wins:
                 won = True
                 for y in q.wins[me]:
-                    if 0 <= y < nets.YAKU:
+                    if 0 <= y < nets.YAKU and y not in NOT_YAKU:
                         yaku[y] = 1.0
             win_turn = nets.turn_bin(sum(1 for d in mine if d[0] < i + n))
             k = (a.tile // 4) if a.tile is not None else None
@@ -405,6 +409,7 @@ def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, eve
         "wait_kinds": wait_kinds,
         "end": end,
         "folded": float(folded),
+        "folded_mask": float(folded_mask),
         "win_turn": win_turn,
         "win_tier": min(win_tier, nets.TIERS - 1) if win_tier >= 0 else -1,
         "yaku": yaku,
@@ -488,8 +493,10 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
             if games % 50 == 0:
                 log(f"読みのデータ：{games}/{total} 対局")
     flush()
-    with open(high_starts_path(run), "w") as f:
+    tmp = high_starts_path(run) + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(found, f)
+    os.replace(tmp, high_starts_path(run))
     meta = {**key, "games": games, "shards": n_shard, "val_games": val_games, "high_starts": len(found)}
     json.dump(meta, open(meta_path, "w"))
     return meta
@@ -559,7 +566,7 @@ def prog_loss(out: dict, y: dict, c: torch.Tensor) -> tuple[torch.Tensor, dict]:
         "good": _bce(pick(out["good"]), y["good"].clamp_min(0).float(), y["good"] >= 0),
         "wait_kinds": _ce(pick(out["wait_kinds"]), y["wait_kinds"]),
         "end": _ce(pick(out["end"]), y["end"]),
-        "folded": _bce(pick(out["folded"]), y["folded"], torch.ones_like(y["folded"])),
+        "folded": _bce(pick(out["folded"]), y["folded"], y["folded_mask"]),
         "win_turn": _ce(pick(out["win_turn"]), y["win_turn"]),
         "win_tier": _ce(pick(out["win_tier"]), y["win_tier"]),
         "yaku": _bce(pick(out["yaku"]), y["yaku"], y["yaku_mask"].unsqueeze(-1).expand_as(y["yaku"])),
@@ -590,7 +597,7 @@ def opp_targets(samples, device) -> dict:
 def prog_targets(samples, device) -> dict:
     ints = ("tenpai_turn", "calls", "good", "wait_kinds", "end", "win_turn", "win_tier")
     y = {k: torch.tensor([s[k] for s in samples], dtype=torch.int64) for k in ints}
-    for k in ("riichi", "folded", "yaku_mask"):
+    for k in ("riichi", "folded", "folded_mask", "yaku_mask"):
         y[k] = torch.tensor([s[k] for s in samples], dtype=torch.float32)
     y["yaku"] = _stack(samples, "yaku", np.float32)
     return {k: v.to(device) for k, v in y.items()}

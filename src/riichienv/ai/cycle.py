@@ -123,6 +123,15 @@ def write_report(run: str) -> None:
         f.write("\n".join(lines))
 
 
+def _has_eval(run: str, update: int) -> bool:
+    """記録に、その更新の番号の評価がもうあるか（再開したときに2回評価しない）。"""
+    path = os.path.join(run, "cycle_log.jsonl")
+    if not os.path.exists(path):
+        return False
+    with open(path) as f:
+        return any((r := json.loads(line)).get("stage") == "eval" and r.get("update") == update for line in f)
+
+
 def run_eval(run: str, tr: ln.Trainer, cfg: AiConfig) -> None:
     t0 = time.time()
     ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)
@@ -271,7 +280,7 @@ def main(argv: list[str] | None = None) -> None:
                 and tr.updates < args.updates
             ):
                 log_line(args.run, rebuild(tr))
-            if tr.updates == 0:  # 学習を始める前の評価（比べる基準）
+            if tr.updates == 0 and not _has_eval(args.run, 0):  # 学習を始める前の評価（比べる基準）
                 run_eval(args.run, tr, cfg)
             while tr.updates < args.updates:
                 row = tr.update()

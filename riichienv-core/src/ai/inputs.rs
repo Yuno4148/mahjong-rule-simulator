@@ -638,7 +638,9 @@ fn cand_token(
             for e in &d.entries {
                 let k = e.tile as usize;
                 tiles[k][0] = f32::from(u8::from(e.class & crate::ai::shape::ADVANCE != 0));
+                // 良くなる牌：IMPROVE・GOOD_ADVANCE・GOOD_TENPAI のどれか（進んで好形になる牌は、進む牌とも重なる）
                 tiles[k][1] = f32::from(u8::from(e.class & !crate::ai::shape::ADVANCE != 0));
+                // 役ありのテンパイになる（すでに役ありのテンパイなら、それを保つ）牌
                 tiles[k][2] = f32::from(u8::from(y.keep[k]));
             }
         }

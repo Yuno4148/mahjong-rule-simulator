@@ -95,20 +95,25 @@ class Brain(nn.Module):
 
     @torch.no_grad()
     def reads(self, x: dict[str, Tensor]) -> tuple[dict[str, Tensor], dict, dict]:
-        """読み（相手の読み・手の進行）。読みの値をすべて足した入力 `x2` と、2つの網の出力。勾配は流さない。
+        """読み（相手の読み・手の進行）。読みの値を足した入力 `x2` と、2つの網の出力。勾配は流さない。
 
-        `x2` は、相手の読みの値（各者・牌の種類・候補）と、手の進行の読みの値（候補）を足したもの。押し引き・行動・
-        価値の網は、これを受け取る。"""
+        `x2` は、前からの相手の読みの値（`nets.read_inputs`）と、手の進行の読みの出力すべて（候補）を足したもの。
+        行動・価値の網はこれを受け取る。押し引きの網の入力（相手の読みの出力すべてと、手の進行の読みの出力すべて。
+        `nets.push_inputs`）は、`x2["push_in"]` に入れる。"""
         opp = self.opp(x)
         x1 = nets.read_inputs(x, opp)
         progress = self.progress(x1)
+        feats = nets.progress_features(progress)
+        xp = nets.push_inputs(x, opp)
+        xp["cand"] = torch.cat([xp["cand"], feats], -1)
         x2 = dict(x1)
-        x2["cand"] = torch.cat([x1["cand"], nets.progress_features(progress)], -1)
+        x2["cand"] = torch.cat([x1["cand"], feats], -1)
+        x2["push_in"] = xp
         return x2, opp, progress
 
     def decide_logits(self, x2: dict[str, Tensor]) -> dict[str, Tensor]:
         """押し引きの網の出力（対数の確率に直したもの）。"""
-        out = self.push(x2)
+        out = self.push(x2["push_in"])
         return {k: torch.log_softmax(v, -1) for k, v in out.items()}
 
     def action_logits(self, x2, opp, progress, goal, tol, floor) -> Tensor:

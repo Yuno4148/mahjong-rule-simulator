@@ -76,12 +76,16 @@ def test_push_levels_are_free_and_spread_at_start(played):
 
 
 def test_reads_reach_push_and_action(played):
-    # 押し引き・行動の網は、相手の読みと手の進行の読みのすべてを受け取る
+    # 押し引きの網は相手の読みと手の進行の読みのすべて、行動の網は手の進行の読みのすべてを受け取る
     brain, steps = played
     x = ag.to_batch([rd._full(s.scene) for s in steps[:4]], [s.groups for s in steps[:4]], "cpu")
     x2, _, prog = brain.reads(x)
+    xp = x2["push_in"]
+    assert xp["players"].shape[-1] == x["players"].shape[-1] + nets.PUSH_OPP_EXTRA
+    assert xp["kinds"].shape[-1] == x["kinds"].shape[-1] + nets.KIND_EXTRA
+    assert xp["cand"].shape[-1] == x["cand"].shape[-1] + nets.PUSH_CAND_EXTRA + nets.PROGRESS_DIM
     assert x2["players"].shape[-1] == x["players"].shape[-1] + nets.OPP_EXTRA
-    assert x2["kinds"].shape[-1] == x["kinds"].shape[-1] + nets.KIND_EXTRA
+    assert x2["kinds"].shape[-1] == x["kinds"].shape[-1]
     assert x2["cand"].shape[-1] == x["cand"].shape[-1] + nets.CAND_EXTRA + nets.PROGRESS_DIM
     assert set(prog) == set(nets.PROGRESS_HEADS)
 
@@ -154,6 +158,7 @@ def test_yaku_truth_from_win_log(tmp_path):
             if s["yaku_mask"]:
                 wins += 1
                 assert s["win_tier"] >= 0 and s["yaku"].sum() >= 1
+                assert not s["yaku"][sorted(rd.NOT_YAKU)].any()  # ドラは役に入れない
             else:
                 assert s["yaku"].sum() == 0
     assert wins > 0
@@ -391,3 +396,51 @@ def test_ppo_stop_freezes_policy(played):
     for k in ("push", "action"):
         assert all(torch.equal(a, b) for a, b in zip(before[k], getattr(brain, k).parameters()))
     assert not all(torch.equal(a, b) for a, b in zip(before["value"], brain.value.parameters()))
+
+
+def test_win_log_is_cleared_on_reset():
+    env = RiichiEnv(game_mode="4p-east", seed=0, rule="tenhou")
+    obs = env.reset()
+    while not env.win_log and not env.done():
+        obs = env.step({p: env.zentsuppa_action(o) for p, o in obs.items()})
+    assert env.win_log
+    env.reset()
+    assert env.win_log == []
+
+
+def test_ppo_stop_after_moving_keeps_policy_still(played):
+    # 方策を何歩か動かして Adam に勢いができた後で打ち切っても、打ち切った後は押し引き・行動の網が動かない
+    brain0, steps = played
+    steps = steps[:40]
+    brain = ag.Brain(32, 1)
+    brain.load_state_dict(brain0.state_dict())
+    rng = np.random.default_rng(0)
+    adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
+    cfg = AiConfig(learn_minibatch=8, learn_epochs=3, learn_target_kl=1e-9, learn_lr=1e-2)
+    params = [p for k in ln.POLICY_PARTS for p in getattr(brain, k).parameters()]
+    snaps = []
+
+    class Opt(torch.optim.Adam):
+        def step(self, *a, **k):
+            out = super().step(*a, **k)
+            snaps.append([p.detach().clone() for k2 in ("push", "action") for p in getattr(brain, k2).parameters()])
+            return out
+
+    tr = SimpleNamespace(cfg=cfg, device=torch.device("cpu"), brain=brain, opt=Opt(params, lr=1e-2), updates=0)
+    stats = ln.Trainer.ppo(tr, steps, adv, ret)
+    k = int(stats["policy_steps"])
+    assert 1 <= k < len(snaps)
+    for later in snaps[k:]:
+        assert all(torch.equal(a, b) for a, b in zip(snaps[k - 1], later))
+
+
+def test_generations_survive_a_stop_before_saving(tmp_path):
+    run = str(tmp_path)
+    os.makedirs(os.path.join(run, "gens"))
+    tr = SimpleNamespace(run=run, gens=[20, 40])
+    for g in (20, 40, 60):
+        open(os.path.join(run, "gens", f"gen_{g:05d}.pt"), "w").close()
+    open(os.path.join(run, "gens", "gen_00020 (1).pt"), "w").close()
+    tr.gens = [40, 60]
+    ln.Trainer.prune_generations(tr)
+    assert sorted(os.listdir(os.path.join(run, "gens"))) == ["gen_00020 (1).pt", "gen_00040.pt", "gen_00060.pt"]

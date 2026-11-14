@@ -164,7 +164,7 @@ def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes:
     else:
         todo = [(start + i, m) for i, m in todo]
     kinds = (LATEST,) * 4
-    specs = [pl.TableSpec(base + i, mode, i % 4, lambda _k: kinds, random_wall=True) for i, mode in todo]
+    specs = [pl.TableSpec(base + i, mode, i % 4, lambda _k: kinds) for i, mode in todo]
     writer = RecordWriter(folder, cfg.record_games_per_file)
     dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
     pl.play(

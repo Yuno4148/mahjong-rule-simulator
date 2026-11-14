@@ -10,7 +10,7 @@
   以上は「何点でも打ってよい」。
 - 高打点の下限：段 f は「アガリは、段 f 以上の点数」。0 は「何点でもよい」。
 
-    python -m riichienv.ai.explain --run RUN [--games 1] [--seed 0] [--greedy] [--max-scenes 200]
+    python -m riichienv.ai.explain --run RUN [--games 1] [--greedy] [--max-scenes 200]
 
 RUN の最新の打ち手（brain.pt）どうしで対局を打ち、4席それぞれの判断の場面ごとに、決定と、選んだ行動を1行で出す。
 """
@@ -102,7 +102,6 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", required=True)
     parser.add_argument("--games", type=int, default=1)
-    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--greedy", action="store_true", help="いちばん確率の高いものを選ぶ（既定は確率どおり）")
     parser.add_argument("--max-scenes", type=int, default=200)
     parser.add_argument("--rule", default="tenhou")
@@ -112,9 +111,7 @@ def main(argv: list[str] | None = None) -> None:
     brain = load_brain(os.path.join(args.run, "brain.pt"), device)
     analysis, _ = load_analysis(os.path.join(args.run, "analysis.pt"), device)
     kinds = (LATEST,) * 4
-    specs = [
-        pl.TableSpec(9_000_000_000_000 + args.seed + i, "4p-east", i % 4, lambda _k: kinds) for i in range(args.games)
-    ]
+    specs = [pl.TableSpec(9_000_000_000_000 + i, "4p-east", i % 4, lambda _k: kinds) for i in range(args.games)]
     shown = 0
 
     def show(seg: pl.Segment) -> None:

@@ -54,7 +54,7 @@ from .reads import _full, _half, high_starts_path, load_brain, save_brain
 from .seating import LATEST, MACHINE
 
 LEARN_SEED = 7_000_000_000_000  # 学習の対局の山（ほかの範囲と重ならない）
-EVAL_SEED = 8_000_000_000_000  # 学習中の評価の山
+EVAL_SEED = 8_000_000_000_000  # 学習中の評価の卓の番号（山は、対局ごとにその場で引いた乱数で決まる）
 POLICY_PARTS = ("push", "action", "value")
 
 
@@ -160,7 +160,7 @@ class Trainer:
                         kinds.append(LATEST)
                 return tuple(kinds)
 
-            out.append(pl.TableSpec(seed, mode, learner, seats, start, random_wall=True))
+            out.append(pl.TableSpec(seed, mode, learner, seats, start))
         return out
 
     # ---- 1回の更新 ----
@@ -562,7 +562,8 @@ def mismatch_rates(results: list[pl.Result]) -> dict:
 
 def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: int = EVAL_SEED) -> dict:
     """学ぶ側1人と全ツッパの機械3人で、東風戦と半荘戦を打つ。いちばん確率の高いものを選ぶ評価（`4p-east` など）と、
-    確率どおりに選ぶ評価（`4p-east/sample` など）。"""
+    確率どおりに選ぶ評価（`4p-east/sample` など）。山は、評価のたびに、対局ごとにその場で引いた乱数で決まる
+    （決まった山は使わない。利用者の指示：成長していれば、山が違っても勝つ）。"""
     out = {}
     for mode, greedy in (("4p-east", True), ("4p-half", True), ("4p-east", False), ("4p-half", False)):
         specs = pl.eval_tables(seed + (0 if mode == "4p-east" else 10**9), games, mode)

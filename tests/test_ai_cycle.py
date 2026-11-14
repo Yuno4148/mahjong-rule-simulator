@@ -579,11 +579,10 @@ def _deals(seed: int, rounds: int = 3) -> set:
     return out
 
 
-def test_tables_with_close_numbers_do_not_share_deals():
-    # 本体は「seed ＋ 局の通し番号」で山を作るので、卓の番号をそのまま渡すと、隣の卓と配牌が重なる。混ぜて渡す
-    assert _deals(100) & _deals(101)  # 本体の今の作り（混ぜないと重なる）
-    assert not _deals(pl.mix_seed(100)) & _deals(pl.mix_seed(101))
-    assert len({pl.mix_seed(i) for i in range(1000)}) == 1000 and all(0 <= pl.mix_seed(i) < 2**63 for i in range(50))
+def test_engine_shares_deals_between_consecutive_seeds():
+    # 本体は「seed ＋ 局の通し番号」で山を作るので、seed が1つ違う対局は、配牌が1局ずれて重なる。
+    # 本番のモデルの対局は、卓の番号を本体に渡さず、山の種をその場で引く（下のテスト）
+    assert _deals(100) & _deals(101)
 
 
 def test_greedy_play_also_gives_segments_and_records_keep_the_table_and_candidate(tmp_path):
@@ -595,32 +594,25 @@ def test_greedy_play_also_gives_segments_and_records_keep_the_table_and_candidat
     pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, greedy=True, recorder=writer, on_segment=segs.append)
     assert segs  # いちばん確率の高いものを選ぶ対局でも、局ごとの場面が渡る（explain の --greedy）
     rec = next(read_records(str(tmp_path / "records" / "records_000000.jsonl.gz")))
-    assert rec["table"] == 7 and rec["seed"] == pl.mix_seed(7)
+    assert rec["table"] == 7 and 0 <= rec["seed"] < 2**62
     assert sum(1 for _ in replay(rec)) == len(rec["steps"])
     assert all("cand" in v for v in rec["extra"].values())
     assert cy.recorded_tables(str(tmp_path / "records")) == {7}
 
 
-def test_learning_walls_are_drawn_at_random_and_evaluation_walls_are_fixed(tmp_path):
-    # 学習の対局と牌譜を作る対局は、山の種をその場で引く（回すたびに違う山）。評価は、卓の番号から決まる山
+def test_every_game_draws_its_wall_at_random(tmp_path):
+    # 学習・牌譜・評価のどの対局も、山の種をその場で引く（同じ卓の番号でも、回すたびに違う山）。再生はできる
     torch.manual_seed(0)
     brain, ana = ag.Brain(32, 1), AnalysisModel(16, 2)
-    seeds = {True: [], False: []}
-    for random_wall in (True, False):
-        for n in range(2):
-            folder = str(tmp_path / f"{random_wall}{n}")
-            spec = pl.TableSpec(5, "4p-east", 0, lambda k: (LATEST,) * 4, random_wall=random_wall)
-            pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, keep=False, recorder=RecordWriter(folder, 10))
-            rec = next(read_records(os.path.join(folder, "records_000000.jsonl.gz")))
-            assert rec["table"] == 5 and sum(1 for _ in replay(rec)) == len(rec["steps"])
-            seeds[random_wall].append(rec["seed"])
-    assert seeds[False][0] == seeds[False][1] == pl.mix_seed(5)
-    assert seeds[True][0] != seeds[True][1]
-    tr = SimpleNamespace(
-        cfg=AiConfig(learn_games=3), updates=0, gens=[], chosen_gens=lambda salt=0: [], high_starts=lambda: []
-    )
-    assert all(s.random_wall for s in ln.Trainer.specs(tr))
-    assert not any(s.random_wall for s in pl.eval_tables(1, 3, "4p-east"))
+    seeds = []
+    for n in range(2):
+        folder = str(tmp_path / str(n))
+        spec = pl.eval_tables(5, 1, "4p-east")[0] if n else pl.TableSpec(5, "4p-east", 0, lambda k: (LATEST,) * 4)
+        pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, keep=False, recorder=RecordWriter(folder, 10))
+        rec = next(read_records(os.path.join(folder, "records_000000.jsonl.gz")))
+        assert rec["table"] == 5 and sum(1 for _ in replay(rec)) == len(rec["steps"])
+        seeds.append(rec["seed"])
+    assert seeds[0] != seeds[1]
 
 
 def test_second_winner_of_a_double_ron_is_matched_without_honba_and_sticks():

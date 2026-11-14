@@ -65,14 +65,11 @@ class Timing:
 class TableSpec:
     """1つの卓：卓の番号、対局の長さ（`4p-east` か `4p-half`）、学ぶ側の席、局ごとの4席の打ち手。"""
 
-    seed: int  # 卓の番号（`random_wall` でなければ、山はこの番号から決まる）
+    seed: int  # 卓の番号（記録と集計のための番号。山は、この番号からは決まらない）
     game_mode: str
     learner: int
     seats: Callable[[int], tuple[SeatKind, ...]]  # 局の通し番号 → 4席の打ち手
     start: dict | None = None  # 始まりの点数状況（本体の reset の引数。None なら対局の最初から）
-    # True なら、山の種を、その場で引いた乱数にする（回すたびに違う山。学習の対局と、牌譜を作る対局）。
-    # False なら、卓の番号から決まる山（評価のように、同じ山で比べたいとき）
-    random_wall: bool = False
 
 
 @dataclass
@@ -141,22 +138,15 @@ def mismatch(scene, c: ag.Choice) -> list[int]:
     return out
 
 
-def mix_seed(table: int) -> int:
-    """卓の番号を、本体に渡す seed に混ぜる（splitmix64 の上位63ビット）。番号が近い卓どうしで、山が重ならない。"""
-    z = (table + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
-    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-    return (z ^ (z >> 31)) >> 1
-
-
 class _Table:
     def __init__(self, spec: TableSpec, rule: str, recorder: RecordWriter | None, seed_rng: int):
         self.spec = spec
         self.rule = rule
-        # 本体は「seed ＋ 局の通し番号」で山を作るので、番号が続く卓は、同じ山を1局ずつずれて共有してしまう。
-        # 山の種は、その場で引いた乱数（`random_wall`）か、卓の番号を混ぜたものにして、本体に渡す
-        # （記録には、再生に使う本体の seed と、卓の番号の両方を残す）
-        env_seed = secrets.randbits(62) if spec.random_wall else mix_seed(spec.seed)
+        # 山の種は、対局ごとに、その場で引いた乱数にする（学習・牌譜・評価のどの対局も、回すたびに違う山。
+        # 利用者の指示「完全ランダムにしろ」）。卓の番号は本体に渡さない：本体は「seed ＋ 局の通し番号」で山を
+        # 作るので、番号が続く卓は、同じ山を1局ずつずれて共有してしまう。
+        # 記録には、再生に使う本体の seed と、卓の番号の両方を残す
+        env_seed = secrets.randbits(62)
         self.env = RiichiEnv(game_mode=spec.game_mode, seed=env_seed, rule=rule)
         self.obs = self.env.reset(**(spec.start or {}))
         self.rec = recorder.open_game(env_seed, spec.game_mode, rule) if recorder else None

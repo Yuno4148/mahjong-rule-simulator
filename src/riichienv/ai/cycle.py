@@ -228,7 +228,7 @@ def rebuild(tr: ln.Trainer) -> dict:
     rng = np.random.default_rng([cfg.rec_seed, tr.updates])
     modes = ["4p-east" if rng.random() < 0.5 else "4p-half" for _ in range(cfg.cycle_record_games)]
     self_records(tr.run, cfg, tr.brain, tr.analysis, tr.device, modes)
-    result = an.build_analysis(tr.run, cfg, resume=True)
+    result = an.build_analysis(tr.run, cfg, resume=True, max_games=cfg.analysis_recent_games)
     tr.analysis, _ = an.load_analysis(os.path.join(tr.run, "analysis.pt"), tr.device)
     rd.build_data(tr.run, cfg, max_games=cfg.reads_recent_games, recent=True)
     report = rd.fit_reads(tr.brain, tr.run, cfg, tr.device)

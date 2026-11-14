@@ -6,6 +6,8 @@
 - 出力：24通りの並べ方（順位の順に席を並べた組）の確率。足し合わせて、各席の1〜4位の確率（`rank_probs`）と、
   成績の見込み（`expected_payoff`。天鳳だけ）を出す。
 - データは、記録（`RUN/records/`）を再生して局の始まりごとに作り（`build_data`）、`RUN/analysis_data.npz` に置く。
+  前に取り出した対局の分は残してあり、新しく増えた対局だけをたどる。作り直しのときは、新しい方から
+  `analysis_recent_games` 局だけを使う（いまの打ち方の対局から学び直すため）。
   記録が増えていなければ作り直さない。学習用と確かめ用は、対局の単位で分ける。
 
     python -m riichienv.ai.analysis --run RUN [--resume] [--設定の名前 値 ...]
@@ -36,6 +38,7 @@ from .payoff import TENHOU_NAME, TENHOU_TABLE, game_length, is_multi, payoff_nam
 from .record import read_records, replay
 
 FEATURE_VERSION = 1
+CACHE_SIGNATURE = f"rows-by-game/{FEATURE_VERSION}"  # 取り出したデータの置き場（analysis_data.npz）の形の印
 ANALYSIS_DIM = 52
 SCORE_UNIT = 10000.0
 LENGTHS = ("east", "half")
@@ -168,35 +171,57 @@ def make_rows(record: dict) -> list[list[int]]:
     return [Situation.from_env(s.env, record["game_mode"]).to_row() for s in replay(record) if s.index in starts]
 
 
-def build_data(folder: str, cache: str, log=print) -> dict[str, np.ndarray]:
+def build_data(folder: str, cache: str, log=print, max_games: int | None = None) -> dict[str, np.ndarray]:
     """記録のフォルダから、局の始まりごとのデータ（点数状況 `rows`・正解の並べ方 `y`・対局の seed `game`・
-    最後の局か `last`）を作る。記録が増えていなければ、`cache` から読む。東風戦・半荘戦の記録だけを使う。"""
+    最後の局か `last`）を作る。東風戦・半荘戦の記録だけを使う。
+
+    `max_games` を渡すと、新しい方からその数の対局だけを使う（作り直しのとき。いまの打ち方の対局から学び直すため）。
+    前に取り出した対局の分は `cache` に残してあり、たどり直さない（新しく増えた対局だけを、記録からたどる）。"""
     paths = sorted(glob.glob(os.path.join(folder, "records_*.jsonl.gz")))
-    sig = json.dumps([FEATURE_VERSION] + [[os.path.basename(p), os.path.getsize(p)] for p in paths])
+    known: dict[int, tuple[np.ndarray, int]] = {}  # 対局の seed → (その対局の rows, 正解の並べ方)
     if os.path.exists(cache):
         with np.load(cache) as z:
-            if str(z["signature"]) == sig:
-                return {k: z[k] for k in ("rows", "y", "game", "last")}
-    rows, ys, games, lasts = [], [], [], []
-    for path in paths:
-        for rec in read_records(path):
+            if str(z["signature"]) == CACHE_SIGNATURE:
+                game, rows_all, y_all = z["game"], z["rows"], z["y"]
+                cuts = [
+                    0,
+                    *(np.flatnonzero(np.diff(game)) + 1).tolist(),
+                    len(game),
+                ]  # 対局の境目（同じ対局は続いている）
+                for lo, hi in zip(cuts[:-1], cuts[1:]):
+                    if hi > lo:
+                        known[int(game[lo])] = (rows_all[lo:hi], int(y_all[lo]))
+    picked: list[tuple[int, np.ndarray, int]] = []  # 新しい方から
+    fresh = 0
+    for path in reversed(paths):
+        if max_games is not None and len(picked) >= max_games:
+            break
+        for rec in reversed(list(read_records(path))):
+            if max_games is not None and len(picked) >= max_games:
+                break
             if not is_multi(rec["game_mode"]):
                 continue
-            rs = make_rows(rec)
-            order = tuple(sorted(range(4), key=lambda s: rec["final"]["ranks"][s]))
-            rows += rs
-            ys += [PERMS.index(order)] * len(rs)
-            games += [rec["seed"]] * len(rs)
-            lasts += [False] * (len(rs) - 1) + [True]
+            seed = rec["seed"]
+            if seed in known:
+                rs, y = known[seed]
+            else:
+                rs = np.array(make_rows(rec), np.int32).reshape(-1, 15)
+                order = tuple(sorted(range(4), key=lambda s: rec["final"]["ranks"][s]))
+                y = PERMS.index(order)
+                fresh += 1
+            picked.append((seed, rs, y))
+    picked.reverse()  # 古い方から並べる
+    rows = [rs for _, rs, _ in picked]
     data = {
-        "rows": np.array(rows, np.int32).reshape(-1, 15),
-        "y": np.array(ys, np.int64),
-        "game": np.array(games, np.int64),
-        "last": np.array(lasts, bool),
+        "rows": np.concatenate(rows).reshape(-1, 15) if rows else np.zeros((0, 15), np.int32),
+        "y": np.array([y for _, rs, y in picked for _ in range(len(rs))], np.int64),
+        "game": np.array([seed for seed, rs, _ in picked for _ in range(len(rs))], np.int64),
+        "last": np.array([i == len(rs) - 1 for _, rs, _ in picked for i in range(len(rs))], bool),
     }
-    os.makedirs(os.path.dirname(cache) or ".", exist_ok=True)
-    np.savez(cache, signature=sig, **data)
-    log(f"データを作った：{len(set(games))} 対局、{len(ys)} 局")
+    if fresh or len(picked) != len(known):
+        os.makedirs(os.path.dirname(cache) or ".", exist_ok=True)
+        np.savez(cache, signature=CACHE_SIGNATURE, **data)
+        log(f"データを作った：{len(picked)} 対局（うち新しくたどった {fresh} 対局）、{len(data['y'])} 局")
     return data
 
 
@@ -316,9 +341,10 @@ def load_analysis(path: str, device="cpu") -> tuple[AnalysisModel, dict]:
     return model.to(device).eval(), {k: v for k, v in payload.items() if k != "model"}
 
 
-def build_analysis(run: str, cfg: AiConfig, resume: bool = False, log=print) -> dict:
-    """記録からデータを作り、学ばせ、確かめて、RUN/analysis.pt と analysis.json に保存する。確かめの結果を返す。"""
-    data = build_data(os.path.join(run, "records"), os.path.join(run, "analysis_data.npz"), log)
+def build_analysis(run: str, cfg: AiConfig, resume: bool = False, log=print, max_games: int | None = None) -> dict:
+    """記録からデータを作り、学ばせ、確かめて、RUN/analysis.pt と analysis.json に保存する。確かめの結果を返す。
+    `max_games` を渡すと、新しい方からその数の対局だけを使う。"""
+    data = build_data(os.path.join(run, "records"), os.path.join(run, "analysis_data.npz"), log, max_games)
     val = split_by_game(data["game"], cfg)
     part = lambda m: (data["rows"][m], data["y"][m], data["last"][m])  # noqa: E731
     train, held = part(~val), part(val)

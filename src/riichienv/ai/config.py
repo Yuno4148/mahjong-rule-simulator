@@ -76,6 +76,9 @@ class AiConfig:
     analysis_batch: int = 512
     analysis_seed: int = 0  # 学習の乱数と、学習用・確かめ用の分け方
     analysis_val_ratio: float = 0.05  # 確かめ用に取り分ける対局の割合
+    # 作り直しのときに、局の分析モデルに使う新しい記録の対局の数（仮の値。相手の読み・手の進行の読みのモデルの
+    # `reads_recent_games` と同じにしてある。古い打ち方の対局を、いつまでも混ぜないため）
+    analysis_recent_games: int = 1200
 
     # --- 本番のモデル（再設計。agent.py・reads.py・learn.py・cycle.py） ---
     brain_width: int = 128  # 網の幅（5つの網で共通）

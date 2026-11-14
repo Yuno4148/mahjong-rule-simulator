@@ -193,6 +193,13 @@ def test_data_from_records_matches_the_records_and_is_cached(made, monkeypatch):
     monkeypatch.setattr(an, "make_rows", lambda _: pytest.fail("記録が増えていないのに作り直した"))
     again = an.build_data(folder, cache, lambda *_: None)
     assert all((again[k] == data[k]).all() for k in data)
+    # 新しい方から数を絞ると、その対局の分だけになる（取ってある分は、たどり直さない）
+    seeds = list(dict.fromkeys(data["game"].tolist()))
+    recent = an.build_data(folder, cache, lambda *_: None, max_games=2)
+    assert list(dict.fromkeys(recent["game"].tolist())) == seeds[-2:]
+    monkeypatch.undo()
+    data = an.build_data(folder, cache, lambda *_: None)  # 絞った後に全部を頼むと、足りない分だけたどり直す
+    assert list(dict.fromkeys(data["game"].tolist())) == seeds
     split = an.split_by_game(data["game"], cfg_of(**TINY))
     assert split.any() and not split.all()
     assert not set(data["game"][split].tolist()) & set(data["game"][~split].tolist())

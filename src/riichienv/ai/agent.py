@@ -22,7 +22,7 @@ import torch
 from torch import Tensor, nn
 
 from . import nets
-from .inputs import SITUATION_DROP, Scene, batch, without
+from .inputs import SITUATION_DROP, Scene, batch, fill, without
 
 PARTS = ("opp", "progress", "push", "action", "value")
 
@@ -145,6 +145,8 @@ class Choice:
 @torch.no_grad()
 def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greedy: bool) -> list[Choice]:
     """場面の並びについて、決定と行動を選ぶ。`noises` は場面ごとの局の乱数（評価では使わない）。"""
+    n = len(scenes)  # MPS では束を段に詰める（inputs.fill）。足した行の答えは捨てる
+    scenes, groups, noises = (fill(list(v), device) if v is not None else v for v in (scenes, groups, noises))
     x = to_batch(scenes, groups, device)
     x2, opp, progress = brain.reads(x)
     d = brain.decide_logits(x2)
@@ -172,7 +174,7 @@ def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greed
     lp_action = la.gather(-1, action[:, None])[:, 0]
     value = brain.value_of(x2)
     out = []
-    for i in range(len(scenes)):
+    for i in range(n):
         out.append(
             Choice(
                 int(goal[i]),

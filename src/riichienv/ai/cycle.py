@@ -57,7 +57,7 @@ def _commit() -> str:
 
 
 def log_line(run: str, row: dict) -> None:
-    row = {**row, "rss_gb": round(memory.rss_gb(), 3)}
+    row = {**row, **memory.usage()}  # macOS は物理フットプリント（footprint_gb）も入る
     print(json.dumps(row, ensure_ascii=False), flush=True)
     with open(os.path.join(run, "cycle_log.jsonl"), "a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -203,6 +203,9 @@ def main(argv: list[str] | None = None) -> None:
                 row = tr.update()
                 lock.touch()
                 log_line(args.run, {"stage": "learn", **row})
+                if cfg.max_memory_gb > 0 and memory.total_gb(row) > cfg.max_memory_gb:  # 保存は update の中で済んでいる
+                    tr.drop_prefetch()
+                    raise SystemExit(f"メモリが上限（{cfg.max_memory_gb} GB）を超えた")
                 if tr.updates % cfg.learn_eval_every == 0:
                     t0 = time.time()
                     ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)

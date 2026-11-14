@@ -41,6 +41,7 @@ from .agent import Brain, to_batch
 from .analysis import load_analysis
 from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
+from .inputs import fill
 from .reads import _full, _half, load_brain, save_brain
 from .seating import LATEST, MACHINE
 
@@ -118,6 +119,12 @@ def high_start(rng: np.random.Generator, learner: int) -> dict:
         scores[s] = v
     scores[learner] = mine
     return {"oya": int(rng.integers(4)), "round_wind": 1, "scores": scores, "honba": 0, "kyotaku": 0}
+
+
+def _masked_mean(v: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+    """`v[m].mean()` と同じ値（印が1つもなければ 0）。真偽の索引は MPS で使わない（docs/ai_mps_memory_notes.md）。"""
+    m = m.float()
+    return (v * m).sum() / m.sum().clamp_min(1.0)
 
 
 class Trainer:
@@ -264,25 +271,28 @@ class Trainer:
             for i in range(0, len(order), cfg.learn_minibatch):
                 idx = order[i : i + cfg.learn_minibatch]
                 mb = [steps[j] for j in idx]
-                x = to_batch([_full(s.scene) for s in mb], [s.groups for s in mb], dev)
+                n = len(mb)  # MPS では端数のミニバッチを写しで埋め（形を1種類にする）、網の出力を n 行に切る
+                full = fill(mb, dev, cfg.learn_minibatch)
+                x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], dev)
                 x2, opp, progress = self.brain.reads(x)
-                goal = torch.tensor([s.choice.goal for s in mb], device=dev)
-                tol = torch.from_numpy(np.stack([s.choice.tol for s in mb])).to(dev)
-                floor = torch.tensor([s.choice.floor for s in mb], device=dev)
+                goal = torch.tensor([s.choice.goal for s in full], device=dev)
+                tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(dev)
+                floor = torch.tensor([s.choice.floor for s in full], device=dev)
                 action = torch.tensor([s.choice.action for s in mb], device=dev)
                 old_d = torch.tensor([s.choice.logp_decide for s in mb], device=dev)
                 old_a = torch.tensor([s.choice.logp_action for s in mb], device=dev)
                 a = torch.from_numpy(adv[idx]).to(dev)
                 rt = torch.from_numpy(ret[idx]).to(dev)
-                d = self.brain.decide_logits(x2)
+                la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)[:n]
+                goal, tol, floor = goal[:n], tol[:n], floor[:n]
+                d = {k: v[:n] for k, v in self.brain.decide_logits(x2).items()}
                 new_d = (
                     d["goal"].gather(-1, goal[:, None])[:, 0]
                     + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
                     + d["floor"].gather(-1, floor[:, None])[:, 0]
                 )
-                la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)
                 new_a = la.gather(-1, action[:, None])[:, 0]
-                value = self.brain.value_of(x2)
+                value = self.brain.value_of(x2)[:n]
                 loss_pi = 0.0
                 for new, old in ((new_d, old_d), (new_a, old_a)):
                     ratio = torch.exp(new - old)
@@ -290,19 +300,14 @@ class Trainer:
                     loss_pi = loss_pi - torch.min(ratio * a, clipped * a).mean()
                 ent = lambda lp: -(lp.exp() * lp).sum(-1)  # noqa: E731
                 ent_d = ent(d["goal"]).mean() + ent(d["tol"]).mean() + ent(d["floor"]).mean()
-                valid = x["cand_mask"]
+                valid = x["cand_mask"][:n]
                 ent_a = (-(la.exp() * la.masked_fill(~valid, 0)).sum(-1)).mean()
                 loss_v = ((value - rt) ** 2).mean()
                 # 規則で決まる場面の正解
                 tt = torch.from_numpy(np.stack([targets[j][0] for j in idx])).to(dev)
                 ft = torch.tensor([targets[j][1] for j in idx], device=dev)
-                rule = torch.zeros((), device=dev)
-                m = tt >= 0
-                if m.any():
-                    rule = rule - d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0][m].mean()
-                m = ft >= 0
-                if m.any():
-                    rule = rule - d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0][m].mean()
+                rule = -_masked_mean(d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0], tt >= 0)
+                rule = rule - _masked_mean(d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0], ft >= 0)
                 policy = 0.0 if stop_policy else 1.0
                 loss = (
                     policy * (loss_pi - cfg.learn_ent_decide * ent_d - cfg.learn_ent_action * ent_a)
@@ -353,6 +358,8 @@ class Trainer:
         else:
             segs, results, timing = self.collect()
         t1 = time.time()
+        # 前の先打ちは終わり、次はまだ始まっていない（ほかのスレッドが MPS を使っていない）所で、1回だけ捨てる
+        memory.empty_gpu_cache(memory.gpu_in_use(self.device))
         if self.cfg.learn_overlap and (self.target is None or self.updates + 1 < self.target):
             # 次の更新の対局を、今の重みの写しで、PPO の間に打ち始める（1つ前の重みで打つことになる）
             snapshot = copy.deepcopy(self.brain).eval()
@@ -407,9 +414,11 @@ class Trainer:
                 break
             for i in range(0, len(steps), self.cfg.learn_minibatch):
                 mb = steps[i : i + self.cfg.learn_minibatch]
-                x = to_batch([_full(s.scene) for s in mb], [s.groups for s in mb], self.device)
+                full = fill(mb, self.device, self.cfg.learn_minibatch)
+                x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], self.device)
                 x2, _, _ = self.brain.reads(x)
-                loss = ((self.brain.value_of(x2) - torch.from_numpy(ret[i : i + len(mb)]).to(self.device)) ** 2).mean()
+                target = torch.from_numpy(ret[i : i + len(mb)]).to(self.device)
+                loss = ((self.brain.value_of(x2)[: len(mb)] - target) ** 2).mean()
                 opt.zero_grad()
                 loss.backward()
                 opt.step()

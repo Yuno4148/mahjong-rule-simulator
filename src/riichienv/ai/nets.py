@@ -78,7 +78,8 @@ class Encoder(nn.Module):
         self.type_emb = nn.Embedding(len(self.kinds) + 4, width)
         self.seat_emb = nn.Embedding(4, width)
         self.kind_emb = nn.Embedding(34, width)
-        layer = nn.TransformerEncoderLayer(width, heads, width * 4, dropout=0.0, batch_first=True)
+        # 列を先にする：中の線形の層に連続した並びを渡す（MPS は連続でない入力のとき、形ごとに計算グラフを作る）
+        layer = nn.TransformerEncoderLayer(width, heads, width * 4, dropout=0.0, batch_first=False)
         self.tf = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.width = width
 
@@ -107,10 +108,10 @@ class Encoder(nn.Module):
             masks.append(mask)
             spans[k] = (at, at + n)
             at += n
-        seq = torch.cat(parts, 1)
+        seq = torch.cat(parts, 1).transpose(0, 1).contiguous()  # (列, 束, 幅)
         mask = torch.cat(masks, 1)
         out = self.tf(seq, src_key_padding_mask=~mask)
-        return {k: out[:, a:b] for k, (a, b) in spans.items()}
+        return {k: out[a:b].transpose(0, 1).contiguous() for k, (a, b) in spans.items()}
 
 
 def balance(logits: Tensor, rows: Tensor, cols: Tensor, iters: int = 10) -> Tensor:
@@ -153,7 +154,7 @@ class OpponentNet(nn.Module):
 
     def forward(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
         h = self.enc(x, self.USE)
-        opp = h["players"][:, 1:]  # (B, 3, W)
+        opp = h["players"][:, 1:].contiguous()  # (B, 3, W)
         kinds = h["kinds"]  # (B, 34, W)
         z = self.kind_head(kinds.unsqueeze(1) + self.opp_to_kind(opp).unsqueeze(2))  # (B, 3, 34, 2+T)
         alloc = torch.cat([z[..., -1].transpose(1, 2), self.other(kinds)], -1)  # (B, 34, 4)
@@ -247,7 +248,7 @@ class PushNet(nn.Module):
     def forward(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
         h = self.enc(x, self.USE)
         r = h["round"][:, 0]
-        t = self.tol(h["players"][:, 1:])  # (B, 3, 2)
+        t = self.tol(h["players"][:, 1:].contiguous())  # (B, 3, 2)
         f = self.floor(r)
         return {
             "goal": self.goal(r),  # (B, 3)

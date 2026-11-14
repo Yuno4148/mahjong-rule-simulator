@@ -158,7 +158,7 @@ def expected_payoff(probs: Tensor, lengths, rule: str) -> Tensor:
     """4人それぞれの成績の見込み。(B, 席)。`lengths` は対局の長さの番号（0東風 1半荘）。天鳳だけ。他は誤りで止める。"""
     if payoff_name(rule) != TENHOU_NAME:
         raise ValueError("成績の見込みを直接学ぶ出力は、まだない")
-    tables = TABLES.to(probs.device)[torch.as_tensor(lengths, device=probs.device)]
+    tables = TABLES.to(probs.device).index_select(0, torch.as_tensor(lengths, device=probs.device))
     return torch.einsum("bsr,br->bs", probs, tables.to(probs.dtype))
 
 

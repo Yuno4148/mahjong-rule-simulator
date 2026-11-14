@@ -2,6 +2,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,12 +11,13 @@ torch = pytest.importorskip("torch")
 
 from riichienv.ai import agent as ag  # noqa: E402
 from riichienv.ai import cycle as cy  # noqa: E402
+from riichienv.ai import inputs, nets  # noqa: E402
 from riichienv.ai import learn as ln  # noqa: E402
-from riichienv.ai import nets  # noqa: E402
 from riichienv.ai import play as pl  # noqa: E402
 from riichienv.ai import reads as rd  # noqa: E402
 from riichienv.ai.analysis import AnalysisModel  # noqa: E402
 from riichienv.ai.checkpoint import TrainState, save_checkpoint  # noqa: E402
+from riichienv.ai.config import AiConfig  # noqa: E402
 from riichienv.ai.record import RecordWriter, read_records, replay  # noqa: E402
 from riichienv.ai.seating import LATEST, MACHINE  # noqa: E402
 
@@ -166,3 +168,133 @@ def test_cycle_runs_end_to_end(tmp_path):
     cy.main([a if a != "2" else "3" for a in args])
     rows = [json.loads(line) for line in open(os.path.join(run, "cycle_log.jsonl"))]
     assert [r["stage"] for r in rows].count("learn") == 3
+
+
+# ---- MPS のメモリの決まり（docs/ai_mps_memory_notes.md）。どれも CPU で確かめられる形にしてある ----
+
+
+@pytest.fixture(scope="module")
+def played():
+    """小さな網で東風戦を1回打った、判断の場面の並びと網。"""
+    torch.manual_seed(0)
+    brain, ana = ag.Brain(32, 1), AnalysisModel(16, 2)
+    segs = []
+    spec = pl.TableSpec(3, "4p-east", 0, lambda k: (LATEST, MACHINE, LATEST, MACHINE))
+    pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, on_segment=segs.append)
+    return brain, [st for s in segs for st in s.steps]
+
+
+def _heads(brain, steps):
+    x = ag.to_batch([rd._full(s.scene) for s in steps], [s.groups for s in steps], "cpu")
+    x2, opp, prog = brain.reads(x)
+    goal = torch.tensor([s.choice.goal for s in steps])
+    tol = torch.from_numpy(np.stack([s.choice.tol for s in steps]))
+    floor = torch.tensor([s.choice.floor for s in steps])
+    n = len(steps)
+    la = brain.action_logits(x2, opp, prog, goal, tol, floor)[:n]
+    d = {k: v[:n] for k, v in brain.decide_logits(x2).items()}
+    return la, d, brain.value_of(x2)[:n]
+
+
+def test_linear_inputs_are_contiguous_and_no_tensor_indexing(played, monkeypatch):
+    # MPS：連続でない入力の線形の層は形ごとに計算グラフを作り、テンソルでの索引は命令の入れ物を残す
+    brain, steps = played
+    seen, linear = [], torch.nn.functional.linear
+
+    def spy(x, *a, **k):
+        seen.append(x.is_contiguous())
+        return linear(x, *a, **k)
+
+    monkeypatch.setattr(torch.nn.functional, "linear", spy)
+    with torch.autograd.profiler.profile() as prof:
+        ag.choose(brain, [s.scene for s in steps[:5]], [s.groups for s in steps[:5]], [], "cpu", True)
+        la, d, v = _heads(brain, steps[:20])
+        tt = torch.tensor([[0, -1, 2]] * 20)
+        rule = ln._masked_mean(d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0], tt >= 0)
+        (la.logsumexp(-1).sum() + v.sum() + rule).backward()
+    assert seen and all(seen)
+    names = {e.name for e in prof.function_events}
+    assert not names & {"aten::index", "aten::index_put_", "aten::nonzero"}
+
+
+def test_masked_mean_matches_boolean_index():
+    v, m = torch.randn(6, 3), torch.rand(6, 3) > 0.5
+    assert ln._masked_mean(v, m).item() == pytest.approx(v[m].mean().item(), abs=1e-6)
+    assert ln._masked_mean(v, torch.zeros_like(m)).item() == 0.0
+
+
+def test_sequence_first_encoder_matches_batch_first():
+    # 列を先にした Transformer は、同じ重みの batch_first=True の層と同じ出力（古い保存がそのまま使える）
+    enc = nets.Encoder(width=32, layers=1)
+    old = torch.nn.TransformerEncoder(
+        torch.nn.TransformerEncoderLayer(32, 4, 128, dropout=0.0, batch_first=True), 1, enable_nested_tensor=False
+    )
+    old.load_state_dict(enc.tf.state_dict())
+    seq, mask = torch.randn(3, 7, 32), torch.tensor([[1] * 7, [1] * 4 + [0] * 3, [1] + [0] * 6], dtype=torch.bool)
+    new = enc.tf(seq.transpose(0, 1).contiguous(), src_key_padding_mask=~mask).transpose(0, 1)
+    assert torch.allclose(new, old(seq, src_key_padding_mask=~mask), atol=1e-5)
+
+
+def test_padding_steps(played, monkeypatch):
+    _, steps = played
+    assert inputs.fill([1, 2], "cpu") == [1, 2]  # 既定（CPU）では詰めない
+    monkeypatch.setattr(inputs, "pad_shapes", True)
+    assert [len(inputs.fill(list(range(n)), "cpu")) for n in (1, 9, 65)] == [8, 16, 128]
+    assert len(inputs.fill([0] * 5, "cpu", 128)) == 128 and inputs.fill([3, 4], "cpu")[-1] == 4
+    x = inputs.batch([rd._full(s.scene) for s in steps[:5]], "cpu")
+    for kind, step in inputs.PAD_TOKEN_STEPS.items():
+        assert x[kind].shape[1] % step == 0
+    assert x["blocks"].shape[1] == x["cand"].shape[1]
+    monkeypatch.setattr(inputs, "pad_shapes", False)
+    y = inputs.batch([rd._full(s.scene) for s in steps[:5]], "cpu")
+    for kind in inputs.PAD_TOKEN_STEPS:
+        n = y[kind].shape[1]
+        assert torch.equal(x[kind][:, :n], y[kind]) and not x[f"{kind}_mask"][:, n:].any()
+
+
+def test_padding_keeps_outputs_and_choices(played, monkeypatch):
+    brain, steps = played
+    brain.eval()
+    outs = []
+    for pad in (False, True):
+        monkeypatch.setattr(inputs, "pad_shapes", pad)
+        la, d, v = _heads(brain, steps[:9])
+        ch = ag.choose(brain, [s.scene for s in steps[:9]], [s.groups for s in steps[:9]], [], "cpu", True)
+        outs.append((la, d, v, [(c.goal, tuple(c.tol), c.floor, c.action) for c in ch]))
+    (la0, d0, v0, c0), (la1, d1, v1, c1) = outs
+    n = la0.shape[1]
+    assert torch.allclose(la0, la1[:, :n], atol=1e-5) and torch.allclose(v0, v1, atol=1e-5)
+    assert all(torch.allclose(d0[k], d1[k], atol=1e-5) for k in d0)
+    assert c0 == c1
+
+
+def test_padding_keeps_ppo_gradients(played, monkeypatch):
+    # 端数のミニバッチを写しで埋めて切っても、最初に重みを動かす直前の勾配と記録の値は、詰めないときと同じ
+    brain0, steps = played
+    steps = steps[:40]
+    rng = np.random.default_rng(0)
+    adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
+    results = []
+    for pad in (False, True):
+        monkeypatch.setattr(inputs, "pad_shapes", pad)
+        brain = ag.Brain(32, 1)
+        brain.load_state_dict(brain0.state_dict())
+        grads = []
+        opt = SimpleNamespace(
+            zero_grad=lambda b=brain: b.zero_grad(set_to_none=True),
+            step=lambda b=brain, g=grads: g.append(
+                {k: p.grad.clone() for k, p in b.named_parameters() if p.grad is not None}
+            ),
+        )
+        tr = SimpleNamespace(
+            cfg=AiConfig(learn_minibatch=64, learn_epochs=1),
+            device=torch.device("cpu"),
+            brain=brain,
+            opt=opt,
+            updates=0,
+        )
+        stats = ln.Trainer.ppo(tr, steps, adv, ret)
+        results.append((grads[0], stats))
+    (g0, s0), (g1, s1) = results
+    assert g0.keys() == g1.keys() and all(torch.allclose(g0[k], g1[k], atol=1e-5) for k in g0)
+    assert all(s0[k] == pytest.approx(s1[k], rel=1e-4, abs=1e-6) for k in s0)

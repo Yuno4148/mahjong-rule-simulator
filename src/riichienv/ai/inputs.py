@@ -79,8 +79,29 @@ def drop_mask(drop) -> dict[str, np.ndarray]:
     return out
 
 
-def _pad(rows: list[np.ndarray], dim: int, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
+# MPS は形ごとに計算グラフを作る（docs/ai_mps_memory_notes.md）。端末が MPS のとき、トークンの数と推論の束の
+# 大きさを段に詰めて、形の種類を決まった数に抑える。刻みはどれも8の倍数（列の長さの種類を、和でつぶす）。
+PAD_TOKEN_STEPS = {"discards": 16, "melds": 8, "cand": 16}
+PAD_ROW_STEPS = (8, 16, 32, 64)  # 推論の束の段（超えたら 64 の倍数）
+pad_shapes: bool | None = None  # None なら端末が MPS のときだけ詰める（テストで強制する）
+
+
+def pads(device) -> bool:
+    return torch.device(device).type == "mps" if pad_shapes is None else pad_shapes
+
+
+def fill(items: list, device, full: int = 0) -> list:
+    """端末が MPS のとき、並びを段の大きさ（`full` を渡したら `full`）まで、最後の要素の写しで埋める。"""
+    if not pads(device) or not items:
+        return items
+    n = len(items)
+    size = full or next((s for s in PAD_ROW_STEPS if n <= s), -(-n // PAD_ROW_STEPS[-1]) * PAD_ROW_STEPS[-1])
+    return items + [items[-1]] * max(0, size - n)
+
+
+def _pad(rows: list[np.ndarray], dim: int, dtype=np.float32, step: int = 0) -> tuple[np.ndarray, np.ndarray]:
     n = max([1, *(len(r) for r in rows)])
+    n = -(-n // step) * step if step else n
     out = np.zeros((len(rows), n, dim), dtype=dtype)
     mask = np.zeros((len(rows), n), dtype=bool)
     for i, r in enumerate(rows):
@@ -92,11 +113,12 @@ def _pad(rows: list[np.ndarray], dim: int, dtype=np.float32) -> tuple[np.ndarray
 def batch(scenes: list[Scene], device="cpu", drop=()) -> dict[str, torch.Tensor]:
     """場面の並びを、詰め物をしたテンソルの辞書にする。"""
     keep = drop_mask(drop)
+    step = PAD_TOKEN_STEPS if pads(device) else {}
     t = lambda a: torch.from_numpy(a).to(device)  # noqa: E731
-    d, dm = _pad([s.discards for s in scenes], DIMS["discards"])
-    m, mm = _pad([s.melds for s in scenes], DIMS["melds"])
-    c, cm = _pad([s.cand for s in scenes], DIMS["cand"])
-    b, _ = _pad([s.blocks for s in scenes], BLOCK_DIM, np.uint8)
+    d, dm = _pad([s.discards for s in scenes], DIMS["discards"], step=step.get("discards", 0))
+    m, mm = _pad([s.melds for s in scenes], DIMS["melds"], step=step.get("melds", 0))
+    c, cm = _pad([s.cand for s in scenes], DIMS["cand"], step=step.get("cand", 0))
+    b, _ = _pad([s.blocks for s in scenes], BLOCK_DIM, np.uint8, step.get("cand", 0))
     return {
         "round": t(np.stack([s.round for s in scenes]) * keep["round"]),
         "players": t(np.stack([s.players for s in scenes]) * keep["players"]),

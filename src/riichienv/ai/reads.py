@@ -37,11 +37,11 @@ from torch import nn
 
 from riichienv import ActionType
 
-from . import nets
+from . import memory, nets
 from .agent import Brain
 from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
-from .inputs import PASS, RIICHI, Scene, batch, scene_of
+from .inputs import PASS, RIICHI, Scene, batch, fill, scene_of
 from .record import read_records, replay
 
 WINS = (ActionType.TSUMO, ActionType.RON)
@@ -472,7 +472,7 @@ def opp_loss(out: dict, y: dict, w: dict) -> tuple[torch.Tensor, dict]:
 
 def prog_loss(out: dict, y: dict, c: torch.Tensor) -> tuple[torch.Tensor, dict]:
     """手の進行の読みの損失（選んだ候補だけ）。"""
-    pick = lambda v: v[torch.arange(len(c), device=c.device), c]  # noqa: E731
+    pick = lambda v: v.gather(1, c.view(-1, 1, *[1] * (v.dim() - 2)).expand(-1, 1, *v.shape[2:])).squeeze(1)  # noqa: E731
     parts = {
         "tenpai_turn": _ce(pick(out["tenpai_turn"]), y["tenpai_turn"]),
         "calls": _ce(pick(out["calls"]), y["calls"]),
@@ -546,16 +546,18 @@ def fit_reads(brain: Brain, run: str, cfg: AiConfig, device, log=print) -> dict:
             log(f"{part} epoch {epoch + 1}/{cfg.reads_epochs}：{seen} 件")
         report[part] = evaluate_reads(brain, run, part, cfg, device, w)
         log(f"{part} 確かめ：{json.dumps(report[part]['loss'], ensure_ascii=False)}")
+    memory.empty_gpu_cache(memory.gpu_in_use(device))  # 呼ぶ側は先打ちを止めた後（ほかのスレッドが MPS を使っていない）
     return report
 
 
 def _loss_of(brain, part, b, device, w):
-    x = batch([_full(s["scene"]) for s in b], device)
+    n = len(b)  # MPS では束を段に詰め（inputs.fill）、網の出力を n 行に切ってから損失に渡す
+    x = batch([_full(s["scene"]) for s in fill(b, device)], device)
     if part == "opp":
-        return opp_loss(brain.opp(x), opp_targets(b, device), w)
+        return opp_loss({k: v[:n] for k, v in brain.opp(x).items()}, opp_targets(b, device), w)
     x2, _, _ = _reads_input(brain, x)
     c = torch.tensor([s["chosen"] for s in b], device=device)
-    return prog_loss(brain.progress(x2), prog_targets(b, device), c)
+    return prog_loss({k: v[:n] for k, v in brain.progress(x2).items()}, prog_targets(b, device), c)
 
 
 def _reads_input(brain, x):

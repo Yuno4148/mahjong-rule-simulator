@@ -21,7 +21,9 @@
   待ち・受け入れの牌などの山にありそうな枚数の合計）。手の進行の読みの出力すべて（`progress_features`）も足す。
 - 行動の網：手の進行の読みの出力すべてを足す。相手の読みは、前からのもの（`read_inputs`：各者にテンパイまでの
   遠さと押し引きの様子、候補に切る牌がロンされる確率）だけ。
-- 手の進行の読みの網・価値の網：前からのもの（`read_inputs`）だけ。
+- 手の進行の読みの網：前からのもの（`read_inputs`）だけ（自分の手を見る段。相手と自分の突き合わせは押し引き）。
+- 価値の網：相手の読みの出力すべて（`push_inputs` の各者・牌の種類）。判断の流れの外の、局の見込みの物差しなので、
+  見込みを正確にする。
 - `ValueNet`（価値）：局の成績の見込み（1つの数）。
 """
 
@@ -373,7 +375,7 @@ class ValueNet(nn.Module):
 
     def __init__(self, width: int = 128, layers: int = 3):
         super().__init__()
-        self.enc = Encoder({"players": OPP_EXTRA}, width, layers)
+        self.enc = Encoder({"players": PUSH_OPP_EXTRA, "kinds": KIND_EXTRA}, width, layers)
         self.head = nn.Linear(width, 1)
 
     def forward(self, x: dict[str, Tensor]) -> Tensor:

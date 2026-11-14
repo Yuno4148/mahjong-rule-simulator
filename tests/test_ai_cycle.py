@@ -80,7 +80,7 @@ def test_reads_reach_push_and_action(played):
     brain, steps = played
     x = ag.to_batch([rd._full(s.scene) for s in steps[:4]], [s.groups for s in steps[:4]], "cpu")
     x2, _, prog = brain.reads(x)
-    xp = x2["push_in"]
+    xp = x2["all_reads"]
     assert xp["players"].shape[-1] == x["players"].shape[-1] + nets.PUSH_OPP_EXTRA
     assert xp["kinds"].shape[-1] == x["kinds"].shape[-1] + nets.KIND_EXTRA
     assert xp["cand"].shape[-1] == x["cand"].shape[-1] + nets.PUSH_CAND_EXTRA + nets.PROGRESS_DIM
@@ -88,6 +88,10 @@ def test_reads_reach_push_and_action(played):
     assert x2["kinds"].shape[-1] == x["kinds"].shape[-1]
     assert x2["cand"].shape[-1] == x["cand"].shape[-1] + nets.CAND_EXTRA + nets.PROGRESS_DIM
     assert set(prog) == set(nets.PROGRESS_HEADS)
+    # 局の見込み（価値）は、相手の読みの出力すべてを受け取る
+    assert brain.value.enc.proj["players"].in_features == x["players"].shape[-1] + nets.PUSH_OPP_EXTRA
+    assert brain.value.enc.proj["kinds"].in_features == x["kinds"].shape[-1] + nets.KIND_EXTRA
+    assert brain.value_of(x2).shape == (4,)
 
 
 def test_rule_targets_on_a_fixed_table():
@@ -416,7 +420,7 @@ def test_ppo_stop_after_moving_keeps_policy_still(played):
     brain.load_state_dict(brain0.state_dict())
     rng = np.random.default_rng(0)
     adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
-    cfg = AiConfig(learn_minibatch=8, learn_epochs=3, learn_target_kl=1e-9, learn_lr=1e-2)
+    cfg = AiConfig(learn_minibatch=8, learn_epochs=3, learn_target_kl=1e-4, learn_lr=1e-2)
     params = [p for k in ln.POLICY_PARTS for p in getattr(brain, k).parameters()]
     snaps = []
 

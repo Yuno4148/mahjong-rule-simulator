@@ -98,8 +98,8 @@ class Brain(nn.Module):
         """読み（相手の読み・手の進行）。読みの値を足した入力 `x2` と、2つの網の出力。勾配は流さない。
 
         `x2` は、前からの相手の読みの値（`nets.read_inputs`）と、手の進行の読みの出力すべて（候補）を足したもの。
-        行動・価値の網はこれを受け取る。押し引きの網の入力（相手の読みの出力すべてと、手の進行の読みの出力すべて。
-        `nets.push_inputs`）は、`x2["push_in"]` に入れる。"""
+        行動の網はこれを受け取る。押し引きの網と価値の網の入力（相手の読みの出力すべてと、手の進行の読みの出力
+        すべて。`nets.push_inputs`）は、`x2["all_reads"]` に入れる（価値の網は、候補のトークンを使わない）。"""
         opp = self.opp(x)
         x1 = nets.read_inputs(x, opp)
         progress = self.progress(x1)
@@ -108,12 +108,12 @@ class Brain(nn.Module):
         xp["cand"] = torch.cat([xp["cand"], feats], -1)
         x2 = dict(x1)
         x2["cand"] = torch.cat([x1["cand"], feats], -1)
-        x2["push_in"] = xp
+        x2["all_reads"] = xp
         return x2, opp, progress
 
     def decide_logits(self, x2: dict[str, Tensor]) -> dict[str, Tensor]:
         """押し引きの網の出力（対数の確率に直したもの）。"""
-        out = self.push(x2["push_in"])
+        out = self.push(x2["all_reads"])
         return {k: torch.log_softmax(v, -1) for k, v in out.items()}
 
     def action_logits(self, x2, opp, progress, goal, tol, floor) -> Tensor:
@@ -125,7 +125,8 @@ class Brain(nn.Module):
         return torch.log_softmax(logits, -1)
 
     def value_of(self, x2: dict[str, Tensor]) -> Tensor:
-        return self.value(x2)
+        """局の見込み（相手の読みの出力すべてを足した入力で）。"""
+        return self.value(x2["all_reads"])
 
 
 def to_batch(scenes: list[Scene], groups: list[np.ndarray], device) -> dict[str, Tensor]:

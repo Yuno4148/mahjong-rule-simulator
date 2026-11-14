@@ -362,7 +362,7 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
         lane.future, lane.asks, lane.actions = None, {}, {}
 
     def refill(lane: _Lane) -> None:
-        per_lane = max(1, (n_envs + 1) // 2)
+        per_lane = max(1, (min(n_envs, len(specs)) + 1) // 2)
         while todo and len(lane.tables) < per_lane:
             t = _Table(todo.pop(0), rule, recorder, seed_rng)
             t0 = clock()

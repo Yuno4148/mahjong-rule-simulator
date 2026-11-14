@@ -28,6 +28,7 @@ import time
 from dataclasses import asdict
 
 import numpy as np
+import torch
 
 from . import analysis as an
 from . import learn as ln
@@ -142,7 +143,6 @@ def rebuild(tr: ln.Trainer) -> dict:
     """読みのモデル（局の分析・相手の読み・手の進行）を、新しい牌譜で前の重みから作り直し、価値を合わせ直す。"""
     cfg = tr.cfg
     t0 = time.time()
-    tr.drop_prefetch()  # 古い読みのモデルで打った次の更新の対局は使わない
     brain_records(tr, cfg.cycle_record_games)
     result = an.build_analysis(tr.run, cfg, resume=True)
     tr.analysis, _ = an.load_analysis(os.path.join(tr.run, "analysis.pt"), tr.device)
@@ -181,7 +181,14 @@ def main(argv: list[str] | None = None) -> None:
     os.makedirs(args.run, exist_ok=True)
     log_line(
         args.run,
-        {"stage": "config", "commit": _commit(), "args": sys.argv[1:] if argv is None else argv, **asdict(cfg)},
+        {
+            "stage": "config",
+            "commit": _commit(),
+            "torch": torch.__version__,
+            "mha_fastpath": torch.backends.mha.get_fastpath_enabled(),
+            "args": sys.argv[1:] if argv is None else argv,
+            **asdict(cfg),
+        },
     )
     try:
         with RunLock(args.run, cfg.lock_timeout_min, args.take_over) as lock:
@@ -198,13 +205,11 @@ def main(argv: list[str] | None = None) -> None:
                 and tr.updates < args.updates
             ):
                 log_line(args.run, rebuild(tr))
-            tr.target = args.updates
             while tr.updates < args.updates:
                 row = tr.update()
                 lock.touch()
                 log_line(args.run, {"stage": "learn", **row})
                 if cfg.max_memory_gb > 0 and memory.total_gb(row) > cfg.max_memory_gb:  # 保存は update の中で済んでいる
-                    tr.drop_prefetch()
                     raise SystemExit(f"メモリが上限（{cfg.max_memory_gb} GB）を超えた")
                 if tr.updates % cfg.learn_eval_every == 0:
                     t0 = time.time()
@@ -214,7 +219,6 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
                     log_line(args.run, rebuild(tr))
-            tr.drop_prefetch()
     except LockedError as e:
         raise SystemExit(f"{e}\n（終了コード {EXIT_LOCKED}）") from e
 

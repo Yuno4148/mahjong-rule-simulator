@@ -22,13 +22,11 @@ RUN には、局の分析モデル（analysis.pt）と、読みの網を学ば�
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import math
 import os
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
 import numpy as np
@@ -147,9 +145,6 @@ class Trainer:
             self.updates, self.gens = d["updates"], d["gens"]
             self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
         self._gen_cache: dict[int, Brain] = {}
-        self._prefetch = None  # PPO の間に打っている、次の更新の対局（Future）
-        self.target: int | None = None  # 回す更新の回数の合計（分かっていれば。最後の更新の後に、次の対局を打たない）
-        self._bg = ThreadPoolExecutor(max_workers=1)
 
     # ---- 卓 ----
 
@@ -158,13 +153,11 @@ class Trainer:
             self._gen_cache = {g: load_brain(os.path.join(self.run, "gens", f"gen_{g:05d}.pt"), self.device)}
         return self._gen_cache[g]
 
-    def specs(self, salt: int = 0, update: int | None = None, gens: list[int] | None = None) -> list[pl.TableSpec]:
-        """学習の対局の卓（更新の番号 `update`。省くと今の番号）。
-
-        `salt` を変えると、同じ更新の番号でも別の山・別の乱数になる（価値の合わせ直しで使う）。"""
+    def specs(self, salt: int = 0) -> list[pl.TableSpec]:
+        """学習の対局の卓。`salt` を変えると、同じ更新の番号でも別の山・別の乱数になる（価値の合わせ直しで使う）。"""
         cfg = self.cfg
-        u = self.updates if update is None else update
-        gens = self.gens if gens is None else gens
+        u = self.updates
+        gens = self.gens
         rng = np.random.default_rng([cfg.seed, u, salt])
         gen = gens[-1] if gens else None
         out = []
@@ -197,12 +190,10 @@ class Trainer:
     def draw_max_shanten(self) -> int | None:
         return None if self.cfg.learn_draw_max_shanten < 0 else self.cfg.learn_draw_max_shanten
 
-    def collect(
-        self, salt: int = 0, update: int | None = None, brain: Brain | None = None, gens: list[int] | None = None
-    ) -> tuple[list[pl.Segment], list[pl.Result], pl.Timing]:
-        """学習の対局を打つ。`brain` を渡すと、その重みで打つ（次の更新の対局を、PPO の間に打つときの写し）。"""
-        u = self.updates if update is None else update
-        gens = list(self.gens) if gens is None else gens
+    def collect(self, salt: int = 0) -> tuple[list[pl.Segment], list[pl.Result], pl.Timing]:
+        """学習の対局を打つ（今の重みで。山と乱数は、更新の番号と `salt` で決まる）。"""
+        u = self.updates
+        gens = list(self.gens)
         timing = pl.Timing()
         segs: list[pl.Segment] = []
 
@@ -211,11 +202,11 @@ class Trainer:
                 st.scene = _half(st.scene)
             segs.append(seg)
 
-        brains = {LATEST: brain or self.brain}
+        brains = {LATEST: self.brain}
         if gens:
             brains[gens[-1]] = self._gen_brain(gens[-1])
         results = pl.play(
-            self.specs(salt, u, gens),
+            self.specs(salt),
             brains,
             self.analysis,
             self.cfg.rule,
@@ -228,12 +219,6 @@ class Trainer:
             threads=self.cfg.learn_threads or None,
         )
         return segs, results, timing
-
-    def drop_prefetch(self) -> None:
-        """PPO の間に打ち始めた次の更新の対局を、待ってから捨てる（読みのモデルを作り直す前と、終わるとき）。"""
-        if self._prefetch is not None:
-            self._prefetch.result()
-            self._prefetch = None
 
     def advantages(self, segs: list[pl.Segment]):
         lam = self.cfg.learn_gae_lambda
@@ -352,19 +337,10 @@ class Trainer:
         t0 = time.time()
         if self.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(self.device)
-        stale = self._prefetch is not None
-        if stale:
-            segs, results, timing = self._prefetch.result()
-            self._prefetch = None
-        else:
-            segs, results, timing = self.collect()
+        segs, results, timing = self.collect()
         t1 = time.time()
-        # 前の先打ちは終わり、次はまだ始まっていない（ほかのスレッドが MPS を使っていない）所で、1回だけ捨てる
+        # 対局が終わり、PPO の前（ほかのスレッドが GPU を使っていない所）で、1回だけ GPU の置き場を捨てる
         memory.empty_gpu_cache(memory.gpu_in_use(self.device))
-        if self.cfg.learn_overlap and (self.target is None or self.updates + 1 < self.target):
-            # 次の更新の対局を、今の重みの写しで、PPO の間に打ち始める（1つ前の重みで打つことになる）
-            snapshot = copy.deepcopy(self.brain).eval()
-            self._prefetch = self._bg.submit(self.collect, 0, self.updates + 1, snapshot, list(self.gens))
         steps, adv, ret, raw = self.advantages(segs)
         ev = self.value_ev(steps, ret)
         stats = self.ppo(steps, adv, ret) if steps else {}
@@ -380,7 +356,6 @@ class Trainer:
             "steps": len(steps),
             "seconds": round(time.time() - t0, 1),
             "seconds_collect": round(t1 - t0, 1),
-            "stale": int(stale),
             "reward_rms": float(np.sqrt(np.mean([s.reward**2 for s in segs]))) if segs else 0.0,
             "adv_raw_std": float(raw.std()) if len(raw) else 0.0,
             "ev": ev,
@@ -491,7 +466,6 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     cfg = config_from_args(args)
     tr = Trainer(args.run, cfg, args.resume)
-    tr.target = tr.updates + args.updates
     with open(os.path.join(args.run, "learn_config.json"), "w") as f:
         json.dump(asdict(cfg), f, ensure_ascii=False, indent=1)
     for _ in range(args.updates):
@@ -504,7 +478,6 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(ev, ensure_ascii=False), flush=True)
             with open(os.path.join(args.run, "learn_eval.jsonl"), "a") as f:
                 f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-    tr.drop_prefetch()
 
 
 if __name__ == "__main__":

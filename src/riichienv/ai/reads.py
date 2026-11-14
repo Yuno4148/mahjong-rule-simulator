@@ -546,7 +546,7 @@ def fit_reads(brain: Brain, run: str, cfg: AiConfig, device, log=print) -> dict:
             log(f"{part} epoch {epoch + 1}/{cfg.reads_epochs}：{seen} 件")
         report[part] = evaluate_reads(brain, run, part, cfg, device, w)
         log(f"{part} 確かめ：{json.dumps(report[part]['loss'], ensure_ascii=False)}")
-    memory.empty_gpu_cache(memory.gpu_in_use(device))  # 呼ぶ側は先打ちを止めた後（ほかのスレッドが MPS を使っていない）
+    memory.empty_gpu_cache(memory.gpu_in_use(device))  # ほかのスレッドが GPU を使っていない所で呼ぶ
     return report
 
 

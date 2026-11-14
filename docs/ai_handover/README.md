@@ -501,6 +501,14 @@
       - 対処：止めて `--resume` で再開する（学習の状況は保たれ、メモリは最初に戻る）。
       - 利用者の判断：問題はメモリだけ。リーチと鳴きは、そのうち改善する（設定は変えない）。
       - （2026-11-13 追加）**原因を特定して直した**：heap を更新20回あけて2回取ると、Metal・MPS の命令の入れ物（AGXG13GFamilyCommandBuffer・MPSCommandBuffer）が約6万個・約3.6万個増えていた。監査で、ppo.py の `push[positions]`（1次元のテンソルを番号のテンソルで取り出す）が、PyTorch 2.15.0 の MPS の索引の経路（Indexing.mm の dispatch_index_kernel）を通り、そこに autorelease pool の囲みがないため、呼ぶたびに1個ずつ残ると判断した（呼ばれた回数の見積もり 35,688回と、残った数 35,536個が一致）。同じ形の小さな実験で、2万回で2万個残り、`index_select` では0個だった。`push.index_select(0, positions)` に替えた（outcome.py の同じ形も）。損失と勾配は、CPU でも MPS でも書き換えの前と完全に一致。観測と監査は Mac の ~/dev/mahjong-ai-work/observe/leak・leak_repro、audit/leak_heap_materials.md。
+      - （2026-11-14 追加）**残りの増えの原因を2つ特定して直した**（備忘録 docs/ai_mps_memory_notes.md に、ほかの AI にも使える形でまとめた）：
+        - 線形の層に連続でない入力を渡すと、MPS は形ごとに計算グラフを作る。TokenEncoder を列が先にした（dadc73c）。
+        - 逆伝播の行列の積などは形（行の数）ごとに計算グラフを作り、重みを動かすたびの empty_cache（2.15 では計算グラフも消す）で作っては捨てていた（更新1回あたり約24,600個）。malloc のすきまが更新10回で +209MB 増えていた。MPS で学習するときだけ束とトークンの数を段に詰め、重みを動かすたびの empty_cache をやめた（d92fb3b。このブランチでは載せ替えた別のコミット）。観測では、作るのは更新1回あたり約200個、すきまの増えは +9MB、更新は 227秒 → 119秒。学習の値は直す前と一致。
+        - 本番の学習 zentsuppa_half1 は、Mac で d92fb3b のコード（このブランチの外のローカルのコミット）で更新381から回している。本番での傾きの確かめは続いている。監査と観測は Mac の ~/dev/mahjong-ai-work/audit/graph_churn_*・observe/ab_pad・observe/graphs。
+22. **本番のモデルのコードに、MPS のメモリの決まりを反映した**（2026-11-14。利用者「最新ブランチに今回の知見をちゃんと反映しつつ、備忘録をきちんと残せ。今後はそっちをメインで進める」）：
+    - 監査（Mac の ~/dev/mahjong-ai-work/audit/prod_mps_rules_materials.md）のとおり、索引・連続・形の詰め方・empty_cache の置き場所・メモリの上限を直した。中身は備忘録の6章。本番のモデルは実行していない（テストまで）。
+    - **実行の前に決めること**：本番の `learn_minibatch`（1024 場面）は M1 8GB に入らない見込み（監査の算数）。ミニバッチを分けて逆伝播する直しが要る。
+    - テストの `test_round_gains_add_up_over_a_game`（tests/test_ai_truth.py）は、この直しの前（5c77001）から落ちている（差 3.8×10⁻⁶ が許容 1×10⁻⁶ を超える）。この直しとは関係ない。
 
 ### いま動いている作業
 - ~~Colab：試し回し selfplay1（古いノートブックとドライブの job.sh で起動したもの）。~~ 更新90で止めた（2026-11-11 改訂）。

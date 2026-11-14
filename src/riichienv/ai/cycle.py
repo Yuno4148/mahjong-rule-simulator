@@ -11,7 +11,9 @@
       打ったときの重みのまま brain.pt に入る。
 2. 押し引き・行動・価値の網を学ばせる（learn.py の更新を `--updates` 回）。`cycle_rebuild_every` 回ごとに：
    1. 最新の打ち手で、牌譜を `cycle_record_games` 局作る（確率どおりに選ぶ。4席とも最新の打ち手）。
-   2. 局の分析モデルと、読みのモデルを、前の重みから続けて作り直す（読みは、新しい記録 `reads_recent_games` 局から）。
+   2. 局の分析モデル、相手の読みのモデル、手の進行の読みのモデルを、前の重みから続けて作り直す（局の分析モデルは
+      新しい記録 `analysis_recent_games` 局、ほかの2つは `reads_recent_games` 局から。前に牌譜から取り出した
+      対局の分は残してあり、新しく増えた対局だけをたどる）。
    3. 価値の網だけを、価値の当たり具合が戻るまで学ばせる（上限 `cycle_value_warmup_max` 回）。
 3. 学習を始める前（更新0回）と、`learn_eval_every` 回ごとに、評価（学ぶ側1人と全ツッパの機械3人。
    いちばん確率の高いものを選ぶ評価と、確率どおりに選ぶ評価）を RUN/cycle_log.jsonl に書く。
@@ -142,9 +144,13 @@ def run_eval(run: str, tr: ln.Trainer, cfg: AiConfig) -> None:
     write_report(run)
 
 
-def recorded_tables(folder: str) -> set[int]:
-    """記録のフォルダにある対局の、卓の番号（記録の `table`。古い記録は `seed`）。"""
+def recorded_tables(folder: str, newest_only: bool = False) -> set[int]:
+    """記録のフォルダにある対局の、卓の番号（記録の `table`。古い記録は `seed`）。`newest_only` なら、
+    新しい方のファイル2つだけを読む（卓の番号は、打ち終わった順に、ほぼ増える順で書かれる。1回に打つ対局が
+    ファイルの境目をまたいでも、いちばん大きい番号は、新しい方の2つのどちらかにある）。"""
     paths = sorted(glob.glob(os.path.join(folder, "records_*.jsonl.gz")))
+    if newest_only:
+        paths = paths[-2:]
     return {r.get("table", r["seed"]) for path in paths for r in read_records(path)}
 
 
@@ -155,7 +161,7 @@ def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes:
     ときは、`modes` を0番からの並びとして、まだ記録のない番号だけを打つ（途中で切れて押し直しても、
     打ち足しすぎず、打ちかけだった卓も打ち直す）。"""
     folder = os.path.join(run, "records")
-    done = recorded_tables(folder)
+    done = recorded_tables(folder, newest_only=not first)  # 作り直しのたびに、全部の牌譜を読まない
     base = cfg.rec_seed + CYCLE_SEED_OFFSET
     start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
     todo = [(i, m) for i, m in enumerate(modes)]

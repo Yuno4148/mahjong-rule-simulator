@@ -632,3 +632,26 @@ def test_second_winner_of_a_double_ron_is_matched_without_honba_and_sticks():
     for tier, deltas in rows[(0, 0)][:8]:  # 2人目：本場なし・供託なし
         q = SimpleNamespace(situation=sit, wins={2: ([], [0, 0, 0, 0]), 1: ([], deltas)})
         assert rd._actual_tier(rec, q, 1, False, deltas) == tier
+
+
+def test_read_model_data_is_kept_per_game_and_only_new_games_are_replayed(tmp_path, monkeypatch):
+    # 相手の読みのモデルと手の進行の読みのモデルのデータ：前に取り出した対局は、たどり直さない
+    run = str(tmp_path)
+    monkeypatch.setenv("MJ_READS_DIR", str(tmp_path / "reads"))
+    _machine_records(os.path.join(run, "records"), games=3)
+    cfg = AiConfig(reads_opp_per_game=5, reads_prog_per_game=5, reads_games_per_shard=2)
+    meta = rd.build_data(run, cfg)
+    assert meta["games"] == 3 and meta["new_games"] == 3 and meta["shards"] == 2
+    groups = list(rd.shards(run))
+    assert [len(g["games"]) for g in groups] == [2, 1] and all(g["opp"] and g["prog"] for g in groups)
+    seeds = [s for g in groups for s in g["games"]]
+    monkeypatch.setattr(rd, "game_samples", lambda *a, **k: pytest.fail("取り出し済みの対局をたどり直した"))
+    again = rd.build_data(run, cfg)
+    assert again["new_games"] == 0 and again["games"] == 3 and again["high_starts"] == meta["high_starts"]
+    recent = rd.build_data(run, cfg, max_games=2, recent=True)  # 新しい方から2対局。外れた対局の分は消える
+    assert recent["games"] == 2 and recent["new_games"] == 0
+    assert [s for g in rd.shards(run) for s in g["games"]] == seeds[::-1][:2]
+    assert len(os.listdir(tmp_path / "reads" / "games")) == 4
+    assert cy.recorded_tables(os.path.join(run, "records"), newest_only=True) == cy.recorded_tables(
+        os.path.join(run, "records")
+    )

@@ -27,8 +27,9 @@
 一覧で、その席がその局にアガって順位を1つでも上げられ、それに満貫以上が要る（満貫未満のアガリでは、どの相手から
 のロン・ツモでも順位が上がらない）もの。学習の対局の一部を、ここから始める（learn.py）。
 
-データは、`RUN/reads/` に、対局のまとまりごとのファイル（pickle）で置く。記録が増えていなければ作り直さない。
-学習用と確かめ用は、対局の単位で分ける。
+データは、`RUN/reads/`（環境変数 MJ_READS_DIR があればそこ）に、対局ごとに1つずつ置く（pickle と、小さな控え）。
+前に取り出した対局は、たどり直さない（新しく増えた対局だけを、記録からたどる）。学ばせるときは、
+`reads_games_per_shard` 対局ずつのまとまりにして読む。学習用と確かめ用は、対局の単位で分ける。
 
     python -m riichienv.ai.reads --run RUN [--resume] [--max-games N] [設定 --名前 値]
 """
@@ -516,62 +517,77 @@ def _records(files: list[str], recent: bool):
         yield from reversed(list(read_records(path)))
 
 
+def _game_files(folder: str, seed: int) -> tuple[str, str]:
+    """対局1つぶんのデータの置き場：（場面と正解 .pkl, 小さな控え .json）。"""
+    base = os.path.join(folder, "games", f"g_{seed}")
+    return base + ".pkl", base + ".json"
+
+
 def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bool = False, log=print) -> dict:
-    """記録から、読みのモデルのデータを作る。`max_games` は使う対局の数の上限（`recent` なら新しい方から）。
-    記録の対局の数と、使い方が変わっていなければ、作り直さない。"""
+    """記録から、相手の読みのモデルと手の進行の読みのモデルのデータを作る。`max_games` は使う対局の数の上限
+    （`recent` なら新しい方から）。
+
+    データは、対局ごとに1つずつ置く。前に取り出した対局は、たどり直さない（新しく増えた対局だけを、記録から
+    たどる）。使わなくなった対局の分は消す。"""
     folder = reads_dir(run)
-    meta_path = os.path.join(folder, "meta.json")
-    files = record_files(run)
-    source = sum(1 for f in files for _ in read_records(f))
-    total = source if max_games is None else min(source, max_games)
-    key = {"version": DATA_VERSION, "source": source, "games": total, "recent": recent}
-    if os.path.exists(meta_path):
-        meta = json.load(open(meta_path))
-        if all(meta.get(k) == v for k, v in key.items()):
-            return meta
-    os.makedirs(folder, exist_ok=True)
-    for old in glob.glob(os.path.join(folder, "shard_*.pkl")):
+    os.makedirs(os.path.join(folder, "games"), exist_ok=True)
+    for old in glob.glob(os.path.join(folder, "shard_*.pkl")):  # 前の作り（対局をまとめたファイル）の残り
         os.remove(old)
-    rng = np.random.default_rng(cfg.reads_seed)
-    shard, n_shard, games = {"opp": [], "prog": [], "games": []}, 0, 0
-    val_games = 0
+    dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
+    key = [DATA_VERSION, cfg.reads_opp_per_game, cfg.reads_prog_per_game, dms, cfg.reads_val_ratio, cfg.reads_seed]
+    order: list[int] = []
+    fresh = val_games = 0
     found: list[dict] = []
-
-    def flush():
-        nonlocal shard, n_shard
-        if shard["games"]:
-            with open(os.path.join(folder, f"shard_{n_shard:05d}.pkl"), "wb") as f:
-                pickle.dump(shard, f, protocol=pickle.HIGHEST_PROTOCOL)
-            n_shard += 1
-        shard = {"opp": [], "prog": [], "games": []}
-
-    for rec in _records(files, recent):
-        if games >= total:
+    for rec in _records(record_files(run), recent):
+        if max_games is not None and len(order) >= max_games:
             break
-        val = np.random.default_rng([cfg.reads_seed, rec["seed"]]).random() < cfg.reads_val_ratio
-        val_games += int(val)
-        dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
-        opp, prog, highs = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
-        found += highs
-        for s in opp:
-            s["val"] = val
-        for s in prog:
-            s["val"] = val
-        shard["opp"] += opp
-        shard["prog"] += prog
-        shard["games"].append(rec["seed"])
-        games += 1
-        if len(shard["games"]) >= cfg.reads_games_per_shard:
-            flush()
-            if games % 50 == 0:
-                log(f"読みのデータ：{games}/{total} 対局")
-    flush()
+        seed = rec["seed"]
+        data_path, note_path = _game_files(folder, seed)
+        note = None
+        if os.path.exists(data_path) and os.path.exists(note_path):
+            with open(note_path) as f:
+                note = json.load(f)
+            if note.get("key") != key:
+                note = None
+        if note is None:  # まだ取り出していない対局：記録をたどって、場面と正解を作る
+            val = bool(np.random.default_rng([cfg.reads_seed, seed]).random() < cfg.reads_val_ratio)
+            rng = np.random.default_rng([cfg.reads_seed, seed, 1])  # 使う場面の選び方（対局ごとに決まる）
+            opp, prog, highs = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
+            for sample in opp + prog:
+                sample["val"] = val
+            with open(data_path + ".tmp", "wb") as f:
+                pickle.dump({"opp": opp, "prog": prog}, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(data_path + ".tmp", data_path)
+            note = {"key": key, "val": val, "highs": highs}
+            with open(note_path + ".tmp", "w") as f:
+                json.dump(note, f)
+            os.replace(note_path + ".tmp", note_path)
+            fresh += 1
+            if fresh % 50 == 0:
+                log(f"読みのデータ：新しく {fresh} 対局をたどった")
+        order.append(seed)
+        val_games += int(note["val"])
+        found += note["highs"]
+    keep = {os.path.basename(path) for seed in order for path in _game_files(folder, seed)}
+    for path in glob.glob(os.path.join(folder, "games", "g_*")):
+        if os.path.basename(path) not in keep:
+            os.remove(path)
     tmp = high_starts_path(run) + ".tmp"
     with open(tmp, "w") as f:
         json.dump(found, f)
     os.replace(tmp, high_starts_path(run))
-    meta = {**key, "games": games, "shards": n_shard, "val_games": val_games, "high_starts": len(found)}
-    json.dump(meta, open(meta_path, "w"))
+    meta = {
+        "version": DATA_VERSION,
+        "games": len(order),
+        "new_games": fresh,
+        "recent": recent,
+        "shards": -(-len(order) // cfg.reads_games_per_shard),
+        "val_games": val_games,
+        "high_starts": len(found),
+    }
+    with open(os.path.join(folder, "meta.json.tmp"), "w") as f:
+        json.dump({**meta, "order": order, "per_shard": cfg.reads_games_per_shard}, f)
+    os.replace(os.path.join(folder, "meta.json.tmp"), os.path.join(folder, "meta.json"))
     return meta
 
 
@@ -586,9 +602,19 @@ def reads_dir(run: str) -> str:
 
 
 def shards(run: str):
-    for path in sorted(glob.glob(os.path.join(reads_dir(run), "shard_*.pkl"))):
-        with open(path, "rb") as f:
-            yield pickle.load(f)
+    """データを、`reads_games_per_shard` 対局ずつのまとまりにして、順に渡す（1つのまとまりの中で束を混ぜる）。"""
+    folder = reads_dir(run)
+    with open(os.path.join(folder, "meta.json")) as f:
+        meta = json.load(f)
+    order, per = meta["order"], meta["per_shard"]
+    for i in range(0, len(order), per):
+        out = {"opp": [], "prog": [], "games": order[i : i + per]}
+        for seed in out["games"]:
+            with open(_game_files(folder, seed)[0], "rb") as f:
+                game = pickle.load(f)
+            out["opp"] += game["opp"]
+            out["prog"] += game["prog"]
+        yield out
 
 
 # ---- 損失 ----

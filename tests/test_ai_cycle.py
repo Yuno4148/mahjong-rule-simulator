@@ -9,6 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from riichienv import RiichiEnv  # noqa: E402
 from riichienv.ai import agent as ag  # noqa: E402
 from riichienv.ai import cycle as cy  # noqa: E402
 from riichienv.ai import inputs, nets  # noqa: E402
@@ -18,7 +19,7 @@ from riichienv.ai import reads as rd  # noqa: E402
 from riichienv.ai.analysis import AnalysisModel  # noqa: E402
 from riichienv.ai.checkpoint import TrainState, save_checkpoint  # noqa: E402
 from riichienv.ai.config import AiConfig  # noqa: E402
-from riichienv.ai.record import RecordWriter, read_records, replay  # noqa: E402
+from riichienv.ai.record import GameRecorder, RecordWriter, read_records, replay  # noqa: E402
 from riichienv.ai.seating import LATEST, MACHINE  # noqa: E402
 
 from .conftest import NORM, cfg_of, small_models  # noqa: E402
@@ -64,10 +65,25 @@ def test_balance_matches_rows_and_columns():
     assert (out[..., 3] >= 0).all()
 
 
-def test_peak_logits_is_one_mountain():
-    lp = torch.log_softmax(nets.peak_logits(torch.tensor([0.0]), torch.tensor([0.0]), nets.TOL), -1)[0]
-    top = int(lp.argmax())
-    assert (lp[: top + 1].diff() >= -1e-6).all() and (lp[top:].diff() <= 1e-6).all()
+def test_push_levels_are_free_and_spread_at_start(played):
+    # 許容と下限は段ごとに自由な確率：初めは、どの段（両端を含む）も選ばれうる
+    brain, steps = played
+    _, d, _ = _heads(brain, steps[:20])
+    assert d["tol"].shape[-1] == nets.TOL and d["floor"].shape[-1] == nets.FLOOR
+    for k in ("tol", "floor"):
+        p = d[k].exp()
+        assert p.max() < 0.5 and p.min() > 1e-3
+
+
+def test_reads_reach_push_and_action(played):
+    # 押し引き・行動の網は、相手の読みと手の進行の読みのすべてを受け取る
+    brain, steps = played
+    x = ag.to_batch([rd._full(s.scene) for s in steps[:4]], [s.groups for s in steps[:4]], "cpu")
+    x2, _, prog = brain.reads(x)
+    assert x2["players"].shape[-1] == x["players"].shape[-1] + nets.OPP_EXTRA
+    assert x2["kinds"].shape[-1] == x["kinds"].shape[-1] + nets.KIND_EXTRA
+    assert x2["cand"].shape[-1] == x["cand"].shape[-1] + nets.CAND_EXTRA + nets.PROGRESS_DIM
+    assert set(prog) == set(nets.PROGRESS_HEADS)
 
 
 def test_rule_targets_on_a_fixed_table():
@@ -90,14 +106,70 @@ def test_rule_targets_on_a_fixed_table():
     assert floor == 3
 
 
-def test_high_start_is_a_valid_situation():
-    rng = np.random.default_rng(0)
-    for n in range(2000):
-        learner = n % 4
-        s = ln.high_start(rng, learner)
-        assert sum(s["scores"]) == 100000 and min(s["scores"]) == s["scores"][learner]
-        third = sorted(s["scores"])[1]
-        assert 8000 <= third - s["scores"][learner] <= 16000
+START = {"oya": 2, "round_wind": 1, "scores": [17000, 12000, 46000, 25000], "honba": 0, "kyotaku": 0}
+
+
+def test_high_starts_need_mangan():
+    rec = {"rule": "tenhou", "game_mode": "4p-half"}
+    found = rd.high_starts(rec, [START])
+    seats = {h["seat"] for h in found}
+    assert 2 not in seats  # 1着は入らない
+    assert 3 in seats  # 2着：1着との差 21,000 点。満貫未満では抜けない
+    assert 0 not in seats  # 3着：2着との差 8,000 点。満貫未満のロンで抜ける
+    assert all(h["start"] == START for h in found)
+
+
+def test_keep_generations():
+    gens = list(range(20, 2001, 20))
+    kept = ln.keep_generations(gens, 8, 8, 100)
+    assert kept[-8:] == gens[-8:]
+    old = kept[:-8]
+    assert len(old) == 8 and all(g % 100 == 0 for g in old) and old == sorted(old)
+    assert ln.keep_generations([20, 40], 8, 8, 100) == [20, 40]
+
+
+def _machine_records(folder, games=2):
+    w = RecordWriter(folder, 100)
+    for seed in range(games):
+        env = RiichiEnv(game_mode="4p-east", seed=seed, rule="tenhou")
+        obs, r, k = env.reset(), GameRecorder(w, seed, "4p-east", "tenhou"), -1
+        while not env.done():
+            n = sum(1 for e in env.mjai_log if e["type"] == "start_kyoku")
+            if n - 1 != k:
+                k = n - 1
+                r.kyoku([LATEST] * 4)
+            acts = {p: env.zentsuppa_action(o) for p, o in obs.items()}
+            r.step(acts, env.rule.aka_dora)
+            obs = env.step(acts)
+        r.finish(env, "tenhou")
+    return os.path.join(folder, "records_000000.jsonl.gz")
+
+
+def test_yaku_truth_from_win_log(tmp_path):
+    path = _machine_records(str(tmp_path))
+    wins = 0
+    for rec in read_records(path):
+        _, prog, _ = rd.game_samples(rec, 0, 200, np.random.default_rng(0))
+        for s in prog:
+            if s["yaku_mask"]:
+                wins += 1
+                assert s["win_tier"] >= 0 and s["yaku"].sum() >= 1
+            else:
+                assert s["yaku"].sum() == 0
+    assert wins > 0
+
+
+def test_mismatch_counts():
+    c = inputs.LAYOUT["cand"]["dim"]
+    cand = np.zeros((3, c), np.float32)
+    for i, k in enumerate((0, 1, 2)):
+        cand[i, nets.CAND_DISCARD + k] = 1.0
+    cand[0, pl.DANGER : pl.DANGER + 5] = 1.0  # 候補0：相手1に安全でない
+    scene = SimpleNamespace(cand=cand)
+    ch = lambda goal, tol, a: ag.Choice(goal, np.array(tol), 0, a, 0.0, 0.0, 0.0)  # noqa: E731
+    assert pl.mismatch(scene, ch(2, [5, 5, 5], 0)) == [1, 1, 0, 0]
+    assert pl.mismatch(scene, ch(2, [5, 5, 5], 1)) == [1, 0, 0, 0]
+    assert pl.mismatch(scene, ch(0, [0, 0, 5], 0)) == [0, 0, 2, 1]
 
 
 def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
@@ -105,7 +177,7 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
     brain = ag.Brain(32, 1)
     ana = AnalysisModel(16, 2)
     writer = RecordWriter(str(tmp_path / "records"), 10)
-    start = ln.high_start(np.random.default_rng(1), 0)
+    start = dict(START)
     specs = [
         pl.TableSpec(1, "4p-east", 0, lambda k: (LATEST, MACHINE, LATEST, MACHINE)),
         pl.TableSpec(2, "4p-half", 1, lambda k: (LATEST,) * 4, start),
@@ -281,7 +353,7 @@ def test_padding_keeps_ppo_gradients(played, monkeypatch):
         brain.load_state_dict(brain0.state_dict())
         grads = []
         opt = SimpleNamespace(
-            zero_grad=lambda b=brain: b.zero_grad(set_to_none=True),
+            zero_grad=lambda b=brain, **_: b.zero_grad(set_to_none=True),
             step=lambda b=brain, g=grads: g.append(
                 {k: p.grad.clone() for k, p in b.named_parameters() if p.grad is not None}
             ),
@@ -298,3 +370,24 @@ def test_padding_keeps_ppo_gradients(played, monkeypatch):
     (g0, s0), (g1, s1) = results
     assert g0.keys() == g1.keys() and all(torch.allclose(g0[k], g1[k], atol=1e-5) for k in g0)
     assert all(s0[k] == pytest.approx(s1[k], rel=1e-4, abs=1e-6) for k in s0)
+
+
+def test_ppo_stop_freezes_policy(played):
+    # 方策の動きが基準を超えた後は、押し引き・行動の網が動かない（Adam の勢いでも）
+    brain0, steps = played
+    steps = steps[:40]
+    brain = ag.Brain(32, 1)
+    brain.load_state_dict(brain0.state_dict())
+    rng = np.random.default_rng(0)
+    adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
+    cfg = AiConfig(learn_minibatch=8, learn_epochs=2, learn_target_kl=-1.0, learn_lr=1e-2)
+    params = [p for k in ln.POLICY_PARTS for p in getattr(brain, k).parameters()]
+    tr = SimpleNamespace(
+        cfg=cfg, device=torch.device("cpu"), brain=brain, opt=torch.optim.Adam(params, lr=1e-2), updates=0
+    )
+    before = {k: [p.detach().clone() for p in getattr(brain, k).parameters()] for k in ln.POLICY_PARTS}
+    stats = ln.Trainer.ppo(tr, steps, adv, ret)
+    assert stats["policy_steps"] == 0 and stats["stopped_at"] == 0
+    for k in ("push", "action"):
+        assert all(torch.equal(a, b) for a, b in zip(before[k], getattr(brain, k).parameters()))
+    assert not all(torch.equal(a, b) for a, b in zip(before["value"], brain.value.parameters()))

@@ -44,6 +44,8 @@ pub const SHANTEN_UNIT: f32 = 6.0;
 pub const COMBO_COUNT_UNIT: f32 = 100.0;
 /// 候補のトークンに入れる、手全体の取り方の数（向聴数の小さい順）。
 pub const TOP_COMBOS: usize = 8;
+/// 候補のトークンに入れる、最短でない（向聴数がいちばん小さい取り方より遠い）取り方の数。
+pub const FAR_COMBOS: usize = 8;
 /// 取り方1つの値の数（まとまりの数6、過不足、雀頭の候補、向聴数、弱いブロックの残り枚数、あるか）。
 const COMBO_DIM: usize = 11;
 
@@ -67,23 +69,24 @@ pub const KIND_GROUPS: Groups = &[
     ("visible", 126, 5),
     ("dora", 131, 4),
 ];
-pub const CAND_DIM: usize = 500;
+pub const CAND_DIM: usize = 690;
 pub const CAND_GROUPS: Groups = &[
     ("action", 0, 113),
     ("state", 113, 9),
     ("waits", 122, 34),
     ("draws", 156, 15),
-    ("dora", 171, 1),
-    ("points", 172, 170),
-    ("danger", 342, 15),
-    ("safe", 357, 4),
-    ("visible", 361, 10),
-    ("combos", 371, 89),
-    ("riichi_conditions", 460, 40),
+    ("draw_tiles", 171, 102),
+    ("dora", 273, 1),
+    ("points", 274, 170),
+    ("danger", 444, 15),
+    ("safe", 459, 4),
+    ("visible", 463, 10),
+    ("combos", 473, 177),
+    ("riichi_conditions", 650, 40),
 ];
 /// 候補の手全体の取り方のうち、いちばん向聴数の小さいもののブロックの位置（色4 × 種類7 × 9）と、
 /// 副露の面子の位置（色4 × 順子・刻子 × 9）。1バイトの整数。手の進行を読むモデルが使う。
-pub const BLOCK_DIM: usize = 4 * 7 * 9 + 4 * 2 * 9;
+pub const BLOCK_DIM: usize = 2 * 4 * 7 * 9 + 4 * 2 * 9;
 
 /// 候補の行動の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -622,6 +625,9 @@ fn cand_token(
         t.push(total as f32 / 40.0);
         t.push(total as f32 / unseen as f32);
     };
+    // draw_tiles（102）：引く牌の種類ごとの、進む牌か、良くなる牌（好形になるものを含む）か、
+    // 役のあるテンパイになる牌か（どの牌を引けば良くなるかを、牌ごとに見る）。
+    let mut tiles = [[0.0f32; 3]; TILE_MAX];
     match draws {
         Some(d) => {
             for &(kinds, total) in &d.summary {
@@ -629,9 +635,16 @@ fn cand_token(
             }
             let y = draw_yaku(&hand_counts, &r.melds, &remaining, d, cache, vc);
             put_summary(&mut t, y.summary[1].0, y.summary[1].1);
+            for e in &d.entries {
+                let k = e.tile as usize;
+                tiles[k][0] = f32::from(u8::from(e.class & crate::ai::shape::ADVANCE != 0));
+                tiles[k][1] = f32::from(u8::from(e.class & !crate::ai::shape::ADVANCE != 0));
+                tiles[k][2] = f32::from(u8::from(y.keep[k]));
+            }
         }
         None => t.extend([0.0; 15]),
     }
+    t.extend(tiles.iter().flatten());
     // dora（1）
     t.push(r.state.dora_count as f32 / 8.0);
     // points（170）：待ちの牌の種類ごとに、4通り（ロン・リーチなし、ロン・リーチ、ツモ・リーチなし、
@@ -681,36 +694,53 @@ fn cand_token(
     } else {
         t.extend([0.0; 10]);
     }
-    // combos（89）：向聴数の小さい順に TOP_COMBOS 個の取り方と、取り方の総数。
+    // combos（177）：向聴数がいちばん小さい取り方を TOP_COMBOS 個、それより遠い取り方を FAR_COMBOS 個（遠回りの
+    // 取り方も見えるように）と、取り方の総数。ブロックの位置は、いちばん近い取り方と、いちばん近い遠回りの取り方の2つ。
     let mut blocks = vec![0u8; BLOCK_DIM];
     let combos_list = report.as_ref().map(|x| x.combos.as_slice()).unwrap_or(&[]);
-    for i in 0..TOP_COMBOS {
-        match combos_list.get(i) {
-            Some(c) => {
-                t.extend(c.counts.iter().map(|&x| x as f32 / 4.0));
-                t.push(c.surplus as f32 / 4.0);
-                t.push(c.jantou as f32 / 4.0);
-                t.push(c.shanten.max(0) as f32 / SHANTEN_UNIT);
-                t.push(c.weakest.map_or(0.0, |w| w.remaining as f32 / 8.0));
-                t.push(1.0);
+    let best = combos_list.first().map_or(0, |c| c.shanten);
+    let near: Vec<_> = combos_list
+        .iter()
+        .filter(|c| c.shanten == best)
+        .take(TOP_COMBOS)
+        .collect();
+    let far: Vec<_> = combos_list
+        .iter()
+        .filter(|c| c.shanten > best)
+        .take(FAR_COMBOS)
+        .collect();
+    for (list, n) in [(&near, TOP_COMBOS), (&far, FAR_COMBOS)] {
+        for i in 0..n {
+            match list.get(i) {
+                Some(c) => {
+                    t.extend(c.counts.iter().map(|&x| x as f32 / 4.0));
+                    t.push(c.surplus as f32 / 4.0);
+                    t.push(c.jantou as f32 / 4.0);
+                    t.push(c.shanten.max(0) as f32 / SHANTEN_UNIT);
+                    t.push(c.weakest.map_or(0.0, |w| w.remaining as f32 / 8.0));
+                    t.push(1.0);
+                }
+                None => t.extend([0.0; COMBO_DIM]),
             }
-            None => t.extend([0.0; COMBO_DIM]),
         }
     }
     t.push(combos_list.len() as f32 / COMBO_COUNT_UNIT);
-    if let (Some(rep), Some(c)) = (&report, combos_list.first()) {
-        for color in 0..4 {
-            let pos = rep.splits[color][c.picks[color]].positions();
-            for (kind, row) in pos.iter().enumerate() {
-                for (i, &v) in row.iter().enumerate() {
-                    blocks[(color * 7 + kind) * 9 + i] = v;
+    if let Some(rep) = &report {
+        for (slot, c) in [near.first(), far.first()].into_iter().enumerate() {
+            let Some(c) = c else { continue };
+            for color in 0..4 {
+                let pos = rep.splits[color][c.picks[color]].positions();
+                for (kind, row) in pos.iter().enumerate() {
+                    for (i, &v) in row.iter().enumerate() {
+                        blocks[slot * 4 * 7 * 9 + (color * 7 + kind) * 9 + i] = v;
+                    }
                 }
             }
         }
         for (color, kinds) in rep.melds.iter().enumerate() {
             for (kind, row) in kinds.iter().enumerate() {
                 for (i, &v) in row.iter().enumerate() {
-                    blocks[4 * 7 * 9 + (color * 2 + kind) * 9 + i] = v;
+                    blocks[2 * 4 * 7 * 9 + (color * 2 + kind) * 9 + i] = v;
                 }
             }
         }

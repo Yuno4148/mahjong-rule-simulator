@@ -65,6 +65,9 @@ pub struct GameState {
 
     pub win_results: HashMap<u8, WinResult>,
     pub last_win_results: HashMap<u8, WinResult>,
+    /// Every win of the game so far, in order: (seat, yaku ids). Unlike `win_results`, it is not
+    /// cleared when the next round starts, so a caller can read the yaku of a mid-game win.
+    pub win_log: Vec<(u8, Vec<u32>)>,
     pub round_end_scores: Option<Vec<i32>>,
 
     pub mjai_log: Vec<String>,
@@ -150,6 +153,7 @@ impl GameState {
             drawn_tile: None,
             win_results: HashMap::new(),
             last_win_results: HashMap::new(),
+            win_log: Vec::new(),
             round_end_scores: None,
             mjai_log: Vec::new(),
             player_event_counts: [0; NP],
@@ -870,6 +874,7 @@ impl GameState {
                                     break;
                                 }
                             }
+                            self.win_log.push((pid, val.yaku.clone()));
                             self.win_results.insert(pid, val);
 
                             if !self.skip_mjai_logging {
@@ -1082,6 +1087,7 @@ impl GameState {
                                 break;
                             }
                         }
+                        self.win_log.push((w_pid, val.yaku.clone()));
                         self.win_results.insert(w_pid, val);
 
                         if w_pid == self.oya {

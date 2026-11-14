@@ -10,7 +10,11 @@
    1. 最新の打ち手で、牌譜を `cycle_record_games` 局作る（確率どおりに選ぶ。卓の構成は make_records.py と同じ決め方）。
    2. 局の分析モデルと、読みのモデルを、前の重みから続けて作り直す（読みは、新しい記録 `reads_recent_games` 局から）。
    3. 価値の網だけを、価値の当たり具合が戻るまで学ばせる（上限 `cycle_value_warmup_max` 回）。
-3. `learn_eval_every` 回ごとに、評価（学ぶ側1人と全ツッパの機械3人）を RUN/learn_eval.jsonl に書く。
+3. 学習を始める前（更新0回）と、`learn_eval_every` 回ごとに、評価（学ぶ側1人と全ツッパの機械3人。
+   いちばん確率の高いものを選ぶ評価と、確率どおりに選ぶ評価）を RUN/cycle_log.jsonl に書く。
+
+表示：記録の1行（JSON）のほかに、更新ごと・評価ごとに短い1行を出す。評価のたびに、それまでの評価を並べた比べる表を
+RUN/report.txt に書く。
 
     python -m riichienv.ai.cycle --run RUN --updates N [--stage1 CKPT --boot-east E --boot-half H] [設定 --名前 値]
 
@@ -60,8 +64,70 @@ def _commit() -> str:
 def log_line(run: str, row: dict) -> None:
     row = {**row, **memory.usage()}  # macOS は物理フットプリント（footprint_gb）も入る
     print(json.dumps(row, ensure_ascii=False), flush=True)
+    print(short_line(row), flush=True)
     with open(os.path.join(run, "cycle_log.jsonl"), "a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def short_line(row: dict) -> str:
+    """記録の1行を、人が読む短い1行にする。"""
+    stage = row.get("stage")
+    if stage == "learn":
+        return (
+            f"[更新 {row['update']}] 成績 {row.get('learner_payoff', 0):+.1f} "
+            f"アガリ {row.get('win', 0):.3f} 放銃 {row.get('deal_in', 0):.3f} "
+            f"狙い {row.get('goal_share')} "
+            f"迷い(決定/行動) {row.get('ent_decide', 0):.2f}/{row.get('ent_action', 0):.2f} "
+            f"動き {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
+            f"食い違い(降り/許容0) {row.get('fold_unsafe', 0):.2f}/{row.get('tol0_unsafe', 0):.2f} "
+            f"{row.get('seconds', 0):.0f}秒"
+        )
+    if stage == "eval":
+        parts = []
+        for mode in ("4p-east", "4p-half", "4p-east/sample", "4p-half/sample"):
+            if mode in row:
+                e = row[mode]
+                parts.append(f"{mode} {e['payoff']:+.1f}±{e['ci95']:.1f}")
+        return f"[評価 {row['update']}] " + " / ".join(parts)
+    return f"[{stage}] {row.get('seconds', '')}"
+
+
+REPORT_MODES = ("4p-east", "4p-half", "4p-east/sample", "4p-half/sample")
+
+
+def write_report(run: str) -> None:
+    """それまでの評価を並べた比べる表（RUN/report.txt）。成績の式の平均・95% の幅・順位の分布・アガリ・放銃・
+    押し引きの決定と行動の食い違い。"""
+    rows = []
+    with open(os.path.join(run, "cycle_log.jsonl")) as f:
+        for line in f:
+            r = json.loads(line)
+            if r.get("stage") == "eval":
+                rows.append(r)
+    lines = []
+    for mode in REPORT_MODES:
+        lines.append(f"== {mode} ==")
+        lines.append("更新   成績    ±95%   1着   2着   3着   4着   アガリ 放銃   降りの食い違い 許容0の食い違い")
+        for r in rows:
+            e = r.get(mode)
+            if e is None:
+                continue
+            rk = e["ranks"]
+            lines.append(
+                f"{r['update']:>5} {e['payoff']:+7.2f} {e['ci95']:6.2f} "
+                f"{rk[0]:.3f} {rk[1]:.3f} {rk[2]:.3f} {rk[3]:.3f} {e['win']:.3f}  {e['deal_in']:.3f}  "
+                f"{e.get('fold_unsafe', 0):.3f}          {e.get('tol0_unsafe', 0):.3f}"
+            )
+        lines.append("")
+    with open(os.path.join(run, "report.txt"), "w") as f:
+        f.write("\n".join(lines))
+
+
+def run_eval(run: str, tr: ln.Trainer, cfg: AiConfig) -> None:
+    t0 = time.time()
+    ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)
+    log_line(run, {"stage": "eval", "update": tr.updates, "seconds": round(time.time() - t0, 1), **ev})
+    write_report(run)
 
 
 def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> None:
@@ -205,6 +271,8 @@ def main(argv: list[str] | None = None) -> None:
                 and tr.updates < args.updates
             ):
                 log_line(args.run, rebuild(tr))
+            if tr.updates == 0:  # 学習を始める前の評価（比べる基準）
+                run_eval(args.run, tr, cfg)
             while tr.updates < args.updates:
                 row = tr.update()
                 lock.touch()
@@ -212,11 +280,7 @@ def main(argv: list[str] | None = None) -> None:
                 if cfg.max_memory_gb > 0 and memory.total_gb(row) > cfg.max_memory_gb:  # 保存は update の中で済んでいる
                     raise SystemExit(f"メモリが上限（{cfg.max_memory_gb} GB）を超えた")
                 if tr.updates % cfg.learn_eval_every == 0:
-                    t0 = time.time()
-                    ev = ln.evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)
-                    log_line(
-                        args.run, {"stage": "eval", "update": tr.updates, "seconds": round(time.time() - t0, 1), **ev}
-                    )
+                    run_eval(args.run, tr, cfg)
                 if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
                     log_line(args.run, rebuild(tr))
     except LockedError as e:

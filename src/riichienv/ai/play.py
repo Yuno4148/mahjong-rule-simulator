@@ -26,6 +26,7 @@ import numpy as np
 from riichienv import ActionType, RiichiEnv
 
 from . import agent as ag
+from . import nets
 from .analysis import AnalysisModel
 from .inputs import Scene, scene_of
 from .payoff import game_length, payoff
@@ -106,6 +107,33 @@ class Result:
     draws: int = 0  # 流局（途中流局を含む）の局の数
     high_start: bool = False  # 始まりの点数状況を指定した卓か
     goals: list[int] = field(default_factory=lambda: [0, 0, 0])  # learner の取りに行くものの数
+    # learner の、押し引きの決定と行動の食い違い（`mismatch`）：[失点しないことを選んだ場面の数, そのうち
+    # 3人全員に安全な牌があるのに安全でない牌を切った数, 許容0（絶対に打たない）を選んだ相手の数,
+    # そのうちその相手に安全な牌があるのにその相手に安全でない牌を切った数]
+    mismatch: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+
+
+DANGER = nets._at("cand", "danger")  # 候補の、切る牌の相手3人ごとの危険（3 × 5。すべて0なら、その相手に安全）
+
+
+def mismatch(scene, c: ag.Choice) -> list[int]:
+    """押し引きの決定と、選んだ行動の食い違い（`Result.mismatch` の並び）。切る牌のない場面は数えない。"""
+    cand = scene.cand.astype(np.float32)
+    discards = cand[:, nets.CAND_DISCARD : nets.CAND_DISCARD + 34].sum(1) > 0.5
+    out = [0, 0, 0, 0]
+    if not discards[c.action]:
+        return out
+    danger = cand[:, DANGER : DANGER + 15].reshape(-1, 3, 5).sum(-1) > 0  # (C, 3) その相手に安全でない
+    if c.goal == 2:
+        out[0] = 1
+        safe_all = discards & ~danger.any(1)
+        out[1] = int(safe_all.any() and danger[c.action].any())
+    for o in range(3):
+        if int(c.tol[o]) == 0:
+            out[2] += 1
+            safe_o = discards & ~danger[:, o]
+            out[3] += int(safe_o.any() and danger[c.action, o])
+    return out
 
 
 class _Table:
@@ -319,6 +347,8 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                     t.pending[pid] = (second, t.tick)
                 if pid == t.spec.learner:
                     t.result.goals[c.goal] += 1
+                    for j, v in enumerate(mismatch(scene, c)):
+                        t.result.mismatch[j] += v
                 if kind == LATEST and keep:
                     t.steps[pid].append(Step(scene, g, c))
                 if t.rec:

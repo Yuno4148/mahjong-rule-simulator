@@ -9,12 +9,18 @@
   - ロンされたときの点数の段（ロンできる牌だけ。自分がツモった後の場面は一発を含め、他家が捨てた後の場面は含めない）
   - ツモられたときの点数の段（待ちの牌ごとのツモの段を、山に残っている枚数で重み付けした分布）
   - 手の中の濃淡（相手3人の手牌の、種類ごとの枚数と「それ以外」）
-  - 押し引きの様子（その相手の、この後の最初の打牌で、向聴数が増えたか。3人全員に安全な牌を切ったか。
-    リーチしている相手と、次の打牌がない相手は学ばない。安全な牌を切ったかは、その相手の手に、安全な牌と
-    そうでない牌の両方があったときだけ学ぶ）
+  - 押し引きの様子（その相手の、この後の最初の打牌で、降りたか＝向聴数が増え、かつ3人全員に安全な牌を
+    切ったか。3人全員に安全な牌を切ったか。リーチしている相手と、次の打牌がない相手は学ばない。安全な牌を
+    切ったかは、その相手の手に、安全な牌とそうでない牌の両方があったときだけ学ぶ。降りたかは、切った牌が
+    安全かが分かるときだけ学ぶ）
 - 手の進行の読み（モデルで打った席の、選んだ候補だけ。確率どおりに選んだ対局の記録だけを使う）：
-  テンパイまでの進み、鳴く回数、リーチするか、最初のテンパイの形、局の終わり方、途中で降りたか、アガった巡目、
-  アガったときの点数の段。役は、本体の記録に役が残らないので、まだ学ばない（損失をかけない）。
+  テンパイまでの進み、鳴く回数、リーチするか、最初のテンパイの形、局の終わり方、途中で降りたか（向聴数が増え、
+  かつ3人全員に安全な牌を切った打牌があったか）、アガった巡目、アガったときの点数の段、アガったときの役
+  （本体の `win_log`。アガった場面だけ学ぶ）。
+
+あわせて、高い手が要る局の始まりを集める（`high_starts`）：記録の局の始まりの点数状況と席の組で、条件計算機の
+一覧で、その席がその局にアガって順位を1つでも上げられ、それに満貫以上が要る（満貫未満のアガリでは、どの相手から
+のロン・ツモでも順位が上がらない）もの。学習の対局の一部を、ここから始める（learn.py）。
 
 データは、`RUN/reads/` に、対局のまとまりごとのファイル（pickle）で置く。記録が増えていなければ作り直さない。
 学習用と確かめ用は、対局の単位で分ける。
@@ -35,18 +41,21 @@ import numpy as np
 import torch
 from torch import nn
 
-from riichienv import ActionType
+from riichienv import ActionType, GameRule
+from riichienv import _riichienv as core
 
 from . import memory, nets
 from .agent import Brain
+from .analysis import GAME_MODES
 from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
 from .inputs import PASS, RIICHI, Scene, batch, fill, scene_of
+from .payoff import game_length
 from .record import read_records, replay
 
 WINS = (ActionType.TSUMO, ActionType.RON)
 CALLS = (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
-DATA_VERSION = 1
+DATA_VERSION = 2
 
 
 def _key(a) -> tuple:
@@ -121,6 +130,7 @@ class Point:
     truth: Truth
     kyoku: int
     scenes: dict
+    wins: dict = None  # この歩でアガった席と役の番号（本体の win_log の増えた分）
 
 
 def _deciders(st, pending: set[int]) -> list[int]:
@@ -139,15 +149,26 @@ def _deciders(st, pending: set[int]) -> list[int]:
     return out
 
 
-def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict]:
-    """記録を再生して、歩ごとの判断する席と正解、局ごとの本体の記録、打牌ごとの安全（3人全員に安全な牌か）を返す。"""
+def _new_wins(env, seen: int) -> dict[int, list[int]]:
+    """本体の win_log の、`seen` 件目より後（席 → 役の番号）。"""
+    return {int(seat): [int(y) for y in yaku] for seat, yaku in env.win_log[seen:]}
+
+
+def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict, list[dict]]:
+    """記録を再生して、歩ごとの判断する席と正解、局ごとの本体の記録、打牌ごとの安全（3人全員に安全な牌か）、
+    局の始まりの点数状況（本体の reset の引数）を返す。"""
     points: list[Point] = []
     kyoku_events: list[list[dict]] = []
+    starts_at: list[dict] = []
     safe: dict[tuple[int, int, int], bool] = {}
     kyoku, pos, env = -1, 0, None
     pending: set[int] = set()
+    seen_wins = 0
     for st in replay(record):
         env = st.env
+        if len(env.win_log) > seen_wins and points:  # 前の歩でアガった
+            points[-1].wins = _new_wins(env, seen_wins)
+            seen_wins = len(env.win_log)
         log = env.mjai_log
         starts = [i for i, e in enumerate(log) if e["type"] == "start_kyoku"]
         if len(starts) - 1 != kyoku:
@@ -155,6 +176,15 @@ def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict]:
                 kyoku_events.append(log[pos : starts[-1]])
             kyoku = len(starts) - 1
             pos = starts[-1]
+            starts_at.append(
+                {
+                    "oya": int(env.oya),
+                    "round_wind": int(env.round_wind),
+                    "scores": [int(v) for v in env.scores()],
+                    "honba": int(env.honba),
+                    "kyotaku": int(env.riichi_sticks),
+                }
+            )
         o = next(iter(st.obs.values()), None)
         if o is not None:
             nth = [0, 0, 0, 0]
@@ -162,10 +192,36 @@ def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict]:
                 seat, danger = r[0], r[4]
                 safe[(kyoku, seat, nth[seat])] = not any(any(c) for c in danger)
                 nth[seat] += 1
-        points.append(Point(st.index, _deciders(st, pending), dict(st.actions), Truth.of(env), kyoku, {}))
+        points.append(Point(st.index, _deciders(st, pending), dict(st.actions), Truth.of(env), kyoku, {}, {}))
     if env is not None:
         kyoku_events.append(env.mjai_log[pos:])
-    return points, kyoku_events, safe
+        if len(env.win_log) > seen_wins and points:
+            points[-1].wins = _new_wins(env, seen_wins)
+    return points, kyoku_events, safe, starts_at
+
+
+def high_starts(record: dict, starts_at: list[dict]) -> list[dict]:
+    """記録の局の始まりのうち、高い手が要るもの（席ごと）：その席がその局にアガって順位を1つでも上げられ、
+    満貫未満のアガリ（どの相手からのロンでも、ツモでも）では順位が上がらないもの。"""
+    rule = GameRule.preset(record["rule"])
+    length = GAME_MODES[game_length(record["game_mode"])]
+    out = []
+    for start in starts_at:
+        c = core.ai_conditions(
+            start["scores"], start["oya"], start["round_wind"], start["honba"], start["kyotaku"], length, rule
+        )
+        cols = {n: i for i, n in enumerate(c["columns"])}
+        t = np.frombuffer(c["table"], "<i4").reshape(c["rows"], len(cols))
+        for seat in range(4):
+            now = int(c["current_ranks"][seat])
+            if now == 1:
+                continue
+            mine = t[(t[:, cols["kind"]] == 0) & (t[:, cols["winner"]] == seat)]
+            up = mine[:, cols[f"rank{seat}"]] < now
+            mangan = mine[:, cols["fu"]] == 0  # 満貫以上の段は、符を持たない
+            if up.any() and not (up & ~mangan).any():
+                out.append({"game_mode": record["game_mode"], "seat": seat, "start": start})
+    return out
 
 
 def _fill_scenes(record: dict, points: list[Point], want: set[tuple[int, int]], draw_max_shanten) -> None:
@@ -203,7 +259,7 @@ def _chosen(info: dict, act, later) -> int | None:
 
 def game_samples(record: dict, opp_cap: int, prog_cap: int, rng: np.random.Generator, draw_max_shanten=None):
     """記録1件から、相手の読みと手の進行の読みのデータを作る。場面は、使うものだけを作る。"""
-    points, kyoku_events, safe = _replay_points(record)
+    points, kyoku_events, safe, starts_at = _replay_points(record)
     discards = _next_discards(points)
     seats_of = {k["step"]: k["seats"] for k in record["kyokus"]}
     kyoku_starts = sorted(seats_of)
@@ -228,10 +284,16 @@ def game_samples(record: dict, opp_cap: int, prog_cap: int, rng: np.random.Gener
             if (i, me) in opp_pick:
                 opp_out.append(_opp_sample(scene, p, points, discards, safe, me, i))
             if (i, me) in prog_pick:
-                s = _prog_sample(scene, info, p, points, discards, me, i, kyoku_last[p.kyoku], events, record)
+                s = _prog_sample(scene, info, p, points, discards, safe, me, i, kyoku_last[p.kyoku], events, record)
                 if s is not None:
                     prog_out.append(s)
-    return opp_out, prog_out
+    return opp_out, prog_out, high_starts(record, starts_at)
+
+
+def _nth(discards, points, seat: int, step: int) -> int:
+    """席 `seat` の、歩 `step` の打牌が、その局の何枚目の打牌か（0から）。"""
+    kyoku = points[step].kyoku
+    return sum(1 for d in discards[seat] if d[0] < step and points[d[0]].kyoku == kyoku)
 
 
 def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dict:
@@ -263,13 +325,12 @@ def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dic
         if nxt is None:
             continue
         step, before, after = nxt
-        push[j, 0] = float(after > before)
-        push_mask[j, 0] = True
         q = points[step]
-        if q.truth.safe[o] > 0 and q.truth.unsafe[o] > 0:
-            nth = sum(1 for d in discards[o] if d[0] < step and points[d[0]].kyoku == q.kyoku)
-            known = safe.get((q.kyoku, o, nth))
-            if known is not None:
+        known = safe.get((q.kyoku, o, _nth(discards, points, o, step)))
+        if known is not None:  # 降りた：向聴数が増え、かつ3人全員に安全な牌を切った
+            push[j, 0] = float(after > before and known)
+            push_mask[j, 0] = True
+            if q.truth.safe[o] > 0 and q.truth.unsafe[o] > 0:
                 push[j, 1] = float(known)
                 push_mask[j, 1] = True
     return {
@@ -285,7 +346,7 @@ def _opp_sample(scene, p: Point, points, discards, safe, me: int, i: int) -> dic
     }
 
 
-def _prog_sample(scene, info, p: Point, points, discards, me, i, last, events, record) -> dict | None:
+def _prog_sample(scene, info, p: Point, points, discards, safe, me, i, last, events, record) -> dict | None:
     act = p.actions[me]
     later = None
     if act.action_type in (ActionType.RIICHI, ActionType.CHI, ActionType.PON):
@@ -304,11 +365,18 @@ def _prog_sample(scene, info, p: Point, points, discards, me, i, last, events, r
         (a := q.actions.get(me)) is not None and a.action_type == ActionType.RIICHI for q in points[i : last + 1]
     )
     end = _end_kind(events, me, int(points[last].truth.shanten[me]) == 0)
-    folded = any(d[2] > d[1] for d in mine)
+    folded = any(d[2] > d[1] and safe.get((p.kyoku, me, _nth(discards, points, me, d[0]))) is True for d in mine)
     win_turn, win_tier = -1, -1
+    yaku = np.zeros(nets.YAKU, np.float32)
+    won = False
     for n, q in enumerate(points[i : last + 1]):
         a = q.actions.get(me)
         if a is not None and a.action_type in WINS:
+            if q.wins and me in q.wins:
+                won = True
+                for y in q.wins[me]:
+                    if 0 <= y < nets.YAKU:
+                        yaku[y] = 1.0
             win_turn = nets.turn_bin(sum(1 for d in mine if d[0] < i + n))
             k = (a.tile // 4) if a.tile is not None else None
             if a.action_type == ActionType.RON and k is not None:
@@ -339,6 +407,8 @@ def _prog_sample(scene, info, p: Point, points, discards, me, i, last, events, r
         "folded": float(folded),
         "win_turn": win_turn,
         "win_tier": min(win_tier, nets.TIERS - 1) if win_tier >= 0 else -1,
+        "yaku": yaku,
+        "yaku_mask": float(won),
     }
 
 
@@ -387,6 +457,7 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
     rng = np.random.default_rng(cfg.reads_seed)
     shard, n_shard, games = {"opp": [], "prog": [], "games": []}, 0, 0
     val_games = 0
+    found: list[dict] = []
 
     def flush():
         nonlocal shard, n_shard
@@ -402,7 +473,8 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
         val = np.random.default_rng([cfg.reads_seed, rec["seed"]]).random() < cfg.reads_val_ratio
         val_games += int(val)
         dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
-        opp, prog = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
+        opp, prog, highs = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
+        found += highs
         for s in opp:
             s["val"] = val
         for s in prog:
@@ -416,9 +488,16 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
             if games % 50 == 0:
                 log(f"読みのデータ：{games}/{total} 対局")
     flush()
-    meta = {**key, "games": games, "shards": n_shard, "val_games": val_games}
+    with open(high_starts_path(run), "w") as f:
+        json.dump(found, f)
+    meta = {**key, "games": games, "shards": n_shard, "val_games": val_games, "high_starts": len(found)}
     json.dump(meta, open(meta_path, "w"))
     return meta
+
+
+def high_starts_path(run: str) -> str:
+    """高い手が要る局の始まりの一覧（学習の対局の一部を、ここから始める）。"""
+    return os.path.join(run, "high_starts.json")
 
 
 def reads_dir(run: str) -> str:
@@ -483,6 +562,7 @@ def prog_loss(out: dict, y: dict, c: torch.Tensor) -> tuple[torch.Tensor, dict]:
         "folded": _bce(pick(out["folded"]), y["folded"], torch.ones_like(y["folded"])),
         "win_turn": _ce(pick(out["win_turn"]), y["win_turn"]),
         "win_tier": _ce(pick(out["win_tier"]), y["win_tier"]),
+        "yaku": _bce(pick(out["yaku"]), y["yaku"], y["yaku_mask"].unsqueeze(-1).expand_as(y["yaku"])),
     }
     loss = sum(parts.values())
     return loss, {k: float(v.detach()) for k, v in parts.items()}
@@ -510,8 +590,9 @@ def opp_targets(samples, device) -> dict:
 def prog_targets(samples, device) -> dict:
     ints = ("tenpai_turn", "calls", "good", "wait_kinds", "end", "win_turn", "win_tier")
     y = {k: torch.tensor([s[k] for s in samples], dtype=torch.int64) for k in ints}
-    for k in ("riichi", "folded"):
+    for k in ("riichi", "folded", "yaku_mask"):
         y[k] = torch.tensor([s[k] for s in samples], dtype=torch.float32)
+    y["yaku"] = _stack(samples, "yaku", np.float32)
     return {k: v.to(device) for k, v in y.items()}
 
 
@@ -563,10 +644,7 @@ def _loss_of(brain, part, b, device, w):
 def _reads_input(brain, x):
     with torch.no_grad():
         opp = brain.opp(x)
-        pe, kw = nets.opponent_extras(opp)
-        x2 = dict(x)
-        x2["players"] = torch.cat([x["players"], pe], -1)
-        x2["cand"] = torch.cat([x["cand"], nets.cand_wait_read(x, kw)], -1)
+        x2 = nets.read_inputs(x, opp)
     return x2, opp, None
 
 

@@ -95,14 +95,15 @@ class Brain(nn.Module):
 
     @torch.no_grad()
     def reads(self, x: dict[str, Tensor]) -> tuple[dict[str, Tensor], dict, dict]:
-        """読み（相手の読み・手の進行）。読みの値を足した入力 `x2` と、2つの網の出力。勾配は流さない。"""
+        """読み（相手の読み・手の進行）。読みの値をすべて足した入力 `x2` と、2つの網の出力。勾配は流さない。
+
+        `x2` は、相手の読みの値（各者・牌の種類・候補）と、手の進行の読みの値（候補）を足したもの。押し引き・行動・
+        価値の網は、これを受け取る。"""
         opp = self.opp(x)
-        players_extra, kind_wait = nets.opponent_extras(opp)
-        cand_extra = nets.cand_wait_read(x, kind_wait)
-        x2 = dict(x)
-        x2["players"] = torch.cat([x["players"], players_extra], -1)
-        x2["cand"] = torch.cat([x["cand"], cand_extra], -1)
-        progress = self.progress(x2)
+        x1 = nets.read_inputs(x, opp)
+        progress = self.progress(x1)
+        x2 = dict(x1)
+        x2["cand"] = torch.cat([x1["cand"], nets.progress_features(progress)], -1)
         return x2, opp, progress
 
     def decide_logits(self, x2: dict[str, Tensor]) -> dict[str, Tensor]:
@@ -114,7 +115,7 @@ class Brain(nn.Module):
         """行動の網の、候補ごとの対数の確率。点数状況は外し、決定を候補と突き合わせた値を足す。"""
         xa = without(x2, SITUATION_DROP)
         cmp = nets.compare(x2, opp, progress, goal, tol, floor)
-        xa["cand"] = torch.cat([xa["cand"], cmp, nets.progress_summary(progress)], -1)
+        xa["cand"] = torch.cat([xa["cand"], cmp], -1)
         logits = self.action(xa)
         return torch.log_softmax(logits, -1)
 

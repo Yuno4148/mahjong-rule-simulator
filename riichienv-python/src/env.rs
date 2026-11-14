@@ -635,6 +635,12 @@ impl RiichiEnv {
         }
     }
 
+    /// Every win of the game so far: (seat, yaku ids). Not cleared at the start of the next round.
+    #[getter]
+    pub fn get_win_log(&self) -> Vec<(u8, Vec<u32>)> {
+        with_variant!(self, |s| s.win_log.clone())
+    }
+
     #[getter]
     pub fn get_win_results(&self) -> HashMap<u8, WinResult> {
         with_variant!(self, |s| s.win_results.clone())

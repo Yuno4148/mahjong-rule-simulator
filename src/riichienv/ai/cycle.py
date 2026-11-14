@@ -1,13 +1,16 @@
 """本番のモデルの学習の循環：最初の対局と読みのモデル → 押し引き・行動の学習 → 読みのモデルの作り直し → …。
 
+学習に入るものは、すべて、このモデル自身が打った対局の結果である（利用者の決定「外部から入れるな」。2026-11-14）。
+ほかの打ち手（第1段階のモデル、全ツッパの機械）の牌譜は使わない。全ツッパの機械は、評価の相手にだけ使う。
+
 1. 最初（RUN/brain.pt がないとき）：
-   1. 第1段階のモデル（`--stage1`。entall_e03 の checkpoint.pt）と全ツッパの機械を混ぜた卓で、東風戦と半荘戦の
-      牌譜を作る（make_records.py。`--boot-east`・`--boot-half` 局）。
+   1. まだ何も学んでいない本番のモデル（重みは乱数のまま）が、4席とも同じモデルの卓で、東風戦と半荘戦の牌譜を
+      作る（`--boot-east`・`--boot-half` 局。局の分析モデルも、まだ学んでいないものを使う）。
    2. 局の分析モデルを学ばせる（analysis.py）。
-   3. 読みのモデル（相手の読み → 手の進行の読み）を学ばせる（reads.py）。押し引き・行動・価値の網は、学んでいない
-      状態で brain.pt に入る。
+   3. 読みのモデル（相手の読み → 手の進行の読み）を学ばせる（reads.py）。押し引き・行動・価値の網は、牌譜を
+      打ったときの重みのまま brain.pt に入る。
 2. 押し引き・行動・価値の網を学ばせる（learn.py の更新を `--updates` 回）。`cycle_rebuild_every` 回ごとに：
-   1. 最新の打ち手で、牌譜を `cycle_record_games` 局作る（確率どおりに選ぶ。卓の構成は make_records.py と同じ決め方）。
+   1. 最新の打ち手で、牌譜を `cycle_record_games` 局作る（確率どおりに選ぶ。4席とも最新の打ち手）。
    2. 局の分析モデルと、読みのモデルを、前の重みから続けて作り直す（読みは、新しい記録 `reads_recent_games` 局から）。
    3. 価値の網だけを、価値の当たり具合が戻るまで学ばせる（上限 `cycle_value_warmup_max` 回）。
 3. 学習を始める前（更新0回）と、`learn_eval_every` 回ごとに、評価（学ぶ側1人と全ツッパの機械3人。
@@ -16,7 +19,7 @@
 表示：記録の1行（JSON）のほかに、更新ごと・評価ごとに短い1行を出す。評価のたびに、それまでの評価を並べた比べる表を
 RUN/report.txt に書く。
 
-    python -m riichienv.ai.cycle --run RUN --updates N [--stage1 CKPT --boot-east E --boot-half H] [設定 --名前 値]
+    python -m riichienv.ai.cycle --run RUN --updates N [--boot-east E --boot-half H] [設定 --名前 値]
 
 止めたあとは、同じコマンドで続きから回る（learn.pt から）。
 """
@@ -40,12 +43,12 @@ from . import memory
 from . import play as pl
 from . import reads as rd
 from .agent import Brain
-from .checkpoint import load_player, resolve_device
+from .checkpoint import resolve_device
 from .config import REC_HALF_OFFSET, AiConfig, add_config_arguments, config_from_args
 from .lock import EXIT_LOCKED, LockedError, RunLock, add_lock_argument
-from .make_records import make_records, recorded_seeds
+from .make_records import recorded_seeds
 from .record import RecordWriter
-from .seating import LATEST, MACHINE
+from .seating import LATEST
 
 CYCLE_SEED_OFFSET = 200_000_000  # 循環の牌譜の山（牌譜を作る対局の山の範囲の中の、東風戦・半荘戦と重ならない所）
 
@@ -139,18 +142,39 @@ def run_eval(run: str, tr: ln.Trainer, cfg: AiConfig) -> None:
     write_report(run)
 
 
-def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> None:
-    """最初の牌譜（第1段階のモデル）・局の分析モデル・読みのモデルを作る。"""
-    s1cfg, models, normalizer, device, _ = load_player(stage1, None)
-    rec_cfg = AiConfig(
-        **{
-            **asdict(s1cfg),
-            **{k: getattr(cfg, k) for k in ("rec_seed", "rec_solo_ratio", "rec_machine_prob", "n_envs")},
-        }
+def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes: list[str]) -> int:
+    """このモデル自身で牌譜を作る（4席とも同じ打ち手。確率どおりに選ぶ）。`modes` は対局ごとの長さ。"""
+    folder = os.path.join(run, "records")
+    done = recorded_seeds(folder)
+    base = cfg.rec_seed + CYCLE_SEED_OFFSET
+    start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
+    kinds = (LATEST,) * 4
+    specs = [pl.TableSpec(base + start + i, mode, (start + i) % 4, lambda _k: kinds) for i, mode in enumerate(modes)]
+    writer = RecordWriter(folder, cfg.record_games_per_file)
+    dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
+    pl.play(
+        specs,
+        {LATEST: brain},
+        analysis,
+        cfg.rule,
+        device,
+        cfg.n_envs,
+        keep=False,
+        recorder=writer,
+        draw_max_shanten=dms,
     )
+    return len(modes)
+
+
+def bootstrap(run: str, cfg: AiConfig, east: int, half: int) -> None:
+    """最初の牌譜（まだ学んでいない、このモデル自身の対局）・局の分析モデル・読みのモデルを作る。"""
+    device = resolve_device(cfg.device)
+    torch.manual_seed(cfg.seed)
+    brain = Brain(cfg.brain_width, cfg.brain_layers).to(device).eval()
+    untrained = an.AnalysisModel(cfg.analysis_hidden, cfg.analysis_layers).to(device).eval()
     t0 = time.time()
-    played = make_records(models, rec_cfg, normalizer, device, run, east, half)
-    log_line(run, {"stage": "boot_records", "seconds": round(time.time() - t0, 1), **played})
+    self_records(run, cfg, brain, untrained, device, ["4p-east"] * east + ["4p-half"] * half)
+    log_line(run, {"stage": "boot_records", "seconds": round(time.time() - t0, 1), "east": east, "half": half})
     t0 = time.time()
     result = an.build_analysis(run, cfg)
     log_line(
@@ -163,11 +187,10 @@ def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> Non
             "round_rms": result.get("round_rms"),
         },
     )
-    brain = Brain(cfg.brain_width, cfg.brain_layers).to(resolve_device(cfg.device))
     t0 = time.time()
     meta = rd.build_data(run, cfg)
     t1 = time.time()
-    report = rd.fit_reads(brain, run, cfg, resolve_device(cfg.device))
+    report = rd.fit_reads(brain, run, cfg, device)
     rd.save_brain(os.path.join(run, "brain.pt"), brain, {"reads": report})
     log_line(
         run,
@@ -183,42 +206,13 @@ def bootstrap(run: str, cfg: AiConfig, stage1: str, east: int, half: int) -> Non
     )
 
 
-def brain_records(tr: ln.Trainer, games: int) -> int:
-    """最新の打ち手で牌譜を作る（確率どおりに選ぶ）。卓の構成は、牌譜を作るコマンドと同じ決め方。"""
-    cfg = tr.cfg
-    folder = os.path.join(tr.run, "records")
-    done = recorded_seeds(folder)
-    base = cfg.rec_seed + CYCLE_SEED_OFFSET
-    start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
-    specs = []
-    for i in range(start, start + games):
-        rng = np.random.default_rng([cfg.rec_seed, base + i])
-        learner = i % 4
-        solo = rng.random() < cfg.rec_solo_ratio
-        machine = rng.random(4) < cfg.rec_machine_prob
-        kinds = tuple(LATEST if s == learner or not (solo or machine[s]) else MACHINE for s in range(4))
-        mode = "4p-east" if rng.random() < 0.5 else "4p-half"
-        specs.append(pl.TableSpec(base + i, mode, learner, lambda _k, kinds=kinds: kinds))
-    writer = RecordWriter(folder, cfg.record_games_per_file)
-    pl.play(
-        specs,
-        {LATEST: tr.brain},
-        tr.analysis,
-        cfg.rule,
-        tr.device,
-        cfg.n_envs,
-        keep=False,
-        recorder=writer,
-        draw_max_shanten=tr.draw_max_shanten(),
-    )
-    return games
-
-
 def rebuild(tr: ln.Trainer) -> dict:
     """読みのモデル（局の分析・相手の読み・手の進行）を、新しい牌譜で前の重みから作り直し、価値を合わせ直す。"""
     cfg = tr.cfg
     t0 = time.time()
-    brain_records(tr, cfg.cycle_record_games)
+    rng = np.random.default_rng([cfg.rec_seed, tr.updates])
+    modes = ["4p-east" if rng.random() < 0.5 else "4p-half" for _ in range(cfg.cycle_record_games)]
+    self_records(tr.run, cfg, tr.brain, tr.analysis, tr.device, modes)
     result = an.build_analysis(tr.run, cfg, resume=True)
     tr.analysis, _ = an.load_analysis(os.path.join(tr.run, "analysis.pt"), tr.device)
     rd.build_data(tr.run, cfg, max_games=cfg.reads_recent_games, recent=True)
@@ -247,7 +241,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--updates", type=int, required=True, help="押し引き・行動の学習の更新の回数（これまでの分を含む合計）"
     )
-    parser.add_argument("--stage1", help="最初の牌譜を作る、第1段階のモデルの保存（checkpoint.pt）")
     parser.add_argument("--boot-east", type=int, default=2000)
     parser.add_argument("--boot-half", type=int, default=2000)
     add_config_arguments(parser)
@@ -269,9 +262,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         with RunLock(args.run, cfg.lock_timeout_min, args.take_over) as lock:
             if not os.path.exists(os.path.join(args.run, "brain.pt")):
-                if not args.stage1:
-                    raise SystemExit("RUN/brain.pt がないので、--stage1 で第1段階のモデルを渡す")
-                bootstrap(args.run, cfg, args.stage1, args.boot_east, args.boot_half)
+                bootstrap(args.run, cfg, args.boot_east, args.boot_half)
             tr = ln.Trainer(args.run, cfg, resume=True)
             # 作り直しの途中で切れていたら、先に作り直す
             if (

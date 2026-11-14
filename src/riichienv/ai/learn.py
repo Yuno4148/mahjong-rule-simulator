@@ -14,7 +14,8 @@
 3. PPO：押し引きの決定（取りに行くもの・相手ごとの放銃の許容・高打点の下限）と行動は、確率の比を別々に持ち、
    場面の有利さを共有する。価値の見積もりは1つ（別の網）。迷いを残す項は、決定と行動で重みを分ける。
    規則で決まる場面（`rule_targets`）では、押し引きの正解の損失を足す。
-   方策の動き（対局のときの確率と、いまの確率の差の平均）は、各ミニバッチの重みを動かす前に測る。
+   方策の動き（確率の比 r について (r − 1) − log r の平均。負にならない。決定の分と行動の分を足す）は、
+   各ミニバッチの重みを動かす前に測る。
    `learn_target_kl` を超えたら、その更新の残りは価値だけを学ぶ（押し引き・行動の網には勾配を作らないので、
    Adam の勢いでも動かない）。
 
@@ -520,11 +521,18 @@ def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: 
         "ent_floor": f(ent_floor),
         "ent_action": f(ent_a),
         "rule": f(rule),
-        "kl_action": f((old_a - new_a).sum() / n),
-        "kl_decide": f((old_d - new_d).sum() / n),
+        "kl_action": f(_moved(new_a - old_a).sum() / n),
+        "kl_decide": f(_moved(new_d - old_d).sum() / n),
         "kl_abs_action": f((old_a - new_a).abs().sum() / n),
         "kl_abs_decide": f((old_d - new_d).abs().sum() / n),
     }
+
+
+def _moved(log_ratio: torch.Tensor) -> torch.Tensor:
+    """方策の動いた量（場面ごと）：確率の比 r＝exp(log_ratio) について (r − 1) − log r。負にならない
+    （設計書9章の測り方）。平均すると、対局のときの確率から、いまの確率への動きの見積もりになる。"""
+    lr = log_ratio.detach()
+    return torch.expm1(lr) - lr
 
 
 def chunk_size(cfg: AiConfig) -> int:

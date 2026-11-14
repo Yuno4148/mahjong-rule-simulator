@@ -454,3 +454,31 @@ def test_generations_survive_a_stop_before_saving(tmp_path):
     tr.gens = [40, 60]
     ln.Trainer.prune_generations(tr)
     assert sorted(os.listdir(os.path.join(run, "gens"))) == ["gen_00020 (1).pt", "gen_00040.pt", "gen_00060.pt"]
+
+
+def test_chunked_ppo_matches_one_pass(played):
+    # ミニバッチを小分けに通して勾配を足しても、重みを動かす直前の勾配と記録の値は、1回で通すときと同じ
+    brain0, steps = played
+    steps = steps[:40]
+    rng = np.random.default_rng(0)
+    adv, ret = rng.standard_normal(len(steps)).astype(np.float32), rng.standard_normal(len(steps)).astype(np.float32)
+    results = []
+    for chunk in (0, 7):
+        brain = ag.Brain(32, 1)
+        brain.load_state_dict(brain0.state_dict())
+        grads = []
+        opt = SimpleNamespace(
+            zero_grad=lambda b=brain, **_: b.zero_grad(set_to_none=True),
+            step=lambda b=brain, g=grads: g.append(
+                {k: p.grad.clone() for k, p in b.named_parameters() if p.grad is not None}
+            ),
+        )
+        cfg = AiConfig(learn_minibatch=32, learn_chunk=chunk, learn_epochs=1)
+        tr = SimpleNamespace(cfg=cfg, device=torch.device("cpu"), brain=brain, opt=opt, updates=0)
+        stats = ln.Trainer.ppo(tr, steps, adv, ret)
+        results.append((grads, stats))
+    (g0, s0), (g1, s1) = results
+    assert len(g0) == len(g1) == 2
+    for a, b in zip(g0, g1):
+        assert a.keys() == b.keys() and all(torch.allclose(a[k], b[k], atol=1e-5) for k in a)
+    assert all(s0[k] == pytest.approx(s1[k], rel=1e-4, abs=1e-6) for k in s0)

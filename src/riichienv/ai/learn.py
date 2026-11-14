@@ -260,7 +260,6 @@ class Trainer:
 
     def ppo(self, steps, adv, ret) -> dict:  # noqa: PLR0915  PPO の1回の流れを1か所で読めるようにする
         cfg = self.cfg
-        dev = self.device
         self.brain.train()
         self.brain.opp.eval()
         self.brain.progress.eval()
@@ -272,75 +271,41 @@ class Trainer:
         parts = {k: list(getattr(self.brain, k).parameters()) for k in POLICY_PARTS}
         for _ in range(cfg.learn_epochs):
             order = rng.permutation(len(steps))
-            # ミニバッチを1回で逆伝播する（M1 8GB の MPS には入らない見込み。config.py の learn_minibatch の注を参照）
             for i in range(0, len(order), cfg.learn_minibatch):
                 idx = order[i : i + cfg.learn_minibatch]
-                mb = [steps[j] for j in idx]
-                n = len(mb)  # MPS では端数のミニバッチを写しで埋め（形を1種類にする）、網の出力を n 行に切る
-                full = fill(mb, dev, cfg.learn_minibatch)
-                x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], dev)
-                x2, opp, progress = self.brain.reads(x)
-                goal = torch.tensor([s.choice.goal for s in full], device=dev)
-                tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(dev)
-                floor = torch.tensor([s.choice.floor for s in full], device=dev)
-                action = torch.tensor([s.choice.action for s in mb], device=dev)
-                old_d = torch.tensor([s.choice.logp_decide for s in mb], device=dev)
-                old_a = torch.tensor([s.choice.logp_action for s in mb], device=dev)
-                a = torch.from_numpy(adv[idx]).to(dev)
-                rt = torch.from_numpy(ret[idx]).to(dev)
-                la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)[:n]
-                goal, tol, floor = goal[:n], tol[:n], floor[:n]
-                d = {k: v[:n] for k, v in self.brain.decide_logits(x2).items()}
-                new_d = (
-                    d["goal"].gather(-1, goal[:, None])[:, 0]
-                    + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
-                    + d["floor"].gather(-1, floor[:, None])[:, 0]
-                )
-                new_a = la.gather(-1, action[:, None])[:, 0]
-                value = self.brain.value_of(x2)[:n]
-                loss_pi = 0.0
-                for new, old in ((new_d, old_d), (new_a, old_a)):
-                    ratio = torch.exp(new - old)
-                    clipped = torch.clamp(ratio, 1 - cfg.learn_clip, 1 + cfg.learn_clip)
-                    loss_pi = loss_pi - torch.min(ratio * a, clipped * a).mean()
-                ent = lambda lp: -(lp.exp() * lp).sum(-1)  # noqa: E731
-                ent_goal, ent_tol, ent_floor = ent(d["goal"]).mean(), ent(d["tol"]).mean(), ent(d["floor"]).mean()
-                ent_d = ent_goal + ent_tol + ent_floor
-                valid = x["cand_mask"][:n]
-                ent_a = (-(la.exp() * la.masked_fill(~valid, 0)).sum(-1)).mean()
-                loss_v = ((value - rt) ** 2).mean()
-                # 規則で決まる場面の正解
-                tt = torch.from_numpy(np.stack([targets[j][0] for j in idx])).to(dev)
-                ft = torch.tensor([targets[j][1] for j in idx], device=dev)
-                rule = -_masked_mean(d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0], tt >= 0)
-                rule = rule - _masked_mean(d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0], ft >= 0)
+                n = len(idx)
+                tt = np.stack([targets[j][0] for j in idx])
+                ft = np.array([targets[j][1] for j in idx])
+                counts = (max(int((tt >= 0).sum()), 1), max(int((ft >= 0).sum()), 1))
+                # ミニバッチを小分け（learn_chunk 場面ずつ）に通し、勾配を足し合わせてから重みを1回動かす。
+                # 損失は小分けごとに「ミニバッチ全体の平均」への寄与にして足すので、勾配は1回で通すときと同じ
+                chunk = cfg.learn_chunk if cfg.learn_chunk > 0 else n
+                sums: dict[str, float] = {}
+                stopped_before = stop_policy
+                self.opt.zero_grad(set_to_none=True)
+                for c in range(0, n, chunk):
+                    part = _ppo_chunk(self, steps, idx[c : c + chunk], adv, ret, targets, n, counts, stopped_before)
+                    for k, v in part.items():
+                        sums[k] = sums.get(k, 0.0) + v
                 # 方策の動き：このミニバッチで重みを動かす前に測る（それまでの歩で動いた分）
-                kl_a = float((old_a - new_a).mean().detach())
-                kl_d = float((old_d - new_d).mean().detach())
+                kl_a, kl_d = sums["kl_action"], sums["kl_decide"]
                 kl = kl_a + kl_d
                 if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との食い違い（0 に近いはず）
-                    stats["kl0_action"] = [float((old_a - new_a).abs().mean().detach())]
-                    stats["kl0_decide"] = [float((old_d - new_d).abs().mean().detach())]
+                    stats["kl0_action"] = [sums["kl_abs_action"]]
+                    stats["kl0_decide"] = [sums["kl_abs_decide"]]
                 if kl > cfg.learn_target_kl and not stop_policy:
                     stop_policy = True
                     stats["stopped_at"] = [float(policy_steps)]
                     stats["kl_stop_action"] = [kl_a]
                     stats["kl_stop_decide"] = [kl_d]
-                if stop_policy:  # 価値だけ：押し引き・行動の網には勾配を作らない（Adam は勾配のない重みを動かさない）
-                    loss = cfg.learn_value_coef * loss_v
+                if stop_policy:
+                    # 価値だけ：押し引き・行動の網の勾配を捨てる（Adam は勾配のない重みを動かさない）。押し引き・行動の
+                    # 損失は、押し引き・行動の網だけに勾配を作り、価値の損失は価値の網だけに作る（読みは勾配を流さない）
+                    for k in ("push", "action"):
+                        for p in parts[k]:
+                            p.grad = None
                 else:
-                    loss = (
-                        loss_pi
-                        - cfg.learn_ent_decide * ent_d
-                        - cfg.learn_ent_action * ent_a
-                        + cfg.learn_value_coef * loss_v
-                        + cfg.learn_rule_coef * rule
-                    )
                     policy_steps += 1
-                if not torch.isfinite(loss):
-                    raise FloatingPointError("学習の損失が有限でない")
-                self.opt.zero_grad(set_to_none=True)
-                loss.backward()
                 for (
                     k,
                     ps,
@@ -351,19 +316,10 @@ class Trainer:
                     stats.setdefault(f"grad_{k}", []).append(float(torch.stack(g).norm()) if g else 0.0)
                 nn.utils.clip_grad_norm_([p for ps in parts.values() for p in ps], 1.0)
                 self.opt.step()
-                for k, v in (
-                    ("loss_pi", loss_pi),
-                    ("loss_v", loss_v),
-                    ("ent_decide", ent_d),
-                    ("ent_goal", ent_goal),
-                    ("ent_tol", ent_tol),
-                    ("ent_floor", ent_floor),
-                    ("ent_action", ent_a),
-                    ("rule", rule),
-                    ("rule_n", float((tt >= 0).sum() + (ft >= 0).sum())),
-                    ("kl", kl),
-                ):
-                    stats.setdefault(k, []).append(float(v.detach()) if torch.is_tensor(v) else float(v))
+                for k in ("loss_pi", "loss_v", "ent_decide", "ent_goal", "ent_tol", "ent_floor", "ent_action", "rule"):
+                    stats.setdefault(k, []).append(sums[k])
+                stats.setdefault("rule_n", []).append(float((tt >= 0).sum() + (ft >= 0).sum()))
+                stats.setdefault("kl", []).append(kl)
         out = {k: float(np.mean(v)) for k, v in stats.items()}
         out["policy_steps"] = float(policy_steps)
         out["kl_end"] = stats["kl"][-1] if stats.get("kl") else 0.0
@@ -436,15 +392,19 @@ class Trainer:
             out.append(self.value_ev(steps, ret))
             if out[-1] >= 0.9 * self.last_ev:
                 break
-            for i in range(0, len(steps), self.cfg.learn_minibatch):
-                mb = steps[i : i + self.cfg.learn_minibatch]
-                full = fill(mb, self.device, self.cfg.learn_minibatch)
-                x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], self.device)
-                x2, _, _ = self.brain.reads(x)
-                target = torch.from_numpy(ret[i : i + len(mb)]).to(self.device)
-                loss = ((self.brain.value_of(x2)[: len(mb)] - target) ** 2).mean()
+            size = self.cfg.learn_minibatch
+            chunk = self.cfg.learn_chunk if self.cfg.learn_chunk > 0 else size
+            for i in range(0, len(steps), size):
+                n = min(size, len(steps) - i)
                 opt.zero_grad()
-                loss.backward()
+                for c in range(i, i + n, chunk):  # 小分けに通して勾配を足す（PPO と同じ）
+                    mb = steps[c : min(c + chunk, i + n)]
+                    full = fill(mb, self.device, chunk)
+                    x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], self.device)
+                    x2, _, _ = self.brain.reads(x)
+                    target = torch.from_numpy(ret[c : c + len(mb)]).to(self.device)
+                    loss = ((self.brain.value_of(x2)[: len(mb)] - target) ** 2).sum() / n
+                    loss.backward()
                 opt.step()
         return out
 
@@ -483,6 +443,85 @@ class Trainer:
             m = re.fullmatch(r"gen_(\d+)\.pt", name)
             if m and int(m.group(1)) not in self.gens:
                 os.remove(os.path.join(folder, name))
+
+
+def _ppo_chunk(self, steps, idx, adv, ret, targets, n: int, counts, value_only: bool) -> dict:
+    """ミニバッチの小分け1つ：順に通して損失の勾配を足し（`backward`）、記録の値の寄与を返す。
+
+    どの値も「ミニバッチ全体（n 場面）の平均」への寄与（小分けの和 ÷ n。規則の正解は、ミニバッチ全体の正解の
+    ある場面の数 `counts` で割る）。`value_only` なら、価値の損失だけの勾配を作る（打ち切った後）。"""
+    cfg = self.cfg
+    dev = self.device
+    mb = [steps[j] for j in idx]
+    m = len(mb)  # MPS では端数を写しで埋め（形を1種類にする）、網の出力を m 行に切る
+    full = fill(mb, dev, cfg.learn_chunk if cfg.learn_chunk > 0 else cfg.learn_minibatch)
+    x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], dev)
+    x2, opp, progress = self.brain.reads(x)
+    goal = torch.tensor([s.choice.goal for s in full], device=dev)
+    tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(dev)
+    floor = torch.tensor([s.choice.floor for s in full], device=dev)
+    action = torch.tensor([s.choice.action for s in mb], device=dev)
+    old_d = torch.tensor([s.choice.logp_decide for s in mb], device=dev)
+    old_a = torch.tensor([s.choice.logp_action for s in mb], device=dev)
+    a = torch.from_numpy(adv[idx]).to(dev)
+    rt = torch.from_numpy(ret[idx]).to(dev)
+    la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)[:m]
+    goal, tol, floor = goal[:m], tol[:m], floor[:m]
+    d = {k: v[:m] for k, v in self.brain.decide_logits(x2).items()}
+    new_d = (
+        d["goal"].gather(-1, goal[:, None])[:, 0]
+        + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
+        + d["floor"].gather(-1, floor[:, None])[:, 0]
+    )
+    new_a = la.gather(-1, action[:, None])[:, 0]
+    value = self.brain.value_of(x2)[:m]
+    loss_pi = 0.0
+    for new, old in ((new_d, old_d), (new_a, old_a)):
+        ratio = torch.exp(new - old)
+        clipped = torch.clamp(ratio, 1 - cfg.learn_clip, 1 + cfg.learn_clip)
+        loss_pi = loss_pi - torch.min(ratio * a, clipped * a).sum() / n
+    ent = lambda lp: -(lp.exp() * lp).sum(-1)  # noqa: E731
+    ent_goal = ent(d["goal"]).sum() / n
+    ent_tol = ent(d["tol"]).mean(-1).sum() / n  # 相手3人の平均（1回で通すときの mean と同じ）
+    ent_floor = ent(d["floor"]).sum() / n
+    ent_d = ent_goal + ent_tol + ent_floor
+    valid = x["cand_mask"][:m]
+    ent_a = (-(la.exp() * la.masked_fill(~valid, 0)).sum(-1)).sum() / n
+    loss_v = ((value - rt) ** 2).sum() / n
+    # 規則で決まる場面の正解（ミニバッチ全体の、正解のある場面の数で割る）
+    tt = torch.from_numpy(np.stack([targets[j][0] for j in idx])).to(dev)
+    ft = torch.tensor([targets[j][1] for j in idx], device=dev)
+    tm, fm = (tt >= 0).float(), (ft >= 0).float()
+    rule = -(d["tol"].gather(-1, tt.clamp_min(0)[..., None])[..., 0] * tm).sum() / counts[0]
+    rule = rule - (d["floor"].gather(-1, ft.clamp_min(0)[:, None])[:, 0] * fm).sum() / counts[1]
+    if value_only:
+        loss = cfg.learn_value_coef * loss_v
+    else:
+        loss = (
+            loss_pi
+            - cfg.learn_ent_decide * ent_d
+            - cfg.learn_ent_action * ent_a
+            + cfg.learn_value_coef * loss_v
+            + cfg.learn_rule_coef * rule
+        )
+    if not torch.isfinite(loss):
+        raise FloatingPointError("学習の損失が有限でない")
+    loss.backward()
+    f = lambda v: float(v.detach()) if torch.is_tensor(v) else float(v)  # noqa: E731
+    return {
+        "loss_pi": f(loss_pi),
+        "loss_v": f(loss_v),
+        "ent_decide": f(ent_d),
+        "ent_goal": f(ent_goal),
+        "ent_tol": f(ent_tol),
+        "ent_floor": f(ent_floor),
+        "ent_action": f(ent_a),
+        "rule": f(rule),
+        "kl_action": f((old_a - new_a).sum() / n),
+        "kl_decide": f((old_d - new_d).sum() / n),
+        "kl_abs_action": f((old_a - new_a).abs().sum() / n),
+        "kl_abs_decide": f((old_d - new_d).abs().sum() / n),
+    }
 
 
 def keep_generations(gens: list[int], recent: int, old: int, old_every: int) -> list[int]:

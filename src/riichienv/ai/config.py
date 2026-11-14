@@ -107,6 +107,10 @@ class AiConfig:
     # （見積もり。Mac で回すときは、ppo.py の MPS_CHUNK_TURNS と同じく、束に分けて逆伝播し勾配を足す直しが要る。
     # docs/ai_mps_memory_notes.md の6章）
     learn_minibatch: int = 1024
+    # 1つのミニバッチを、この数の場面ずつ小分けに通して勾配を足す（0 なら分けない）。重みを動かすのは
+    # ミニバッチごとに1回で、勾配は分けないときと同じ。GPU のメモリだけが変わる
+    # （trial4 で、1,024場面を1回で通して T4 の 15GB を超えた）
+    learn_chunk: int = 256
     learn_target_kl: float = 0.015  # 方策の動きがこれを超えたら、その更新の残りは方策と迷いの項を外す（価値は続ける）
     learn_clip: float = 0.2
     learn_gae_lambda: float = 0.95

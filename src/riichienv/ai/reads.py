@@ -523,6 +523,18 @@ def _game_files(folder: str, seed: int) -> tuple[str, str]:
     return base + ".pkl", base + ".json"
 
 
+def _read_note(data_path: str, note_path: str, key: list) -> dict | None:
+    """取り出し済みの対局の控え。データか控えがない、控えが壊れている、取り出し方が違うときは None。"""
+    if not (os.path.exists(data_path) and os.path.exists(note_path)):
+        return None
+    try:
+        with open(note_path) as f:
+            note = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return None
+    return note if note.get("key") == key else None
+
+
 def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bool = False, log=print) -> dict:
     """記録から、相手の読みのモデルと手の進行の読みのモデルのデータを作る。`max_games` は使う対局の数の上限
     （`recent` なら新しい方から）。
@@ -543,12 +555,7 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
             break
         seed = rec["seed"]
         data_path, note_path = _game_files(folder, seed)
-        note = None
-        if os.path.exists(data_path) and os.path.exists(note_path):
-            with open(note_path) as f:
-                note = json.load(f)
-            if note.get("key") != key:
-                note = None
+        note = _read_note(data_path, note_path, key)
         if note is None:  # まだ取り出していない対局：記録をたどって、場面と正解を作る
             val = bool(np.random.default_rng([cfg.reads_seed, seed]).random() < cfg.reads_val_ratio)
             rng = np.random.default_rng([cfg.reads_seed, seed, 1])  # 使う場面の選び方（対局ごとに決まる）

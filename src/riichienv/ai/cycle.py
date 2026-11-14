@@ -144,13 +144,12 @@ def run_eval(run: str, tr: ln.Trainer, cfg: AiConfig) -> None:
     write_report(run)
 
 
-def recorded_tables(folder: str, newest_only: bool = False) -> set[int]:
-    """記録のフォルダにある対局の、卓の番号（記録の `table`。古い記録は `seed`）。`newest_only` なら、
-    新しい方のファイル2つだけを読む（卓の番号は、打ち終わった順に、ほぼ増える順で書かれる。1回に打つ対局が
-    ファイルの境目をまたいでも、いちばん大きい番号は、新しい方の2つのどちらかにある）。"""
+def recorded_tables(folder: str, newest_files: int | None = None) -> set[int]:
+    """記録のフォルダにある対局の、卓の番号（記録の `table`。古い記録は `seed`）。`newest_files` を渡すと、
+    新しい方からその数のファイルだけを読む。"""
     paths = sorted(glob.glob(os.path.join(folder, "records_*.jsonl.gz")))
-    if newest_only:
-        paths = paths[-2:]
+    if newest_files is not None:
+        paths = paths[-newest_files:]
     return {r.get("table", r["seed"]) for path in paths for r in read_records(path)}
 
 
@@ -161,7 +160,10 @@ def self_records(run: str, cfg: AiConfig, brain: Brain, analysis, device, modes:
     ときは、`modes` を0番からの並びとして、まだ記録のない番号だけを打つ（途中で切れて押し直しても、
     打ち足しすぎず、打ちかけだった卓も打ち直す）。"""
     folder = os.path.join(run, "records")
-    done = recorded_tables(folder, newest_only=not first)  # 作り直しのたびに、全部の牌譜を読まない
+    # 作り直しのたびに、全部の牌譜を読まない。いちばん大きい卓の番号は、最後に打った回（`cycle_record_games` 局）
+    # の記録にあるので、その回の分を必ず含むだけの、新しい方のファイルを読めば足りる
+    tail = -(-cfg.cycle_record_games // cfg.record_games_per_file) + 1
+    done = recorded_tables(folder, None if first else tail)
     base = cfg.rec_seed + CYCLE_SEED_OFFSET
     start = max([s - base + 1 for s in done if base <= s < cfg.rec_seed + REC_HALF_OFFSET] + [0])
     todo = [(i, m) for i, m in enumerate(modes)]

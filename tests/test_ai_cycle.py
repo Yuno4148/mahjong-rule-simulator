@@ -652,6 +652,23 @@ def test_read_model_data_is_kept_per_game_and_only_new_games_are_replayed(tmp_pa
     assert recent["games"] == 2 and recent["new_games"] == 0
     assert [s for g in rd.shards(run) for s in g["games"]] == seeds[::-1][:2]
     assert len(os.listdir(tmp_path / "reads" / "games")) == 4
-    assert cy.recorded_tables(os.path.join(run, "records"), newest_only=True) == cy.recorded_tables(
-        os.path.join(run, "records")
-    )
+    # 壊れた控えは、まだ取り出していない対局として、たどり直す
+    monkeypatch.undo()
+    monkeypatch.setenv("MJ_READS_DIR", str(tmp_path / "reads"))
+    note = next(p for p in sorted(os.listdir(tmp_path / "reads" / "games")) if p.endswith(".json"))
+    open(tmp_path / "reads" / "games" / note, "w").close()
+    assert rd.build_data(run, cfg, max_games=2, recent=True)["new_games"] == 1
+
+
+def test_next_table_number_is_found_from_the_newest_record_files(tmp_path):
+    # 作り直しのとき、続きの卓の番号は、新しい方のファイルだけから分かる（全部の牌譜を読まない）
+    folder = str(tmp_path / "records")
+    writer = RecordWriter(folder, 2)  # 1つのファイルに2対局
+    for table in (0, 1, 2, 4, 3):  # 打ち終わる順は、番号の順とは限らない
+        rec = GameRecorder(writer, 1000 + table, "4p-east", "tenhou")
+        rec.rec["table"] = table
+        rec.rec["final"] = {}
+        writer.write(rec.rec)
+    assert len(os.listdir(folder)) == 3
+    assert max(cy.recorded_tables(folder, 2)) == max(cy.recorded_tables(folder)) == 4
+    assert cy.recorded_tables(folder, 1) == {3}

@@ -86,6 +86,7 @@ def short_line(row: dict) -> str:
         return (
             f"[更新 {row['update']}] 成績 {row.get('learner_payoff', 0):+.1f} "
             f"アガリ {row.get('win', 0):.3f} 放銃 {row.get('deal_in', 0):.3f} "
+            f"副露 {_num(row.get('call_rate'), '.3f')} "
             f"許容の段 {_num(row.get('tol_mean'), '.1f')} 下限の段 {_num(row.get('floor_mean'), '.1f')} "
             f"エントロピー(決定/行動) {row.get('ent_decide', 0):.2f}/{row.get('ent_action', 0):.2f} "
             f"方策の動いた量 {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
@@ -107,7 +108,7 @@ REPORT_MODES = ("4p-east", "4p-half", "4p-east/sample", "4p-half/sample")
 
 def write_report(run: str) -> None:
     """それまでの評価を並べた比べる表（RUN/report.txt）。成績の式の平均・95% の幅・順位の分布・アガリ・放銃・
-    放銃の許容の段の平均・高打点の下限の段の平均・許容0を選んだ相手に安全でない牌を切った割合。"""
+    副露率（1回でも鳴いた局の割合。この項目を足す前の評価は「-」）・放銃の許容の段の平均・高打点の下限の段の平均・許容0を選んだ相手に安全でない牌を切った割合。"""
     rows = []
     with open(os.path.join(run, "cycle_log.jsonl")) as f:
         for line in f:
@@ -118,7 +119,8 @@ def write_report(run: str) -> None:
     for mode in REPORT_MODES:
         lines.append(f"== {mode} ==")
         lines.append(
-            "更新   成績    ±95%   1着   2着   3着   4着   アガリ 放銃   許容の段 下限の段 許容0の相手に安全でない牌"
+            "更新   成績    ±95%   1着   2着   3着   4着   アガリ 放銃   副露   許容の段 下限の段 "
+            "許容0の相手に安全でない牌"
         )
         for r in rows:
             e = r.get(mode)
@@ -128,6 +130,7 @@ def write_report(run: str) -> None:
             lines.append(
                 f"{r['update']:>5} {e['payoff']:+7.2f} {e['ci95']:6.2f} "
                 f"{rk[0]:.3f} {rk[1]:.3f} {rk[2]:.3f} {rk[3]:.3f} {e['win']:.3f}  {e['deal_in']:.3f}  "
+                f"{_num(e.get('call_rate'), '.3f'):>5}  "
                 f"{_num(e.get('tol_mean'), '6.2f'):>6}   {_num(e.get('floor_mean'), '6.2f'):>6}   "
                 f"{e.get('tol0_unsafe', 0):.3f}"
             )

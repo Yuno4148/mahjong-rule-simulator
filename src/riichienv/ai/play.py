@@ -106,6 +106,7 @@ class Result:
     deal_in: int = 0  # learner が放銃した局の数
     riichi: int = 0  # learner がリーチした局の数
     calls: int = 0  # learner が鳴いた回数
+    called: int = 0  # learner が1回でも鳴いた局の数（副露率の分子）
     draws: int = 0  # 流局（途中流局を含む）の局の数
     high_start: bool = False  # 始まりの点数状況を指定した卓か
     # learner が、放銃の許容0（絶対に打たない）を選んだ相手について（`tol0_counts`）：[その相手の数（牌を切った
@@ -222,6 +223,7 @@ class _Table:
         me = self.spec.learner
         r = self.result
         r.kyokus += 1
+        calls_before = r.calls
         for ev in events:
             if ev["type"] == "hora":
                 r.win += int(ev["actor"] == me)
@@ -232,6 +234,7 @@ class _Table:
                 r.calls += int(ev["actor"] == me)
             elif ev["type"] == "ryukyoku":
                 r.draws += 1
+        r.called += int(r.calls > calls_before)
         out = []
         if keep:
             for s, steps in self.steps.items():

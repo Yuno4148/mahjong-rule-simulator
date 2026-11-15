@@ -322,6 +322,7 @@ class Trainer:
             "deal_in": sum(r.deal_in for r in results) / kyokus,
             "riichi": sum(r.riichi for r in results) / kyokus,
             "calls": sum(r.calls for r in results) / kyokus,
+            "call_rate": sum(r.called for r in results) / kyokus,  # 副露率（1回でも鳴いた局の割合）
             "draw": sum(r.draws for r in results) / kyokus,
             **tol0_rates(results),
             "gens_used": self.last_gens,
@@ -571,6 +572,7 @@ def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: in
             "deal_in": sum(r.deal_in for r in res) / kyokus,
             "riichi": sum(r.riichi for r in res) / kyokus,
             "calls": sum(r.calls for r in res) / kyokus,
+            "call_rate": sum(r.called for r in res) / kyokus,
             "tol_mean": float(decided[1] / max(decided[0], 1)),
             "floor_mean": float(decided[2] / max(decided[0], 1)),
             **tol0_rates(res),

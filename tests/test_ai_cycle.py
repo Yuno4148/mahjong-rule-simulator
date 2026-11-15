@@ -283,6 +283,8 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
         assert r.decided[0] == want[0] > 0 and np.allclose(r.decided[1:], want[1:])
         counts = np.sum([pl.tol0_counts(st.scene, st.choice) for st in mine], 0)
         assert r.tol0 == counts.tolist()
+        # 鳴いた局の数（副露率の分子）は、局の数と鳴いた回数を超えず、鳴いた回数が0のときだけ0
+        assert 0 <= r.called <= min(r.calls, r.kyokus) and (r.called > 0) == (r.calls > 0)
     rates = ln.tol0_rates(res)
     total = np.sum([r.tol0 for r in res], 0)
     assert rates == {"tol0_count": int(total[0]), "tol0_unsafe": float(total[1] / max(total[0], 1))}
@@ -292,13 +294,14 @@ def test_evaluation_means_come_from_the_table_sums(monkeypatch):
     # 評価の行の平均は、卓ごとの合計（場面の数、許容の段の合計、下限の段の合計）から出る
     table = SimpleNamespace(
         payoff=[10.0, 0, 0, 0], learner=0, ranks=[1, 2, 3, 4], kyokus=4, win=1, deal_in=0, riichi=0, calls=2,
-        decided=[4, 40.0, 12.0], tol0=[2, 1],
+        called=1, decided=[4, 40.0, 12.0], tol0=[2, 1],
     )  # fmt: skip
     monkeypatch.setattr(pl, "play", lambda *a, **k: [table, table])
     out = ln.evaluate(None, None, AiConfig(), "cpu", 2)
     for row in out.values():
         assert row["tol_mean"] == 10.0 and row["floor_mean"] == 3.0
         assert row["tol0_count"] == 4 and row["tol0_unsafe"] == 0.5
+        assert row["calls"] == 0.5 and row["call_rate"] == 0.25  # 鳴いた回数と、鳴いた局の割合（副露率）は別の値
 
 
 def test_trainer_stops_on_old_learner_weights(tmp_path, monkeypatch):
@@ -329,14 +332,16 @@ def test_old_weights_stop_with_a_clear_message(tmp_path):
 def test_report_lines_show_missing_values_as_a_dash(tmp_path):
     # 評価の表と短い1行：記録にない値（前の作りの行）は「-」、ある値は数字で出る
     old = {"games": 1, "payoff": -10.0, "ci95": 1.0, "ranks": [0.0, 0.0, 0.0, 1.0], "win": 0.0, "deal_in": 0.1}
-    new = {**old, "tol_mean": 12.5, "floor_mean": 3.25, "tol0_count": 4, "tol0_unsafe": 0.5}
+    new = {**old, "call_rate": 0.375, "tol_mean": 12.5, "floor_mean": 3.25, "tol0_count": 4, "tol0_unsafe": 0.5}
     with open(tmp_path / "cycle_log.jsonl", "w") as f:
         f.write(json.dumps({"stage": "eval", "update": 0, "4p-east": old}) + "\n")
         f.write(json.dumps({"stage": "eval", "update": 10, "4p-east": new}) + "\n")
     cy.write_report(str(tmp_path))
     rows = [line for line in open(tmp_path / "report.txt").read().splitlines() if line[:6].strip().isdigit()]
     assert rows[0].split()[-3:-1] == ["-", "-"] and rows[1].split()[-3:] == ["12.50", "3.25", "0.500"]
-    line = cy.short_line({"stage": "learn", "update": 1, "tol_mean": 12.5, "floor_mean": 3.25})
+    assert rows[0].split()[-4] == "-" and rows[1].split()[-4] == "0.375"  # 副露率
+    line = cy.short_line({"stage": "learn", "update": 1, "call_rate": 0.375, "tol_mean": 12.5, "floor_mean": 3.25})
+    assert "副露 0.375" in line and "副露 -" in cy.short_line({"stage": "learn", "update": 1})
     assert "許容の段 12.5 下限の段 3.2" in line and "狙い" not in line and "食い違い" not in line
     assert "方策の動いた量" in line
 

@@ -74,6 +74,11 @@ def log_line(run: str, row: dict) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _num(value, spec: str) -> str:
+    """記録にある値は書式どおりに、ない値（前の作りの記録の行など）は「-」にする。"""
+    return "-" if value is None else format(value, spec)
+
+
 def short_line(row: dict) -> str:
     """記録の1行を、人が読む短い1行にする。"""
     stage = row.get("stage")
@@ -81,9 +86,9 @@ def short_line(row: dict) -> str:
         return (
             f"[更新 {row['update']}] 成績 {row.get('learner_payoff', 0):+.1f} "
             f"アガリ {row.get('win', 0):.3f} 放銃 {row.get('deal_in', 0):.3f} "
-            f"許容の段 {row.get('tol_mean', 0):.1f} 下限の段 {row.get('floor_mean', 0):.1f} "
-            f"迷い(決定/行動) {row.get('ent_decide', 0):.2f}/{row.get('ent_action', 0):.2f} "
-            f"動き {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
+            f"許容の段 {_num(row.get('tol_mean'), '.1f')} 下限の段 {_num(row.get('floor_mean'), '.1f')} "
+            f"エントロピー(決定/行動) {row.get('ent_decide', 0):.2f}/{row.get('ent_action', 0):.2f} "
+            f"KL {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
             f"許容0の相手に安全でない牌 {row.get('tol0_unsafe', 0):.2f} "
             f"{row.get('seconds', 0):.0f}秒"
         )
@@ -123,7 +128,8 @@ def write_report(run: str) -> None:
             lines.append(
                 f"{r['update']:>5} {e['payoff']:+7.2f} {e['ci95']:6.2f} "
                 f"{rk[0]:.3f} {rk[1]:.3f} {rk[2]:.3f} {rk[3]:.3f} {e['win']:.3f}  {e['deal_in']:.3f}  "
-                f"{e.get('tol_mean', 0):6.2f}   {e.get('floor_mean', 0):6.2f}   {e.get('tol0_unsafe', 0):.3f}"
+                f"{_num(e.get('tol_mean'), '6.2f'):>6}   {_num(e.get('floor_mean'), '6.2f'):>6}   "
+                f"{e.get('tol0_unsafe', 0):.3f}"
             )
         lines.append("")
     with open(os.path.join(run, "report.txt"), "w") as f:

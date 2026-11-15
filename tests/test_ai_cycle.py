@@ -268,6 +268,49 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
     new = la.gather(-1, torch.tensor([s.choice.action for s in steps])[:, None])[:, 0]
     old = torch.tensor([s.choice.logp_action for s in steps])
     assert (new - old).abs().max() < 1e-2
+    # 押し引きの決定の確率も合う：相手3人の放銃の許容の対数の確率の和と、高打点の下限の対数の確率の和
+    d = brain.decide_logits(x2)
+    tol = torch.from_numpy(np.stack([s.choice.tol for s in steps]))
+    floor = torch.tensor([s.choice.floor for s in steps])
+    new_d = d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1) + d["floor"].gather(-1, floor[:, None])[:, 0]
+    assert (new_d - torch.tensor([s.choice.logp_decide for s in steps])).abs().max() < 1e-2
+    # 卓ごとの集計は、学ぶ側の席の場面から数えたものと同じ
+    for r in res:
+        mine = [st for g in segs if g.seed == r.seed and g.seat == r.learner for st in g.steps]
+        want = [len(mine), sum(float(np.mean(st.choice.tol)) for st in mine), sum(st.choice.floor for st in mine)]
+        assert r.decided[0] == want[0] > 0 and np.allclose(r.decided[1:], want[1:])
+        counts = np.sum([pl.tol0_counts(st.scene, st.choice) for st in mine], 0)
+        assert r.tol0 == counts.tolist()
+    rates = ln.tol0_rates(res)
+    total = np.sum([r.tol0 for r in res], 0)
+    assert rates == {"tol0_count": int(total[0]), "tol0_unsafe": float(total[1] / max(total[0], 1))}
+
+
+def test_old_weights_stop_with_a_clear_message(tmp_path):
+    # 網の作りと合わない重み（押し引きの出力を変える前の重みなど）は、どのファイルかを伝えて止まる
+    brain = ag.Brain(32, 1)
+    state = brain.state_dict()
+    state["push.goal.weight"] = torch.zeros(3, 32)  # 前の作りにあった出力
+    path = str(tmp_path / "brain.pt")
+    torch.save({"state": state, "width": 32, "layers": 1, "info": {}}, path)
+    with pytest.raises(RuntimeError, match="新しいフォルダで始める"):
+        rd.load_brain(path)
+    with pytest.raises(RuntimeError, match="learn.pt"):
+        rd.load_weights(brain, state, "learn.pt")
+
+
+def test_report_lines_show_missing_values_as_a_dash(tmp_path):
+    # 評価の表と短い1行：記録にない値（前の作りの行）は「-」、ある値は数字で出る
+    old = {"games": 1, "payoff": -10.0, "ci95": 1.0, "ranks": [0.0, 0.0, 0.0, 1.0], "win": 0.0, "deal_in": 0.1}
+    new = {**old, "tol_mean": 12.5, "floor_mean": 3.25, "tol0_count": 4, "tol0_unsafe": 0.5}
+    with open(tmp_path / "cycle_log.jsonl", "w") as f:
+        f.write(json.dumps({"stage": "eval", "update": 0, "4p-east": old}) + "\n")
+        f.write(json.dumps({"stage": "eval", "update": 10, "4p-east": new}) + "\n")
+    cy.write_report(str(tmp_path))
+    rows = [line for line in open(tmp_path / "report.txt").read().splitlines() if line[:6].strip().isdigit()]
+    assert rows[0].split()[-3:-1] == ["-", "-"] and rows[1].split()[-3:] == ["12.50", "3.25", "0.500"]
+    line = cy.short_line({"stage": "learn", "update": 1, "tol_mean": 12.5, "floor_mean": 3.25})
+    assert "許容の段 12.5 下限の段 3.2" in line and "狙い" not in line and "食い違い" not in line
 
 
 @pytest.mark.slow
@@ -515,6 +558,35 @@ def test_chunked_ppo_matches_one_pass(played):
     for a, b in zip(g0, g1):
         assert a.keys() == b.keys() and all(torch.allclose(a[k], b[k], atol=1e-5) for k in a)
     assert all(s0[k] == pytest.approx(s1[k], rel=1e-4, abs=1e-6) for k in s0)
+
+
+def test_decision_entropy_is_the_tolerance_and_floor_entropies(played):
+    # 押し引きの決定のエントロピーの値は、放銃の許容（相手3人の平均）と高打点の下限のエントロピーの和。
+    # 学習率0で1回だけ通し、網の出力から別に計算した値と比べる
+    brain, steps = played
+    steps = steps[:32]
+    cfg = AiConfig(learn_minibatch=32, learn_chunk=0, learn_epochs=1, learn_lr=0.0)
+    opt = SimpleNamespace(zero_grad=lambda **_: brain.zero_grad(set_to_none=True), step=lambda: None)
+    tr = SimpleNamespace(cfg=cfg, device=torch.device("cpu"), brain=brain, opt=opt, updates=0)
+    zeros = np.zeros(len(steps), np.float32)
+    stats = ln.Trainer.ppo(tr, steps, zeros, zeros)
+    _, d, _ = _heads(brain, steps)
+    ent = lambda lp: float(-(lp.exp() * lp).sum(-1).mean().detach())  # noqa: E731
+    assert stats["ent_tol"] == pytest.approx(ent(d["tol"]), abs=1e-4)
+    assert stats["ent_floor"] == pytest.approx(ent(d["floor"]), abs=1e-4)
+    assert stats["ent_decide"] == pytest.approx(ent(d["tol"]) + ent(d["floor"]), abs=1e-4)
+    assert "ent_goal" not in stats
+
+
+def test_evaluation_reports_the_decision_levels(played):
+    # 評価の行に、放銃の許容の段の平均と高打点の下限の段の平均が入る（段の範囲の中の値）
+    brain, _ = played
+    cfg = AiConfig(n_envs=2, learn_draw_max_shanten=1)
+    out = ln.evaluate(brain, AnalysisModel(16, 2), cfg, torch.device("cpu"), 1)
+    assert set(out) == {"4p-east", "4p-half", "4p-east/sample", "4p-half/sample"}
+    for row in out.values():
+        assert 0.0 <= row["tol_mean"] <= nets.TOL - 1 and 0.0 <= row["floor_mean"] <= nets.FLOOR - 1
+        assert "goal_share" not in row and "goal2_unsafe" not in row and row["tol0_count"] >= 0
 
 
 def test_chunked_ppo_with_stop_matches_one_pass(played):

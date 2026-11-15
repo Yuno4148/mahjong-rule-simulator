@@ -952,14 +952,19 @@ def save_brain(path: str, brain: Brain, info: dict | None = None) -> None:
 def load_brain(path: str, device="cpu") -> Brain:
     d = torch.load(path, map_location=device, weights_only=False)
     b = Brain(d["width"], d["layers"])
+    load_weights(b, d["state"], path)
+    return b.to(device)
+
+
+def load_weights(brain: Brain, state: dict, path: str) -> None:
+    """保存した重みを網に入れる。網の作りと合わなければ、どのファイルかと、どうするかを伝えて止まる。"""
     try:
-        b.load_state_dict(d["state"])
+        brain.load_state_dict(state)
     except RuntimeError as e:
         raise RuntimeError(
             f"{path} の重みは、いまの網の作りと合わない（押し引きの出力を変える前に保存した重みなど）。"
             "この重みからは続けられないので、新しいフォルダで始める"
         ) from e
-    return b.to(device)
 
 
 def main(argv: list[str] | None = None) -> None:

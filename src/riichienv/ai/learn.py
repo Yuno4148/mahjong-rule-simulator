@@ -12,7 +12,7 @@
 2. 局の成績（局の前後の成績の見込みの差。最後の局は確定の値）を `learn_reward_scale` で割り、局の終わりに返す。
    局の中は γ＝1、λ＝`learn_gae_lambda` で有利さを出す。有利さは、集めた場面すべてでならす。
 3. PPO：押し引きの決定（相手ごとの放銃の許容・高打点の下限）と行動は、確率の比を別々に持ち、
-   場面の有利さを共有する。価値の見積もりは1つ（別の網）。迷いを残す項は、決定と行動で重みを分ける。
+   場面の有利さを共有する。価値の見積もりは1つ（別の網）。エントロピーの項は、決定と行動で重みを分ける。
    押し引きの決定に、こちらが決めた正解は与えない（規則の正解の損失は、2026-11-14 に外した。利用者の指摘：
    こちらが正解を作ると、その正解を目指してしまい、試行錯誤にならない）。
    方策の動き（確率の比 r について (r − 1) − log r の平均。負にならない。決定の分と行動の分を足す）は、
@@ -50,7 +50,7 @@ from .analysis import load_analysis
 from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
 from .inputs import fill
-from .reads import _full, _half, high_starts_path, load_brain, save_brain
+from .reads import _full, _half, high_starts_path, load_brain, load_weights, save_brain
 from .seating import LATEST, MACHINE
 
 LEARN_SEED = 7_000_000_000_000  # 学習の対局の卓の番号の始まり（山は、対局ごとにその場で引いた乱数で決まる）
@@ -93,7 +93,7 @@ class Trainer:
         self.last_ev = 0.0  # 直近の更新の、価値の当たり具合
         if resume and os.path.exists(state_path):
             d = torch.load(state_path, map_location=self.device, weights_only=False)
-            self.brain.load_state_dict(d["brain"])
+            load_weights(self.brain, d["brain"], state_path)
             self.opt.load_state_dict(d["opt"])
             self.updates = d["updates"]
             # 世代のファイルが消えていたら（保存の前に止まったなど）、残っているものだけを使う

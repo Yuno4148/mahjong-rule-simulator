@@ -116,11 +116,13 @@ class AiConfig:
     # ミニバッチごとに1回で、勾配は分けないときと同じ。GPU のメモリだけが変わる
     # （trial4 で、1,024場面を1回で通して T4 の 15GB を超えた）
     learn_chunk: int = 256
-    learn_target_kl: float = 0.015  # 方策の動きがこれを超えたら、その更新の残りは方策と迷いの項を外す（価値は続ける）
+    learn_target_kl: float = (
+        0.015  # 方策の動きがこれを超えたら、その更新の残りは方策とエントロピーの項を外す（価値は続ける）
+    )
     learn_clip: float = 0.2
     learn_gae_lambda: float = 0.95
-    learn_ent_action: float = 0.03  # 迷いを残す項の重み：行動
-    learn_ent_decide: float = 0.03  # 迷いを残す項の重み：押し引きの決定
+    learn_ent_action: float = 0.03  # エントロピーの項の重み：行動
+    learn_ent_decide: float = 0.03  # エントロピーの項の重み：押し引きの決定
     learn_value_coef: float = 0.5
     learn_draw_max_shanten: int = -1  # 1枚引いて変わる範囲を数える手の向聴数の上限（−1 なら絞らない）
     learn_threads: int = 0  # 入力の組み立ての並列の数（0 なら CPU の数）

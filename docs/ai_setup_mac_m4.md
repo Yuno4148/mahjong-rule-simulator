@@ -191,7 +191,7 @@ grep '"stage": "learn"' "$RUN/cycle_log.jsonl"
 | `gpu_reserved_gb` | GPU が確保しているメモリ | 4.1〜4.8 | 4.3〜5.4 |
 
 出どころ：ドライブの「マイドライブ/mahjong_ai/runs/trial5/cycle_log.jsonl」と「…/runs/redesign1/cycle_log.jsonl」。
-trial5 は、候補にアガリを入れる前のコードなので、目安である。redesign1 は、いまのコードである。
+trial5 は、候補にアガリを入れる前のコード、redesign1 は、押し引きの出力から3択を外す前のコードなので、どちらも目安である。
 学習の計算の時間は、`seconds` から `seconds_collect` を引いた値（redesign1 で約100〜110秒）。
 
 この2行を、司令役（Claude）に見せれば、Mac で回すのがよいかを、数字で判断できる。
@@ -237,9 +237,10 @@ caffeinate -i python -m riichienv.ai.cycle --run "$RUN" --updates 1000000 --boot
 - 更新の回数に、上限は置いていない（`--updates` は「合計がこの数になるまで」なので、届かない大きな数を渡している）。
 - 止めるときは、`Ctrl-C` を1回。同じコマンドをもう一度打てば、続きから回る。
 
-### 5.2 Colab で回している学習（redesign1）を、Mac で引き継ぐ
+### 5.2 Colab で回している学習（redesign2）を、Mac で引き継ぐ
 
-学習のフォルダは、Google ドライブの「マイドライブ/mahjong_ai/runs/redesign1」にある。
+学習のフォルダは、Google ドライブの「マイドライブ/mahjong_ai/runs/redesign2」にある（redesign1 は、押し引きの出力から
+3択を外す前の重みなので、いまのコードでは続けられない）。
 
 **同じ学習を、2か所で同時に回さない。** Colab の側は、いつも使用中の印を押し切って始める作り
 （colab/job.sh が `--take-over` を付ける）なので、印では守れない。守りは、次の手順1だけである。
@@ -261,7 +262,7 @@ cd ~/mahjong-rule-simulator && source .venv/bin/activate
 ```
 
 ```bash
-export RUN="$HOME/Library/CloudStorage/GoogleDrive-<メールアドレス>/マイドライブ/mahjong_ai/runs/redesign1"
+export RUN="$HOME/Library/CloudStorage/GoogleDrive-<メールアドレス>/マイドライブ/mahjong_ai/runs/redesign2"
 ```
 
 （ドライブの言語の設定によっては、「マイドライブ」が「My Drive」になる。Finder で確かめる。）
@@ -274,7 +275,7 @@ ls "$RUN/learn.pt" "$RUN/brain.pt"
 ```
 
 ```bash
-export MJ_READS_DIR=~/mahjong-reads/redesign1
+export MJ_READS_DIR=~/mahjong-reads/redesign2
 ```
 
 （相手の読みのモデルと手の進行の読みのモデルのデータは、数GB になるので、ドライブではなく、Mac の手元に置く。

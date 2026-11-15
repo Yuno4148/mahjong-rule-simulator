@@ -88,7 +88,7 @@ def short_line(row: dict) -> str:
             f"アガリ {row.get('win', 0):.3f} 放銃 {row.get('deal_in', 0):.3f} "
             f"許容の段 {_num(row.get('tol_mean'), '.1f')} 下限の段 {_num(row.get('floor_mean'), '.1f')} "
             f"エントロピー(決定/行動) {row.get('ent_decide', 0):.2f}/{row.get('ent_action', 0):.2f} "
-            f"KL {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
+            f"方策の動いた量 {row.get('kl_end', 0):.4f} 方策の歩 {row.get('policy_steps', 0):.0f} "
             f"許容0の相手に安全でない牌 {row.get('tol0_unsafe', 0):.2f} "
             f"{row.get('seconds', 0):.0f}秒"
         )

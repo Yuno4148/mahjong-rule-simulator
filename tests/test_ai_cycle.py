@@ -234,6 +234,8 @@ def test_tol0_counts():
     assert pl.tol0_counts(scene, ch([5, 5, 5], 0)) == [0, 0]
     assert pl.tol0_counts(scene, ch([0, 0, 5], 0)) == [2, 1]
     assert pl.tol0_counts(scene, ch([0, 0, 5], 1)) == [2, 0]
+    cand[1:, pl.DANGER : pl.DANGER + 5] = 1.0  # どの候補も、相手1に安全でない（安全な牌が候補にない）
+    assert pl.tol0_counts(scene, ch([0, 5, 5], 0)) == [1, 0]
 
 
 def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
@@ -286,6 +288,31 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
     assert rates == {"tol0_count": int(total[0]), "tol0_unsafe": float(total[1] / max(total[0], 1))}
 
 
+def test_evaluation_means_come_from_the_table_sums(monkeypatch):
+    # 評価の行の平均は、卓ごとの合計（場面の数、許容の段の合計、下限の段の合計）から出る
+    table = SimpleNamespace(
+        payoff=[10.0, 0, 0, 0], learner=0, ranks=[1, 2, 3, 4], kyokus=4, win=1, deal_in=0, riichi=0, calls=2,
+        decided=[4, 40.0, 12.0], tol0=[2, 1],
+    )  # fmt: skip
+    monkeypatch.setattr(pl, "play", lambda *a, **k: [table, table])
+    out = ln.evaluate(None, None, AiConfig(), "cpu", 2)
+    for row in out.values():
+        assert row["tol_mean"] == 10.0 and row["floor_mean"] == 3.0
+        assert row["tol0_count"] == 4 and row["tol0_unsafe"] == 0.5
+
+
+def test_trainer_stops_on_old_learner_weights(tmp_path, monkeypatch):
+    # 続きから回すための保存（learn.pt）の重みが網の作りと合わないときも、そのファイルを伝えて止まる
+    brain = ag.Brain(32, 1)
+    rd.save_brain(str(tmp_path / "brain.pt"), brain)
+    old = brain.state_dict()
+    old["push.goal.weight"] = torch.zeros(3, 32)
+    torch.save({"brain": old, "opt": {}, "updates": 1, "gens": []}, tmp_path / "learn.pt")
+    monkeypatch.setattr(ln, "load_analysis", lambda *a, **k: (None, None))
+    with pytest.raises(RuntimeError, match="learn.pt の重みは、いまの網の作りと合わない"):
+        ln.Trainer(str(tmp_path), AiConfig(device="cpu"), resume=True)
+
+
 def test_old_weights_stop_with_a_clear_message(tmp_path):
     # 網の作りと合わない重み（押し引きの出力を変える前の重みなど）は、どのファイルかを伝えて止まる
     brain = ag.Brain(32, 1)
@@ -311,6 +338,7 @@ def test_report_lines_show_missing_values_as_a_dash(tmp_path):
     assert rows[0].split()[-3:-1] == ["-", "-"] and rows[1].split()[-3:] == ["12.50", "3.25", "0.500"]
     line = cy.short_line({"stage": "learn", "update": 1, "tol_mean": 12.5, "floor_mean": 3.25})
     assert "許容の段 12.5 下限の段 3.2" in line and "狙い" not in line and "食い違い" not in line
+    assert "方策の動いた量" in line
 
 
 @pytest.mark.slow

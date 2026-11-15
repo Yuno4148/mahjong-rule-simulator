@@ -88,7 +88,9 @@ class AiConfig:
     reads_opp_per_game: int = 40  # 1対局から、相手の読みのデータに使う場面の上限
     reads_prog_per_game: int = 60  # 1対局から、手の進行の読みのデータに使う場面の上限（モデルで打った席）
     reads_games_per_shard: int = 200  # データのファイル1つに入れる対局の数
-    reads_workers: int = 0  # 読みのデータを新しく取り出すときに、対局を分けて並べて動かすプロセスの数（0＝CPUの数）
+    # 読みのデータを新しく取り出すときに、対局を分けて並べて動かすプロセスの数（0＝CPUの数）。1つあたり約240MBの
+    # メモリを使う（作業場所の設定。WORKPLACE_FIELDS）
+    reads_workers: int = 0
     reads_epochs: int = 3
     reads_lr: float = 3e-4
     reads_batch: int = 256
@@ -189,7 +191,7 @@ class AiConfig:
 # 作業場所（端末）ごとに決める設定の項目。ここ1か所で決める。
 # 学習の設定（上の残り）は、保存の中の値を引き継ぐが、これらは引き継がない。再開のとき・保存を読むときは、
 # その端末で指定した値を使い、指定がなければ既定値を使う（device は auto で、その端末にある GPU を選ぶ）。
-WORKPLACE_FIELDS = ("device", "rollout_device", "torch_threads", "n_envs", "lock_timeout_min")
+WORKPLACE_FIELDS = ("device", "rollout_device", "torch_threads", "n_envs", "lock_timeout_min", "reads_workers")
 
 
 def without_workplace(cfg: AiConfig | dict[str, Any]) -> AiConfig:

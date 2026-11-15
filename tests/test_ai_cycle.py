@@ -695,6 +695,21 @@ def test_full_truth_only_at_needed_steps_gives_the_same_samples(tmp_path, monkey
         assert env.mjai_log_from(len(whole)) == [] and env.mjai_log_from(3) == whole[3:]
 
 
+def test_light_truth_equals_the_full_truth_except_ron_and_tsumo_at_every_step(tmp_path):
+    # 軽い正解（ロンとツモを数えない）の向聴数・手牌・安全な牌の数・山は、全部の歩で、全部の正解と同じ
+    path = _machine_records(str(tmp_path), games=2)
+    steps = 0
+    for rec in read_records(path):
+        for st in replay(rec):
+            light, full = rd.Truth.of(st.env, full=False), rd.Truth.of(st.env)
+            for name in ("shanten", "hand", "wall", "safe", "unsafe"):
+                a, b = getattr(light, name), getattr(full, name)
+                assert a.dtype == b.dtype and np.array_equal(a, b), name
+            assert light.ron is None and light.ron_tier is None and light.tsumo_tier is None
+            steps += 1
+    assert steps > 500
+
+
 def test_next_table_number_is_found_from_the_newest_record_files(tmp_path):
     # 作り直しのとき、続きの卓の番号は、新しい方のファイルだけから分かる（全部の牌譜を読まない）
     folder = str(tmp_path / "records")

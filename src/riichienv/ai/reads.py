@@ -386,7 +386,10 @@ def _actual_tier(record: dict, q: Point, me: int, tsumo: bool, deltas: list[int]
 
 
 def _tsumo_wins(record: dict, points: list[Point]) -> dict[int, tuple[int, int]]:
-    """局ごとの、実際のツモのアガリ：局の番号 → (アガった席, 実際の点数の段)。段が決まらないものは入れない。"""
+    """局ごとの、実際のツモのアガリ：局の番号 → (アガった席, 実際の点数の段)。段が決まらないものは入れない。
+
+    段が一覧に当たらないときは、アガリの1つ前の歩の全部の正解を使うので、`points` は `_fill_scenes` を通した
+    もの（`game_samples` の中）で呼ぶ。"""
     out = {}
     for i, q in enumerate(points):
         for seat, (_, deltas) in (q.wins or {}).items():
@@ -598,28 +601,39 @@ def _workers(cfg: AiConfig) -> int:
     return max(count or 1, 1)
 
 
-def _extract_games(todo: list[dict], folder: str, key: list, cfg: AiConfig, dms, log) -> dict[int, dict]:
-    """まだ取り出していない対局 `todo` を取り出す（`reads_workers` のプロセスに分けて並べる）。seed → 控え。"""
-    notes: dict[int, dict] = {}
-    workers = min(_workers(cfg), len(todo))
+class _Extractor:
+    """まだ取り出していない対局を、`workers` のプロセスに分けて取り出す（プロセスは、最初に要るときに作る）。"""
 
-    def done(note: dict, rec: dict) -> None:
-        notes[rec["seed"]] = note
-        if len(notes) % 50 == 0:
-            log(f"読みのデータ：新しく {len(notes)} 対局をたどった")
+    def __init__(self, folder: str, key: list, cfg: AiConfig, dms, workers: int, log):
+        self.args = (folder, key, cfg, dms)
+        self.workers, self.log = workers, log
+        self.pool: ProcessPoolExecutor | None = None
+        self.count = 0
 
-    if workers <= 1:
-        for rec in todo:
-            done(_extract_game(rec, folder, key, cfg, dms), rec)
-        return notes
-    # spawn：親の状態（torch・CUDA など）を受け継がない、新しいプロセスで動かす
-    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        n = len(todo)
-        for note, rec in zip(
-            pool.map(_extract_game, todo, [folder] * n, [key] * n, [cfg] * n, [dms] * n), todo, strict=True
-        ):
-            done(note, rec)
-    return notes
+    def __enter__(self) -> _Extractor:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self.pool is not None:
+            self.pool.shutdown(cancel_futures=True)
+
+    def run(self, recs: list[dict]) -> dict[int, dict]:
+        """対局 `recs` を取り出して、seed → 控え を返す。"""
+        if self.workers > 1 and len(recs) > 1:
+            if self.pool is None:  # spawn：親の状態（torch・CUDA など）を受け継がない、新しいプロセスで動かす
+                self.pool = ProcessPoolExecutor(self.workers, mp_context=multiprocessing.get_context("spawn"))
+            n = len(recs)
+            columns = [[a] * n for a in self.args]
+            notes = list(self.pool.map(_extract_game, recs, *columns))
+        else:
+            notes = [_extract_game(rec, *self.args) for rec in recs]
+        out = {}
+        for rec, note in zip(recs, notes, strict=True):
+            out[rec["seed"]] = note
+            self.count += 1
+            if self.count % 50 == 0:
+                self.log(f"読みのデータ：新しく {self.count} 対局をたどった")
+        return out
 
 
 def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bool = False, log=print) -> dict:
@@ -636,23 +650,26 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
     key = [DATA_VERSION, cfg.reads_opp_per_game, cfg.reads_prog_per_game, dms, cfg.reads_val_ratio, cfg.reads_seed]
     order: list[int] = []
     notes: dict[int, dict] = {}
-    todo: list[dict] = []
-    pending: set[int] = set()
-    for rec in _records(record_files(run), recent):
-        if max_games is not None and len(order) >= max_games:
-            break
-        seed = rec["seed"]
-        order.append(seed)
-        if seed in notes or seed in pending:  # 同じ対局が2度出たときは、1度だけ取り出す
-            continue
-        note = _read_note(*_game_files(folder, seed), key)
-        if note is None:  # まだ取り出していない対局：あとで、記録をたどって、場面と正解を作る
-            todo.append(rec)
-            pending.add(seed)
-        else:
-            notes[seed] = note
-    fresh = len(todo)
-    notes.update(_extract_games(todo, folder, key, cfg, dms, log))
+    todo: list[dict] = []  # まだ取り出していない対局（プロセスの数の4倍たまったら取り出す。記録を全部は持たない）
+    workers = _workers(cfg)
+    with _Extractor(folder, key, cfg, dms, workers, log) as extractor:
+        for rec in _records(record_files(run), recent):
+            if max_games is not None and len(order) >= max_games:
+                break
+            seed = rec["seed"]
+            order.append(seed)
+            if seed in notes or any(r["seed"] == seed for r in todo):  # 同じ対局が2度出たときは、1度だけ取り出す
+                continue
+            note = _read_note(*_game_files(folder, seed), key)
+            if note is None:  # まだ取り出していない対局：記録をたどって、場面と正解を作る
+                todo.append(rec)
+                if len(todo) >= workers * 4:
+                    notes.update(extractor.run(todo))
+                    todo = []
+            else:
+                notes[seed] = note
+        notes.update(extractor.run(todo))
+    fresh = extractor.count
     val_games = sum(int(notes[seed]["val"]) for seed in order)
     found = [h for seed in order for h in notes[seed]["highs"]]
     keep = {os.path.basename(path) for seed in order for path in _game_files(folder, seed)}

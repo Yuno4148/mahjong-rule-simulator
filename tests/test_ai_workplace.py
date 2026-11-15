@@ -49,7 +49,14 @@ def all_tensors(obj):
 
 
 def test_workplace_fields_are_defined_in_one_place_and_reset_to_defaults():
-    assert set(WORKPLACE_FIELDS) == {"device", "rollout_device", "torch_threads", "n_envs", "lock_timeout_min"}
+    assert set(WORKPLACE_FIELDS) == {
+        "device",
+        "rollout_device",
+        "torch_threads",
+        "n_envs",
+        "lock_timeout_min",
+        "reads_workers",
+    }
     saved = AiConfig(device="cuda", rollout_device="cpu", torch_threads=3, n_envs=7, lock_timeout_min=1.0, lr=0.5)
     reset = without_workplace(saved.__dict__ | {})
     defaults = AiConfig()

@@ -24,10 +24,10 @@ RUN の中のファイルと、止まり方（終了コード）は、docs/ai_ru
 画面の表示（設計メモ版161）：更新ごとは短い1行だけ。評価のたびに、report.py と同じ比べる表（評価の一覧と、
 10回ずつの平均）を出し、RUN/report.txt に書く。ほかの値は log.jsonl にだけ残す。
 
-作業場所の設定（config.py の WORKPLACE_FIELDS：device・rollout_device・torch_threads・n_envs・lock_timeout_min）は、
-保存の中の値を使わない。`--resume` のときも、その端末で指定した値（なければ既定値）で動く。始めるたびに、
-どの値で動いたかを log.jsonl に1行（event: start。端末の名前を含む）で残す。再開のときは、保存のコード
-のコミット番号と今の番号を比べて、違えば警告する（event: commit_mismatch。止めない）。
+作業場所の設定（config.py の WORKPLACE_FIELDS：device・rollout_device・torch_threads・n_envs・lock_timeout_min・
+reads_workers）は、保存の中の値を使わない。`--resume` のときも、その端末で指定した値（なければ既定値）で
+動く。始めるたびに、どの値で動いたかを log.jsonl に1行（event: start。端末の名前を含む）で残す。再開のときは、
+保存のコードのコミット番号と今の番号を比べて、違えば警告する（event: commit_mismatch。止めない）。
 別の端末が使っている印（lock.json）があれば、始めずに止まる（終了コード 4。`--take-over` で外して始める）。
 """
 

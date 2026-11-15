@@ -952,7 +952,13 @@ def save_brain(path: str, brain: Brain, info: dict | None = None) -> None:
 def load_brain(path: str, device="cpu") -> Brain:
     d = torch.load(path, map_location=device, weights_only=False)
     b = Brain(d["width"], d["layers"])
-    b.load_state_dict(d["state"])
+    try:
+        b.load_state_dict(d["state"])
+    except RuntimeError as e:
+        raise RuntimeError(
+            f"{path} の重みは、いまの網の作りと合わない（押し引きの出力を変える前に保存した重みなど）。"
+            "この重みからは続けられないので、新しいフォルダで始める"
+        ) from e
     return b.to(device)
 
 

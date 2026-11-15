@@ -108,33 +108,30 @@ class Result:
     calls: int = 0  # learner が鳴いた回数
     draws: int = 0  # 流局（途中流局を含む）の局の数
     high_start: bool = False  # 始まりの点数状況を指定した卓か
-    goals: list[int] = field(default_factory=lambda: [0, 0, 0])  # learner の取りに行くものの数
-    # learner の、押し引きの決定と行動の食い違い（`mismatch`）：[失点しないことを選んだ場面の数, そのうち
-    # 3人全員に安全な牌があるのに安全でない牌を切った数, 許容0（絶対に打たない）を選んだ相手の数,
-    # そのうちその相手に安全な牌があるのにその相手に安全でない牌を切った数]
-    mismatch: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    # learner が、放銃の許容0（絶対に打たない）を選んだ相手について（`tol0_counts`）：[その相手の数（牌を切った
+    # 場面で）, そのうち、その相手に安全な牌が候補にあるのに、その相手に安全でない牌を切った数]
+    tol0: list[int] = field(default_factory=lambda: [0, 0])
+    # learner の押し引きの決定の合計：[判断の場面の数, 放銃の許容の段の合計（相手3人の平均）, 高打点の下限の段の合計]
+    decided: list[float] = field(default_factory=lambda: [0, 0.0, 0.0])
 
 
 DANGER = nets._at("cand", "danger")  # 候補の、切る牌の相手3人ごとの危険（3 × 5。すべて0なら、その相手に安全）
 
 
-def mismatch(scene, c: ag.Choice) -> list[int]:
-    """押し引きの決定と、選んだ行動の食い違い（`Result.mismatch` の並び）。切る牌のない場面は数えない。"""
+def tol0_counts(scene, c: ag.Choice) -> list[int]:
+    """放銃の許容0（絶対に打たない）を選んだ相手の数と、そのうち、その相手に安全な牌が候補にあるのに、その相手に
+    安全でない牌を切った数（`Result.tol0` の並び）。切る牌のない場面は数えない。"""
     cand = scene.cand.astype(np.float32)
     discards = cand[:, nets.CAND_DISCARD : nets.CAND_DISCARD + 34].sum(1) > 0.5
-    out = [0, 0, 0, 0]
+    out = [0, 0]
     if not discards[c.action]:
         return out
     danger = cand[:, DANGER : DANGER + 15].reshape(-1, 3, 5).sum(-1) > 0  # (C, 3) その相手に安全でない
-    if c.goal == 2:
-        out[0] = 1
-        safe_all = discards & ~danger.any(1)
-        out[1] = int(safe_all.any() and danger[c.action].any())
     for o in range(3):
         if int(c.tol[o]) == 0:
-            out[2] += 1
+            out[0] += 1
             safe_o = discards & ~danger[:, o]
-            out[3] += int(safe_o.any() and danger[c.action, o])
+            out[1] += int(safe_o.any() and danger[c.action, o])
     return out
 
 
@@ -352,9 +349,10 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                 if second is not None:
                     t.pending[pid] = (second, t.tick)
                 if pid == t.spec.learner:
-                    t.result.goals[c.goal] += 1
-                    for j, v in enumerate(mismatch(scene, c)):
-                        t.result.mismatch[j] += v
+                    for j, v in enumerate(tol0_counts(scene, c)):
+                        t.result.tol0[j] += v
+                    for j, v in enumerate((1, float(np.mean(c.tol)), float(c.floor))):
+                        t.result.decided[j] += v
                 if kind == LATEST and keep:
                     t.steps[pid].append(Step(scene, g, c))
                 if t.rec:
@@ -362,7 +360,6 @@ def play(  # noqa: PLR0915  1つの歩の流れ（集める・選ぶ・進める
                         pid,
                         {
                             "cand": c.action,
-                            "goal": c.goal,
                             "tol": [int(v) for v in c.tol],
                             "floor": c.floor,
                             "p": float(np.exp(c.logp_action)),

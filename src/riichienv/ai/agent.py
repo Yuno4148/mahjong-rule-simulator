@@ -5,7 +5,7 @@
    17のまとまり）を作り、局の間使い回す。
 2. 相手を読む：相手の読みの網。各者のトークンと候補のトークンに、読みの値を足す。
 3. 自分の手を見る：手の進行の読みの網（候補ごと）。
-4. 押し引きを決める：押し引きの網（取りに行くもの、相手ごとの放銃の許容、高打点の下限）。
+4. 押し引きを決める：押し引きの網（相手ごとの放銃の許容、高打点の下限）。
 5. 行動を選ぶ：決定を候補と突き合わせた値（`nets.compare`）を候補に足し、行動の網で候補に点数を付けて選ぶ。
 
 読みの網（相手の読み・手の進行）は、学習の対局の間は固定（勾配を流さない）。押し引き・行動・価値の網は、局の成績から
@@ -65,20 +65,17 @@ def outcome_tokens(table: dict, me: int) -> np.ndarray:
 class KyokuNoise:
     """1つの局の、席1つの決定の乱数（ガンベル分布）。"""
 
-    goal: np.ndarray  # (GOALS,)
     tol: np.ndarray  # (3, TOL)
     floor: np.ndarray  # (FLOOR,)
 
     @classmethod
     def draw(cls, rng: np.random.Generator) -> KyokuNoise:
         g = lambda *shape: rng.gumbel(size=shape).astype(np.float32)  # noqa: E731
-        return cls(g(nets.GOALS), g(3, nets.TOL), g(nets.FLOOR))
+        return cls(g(3, nets.TOL), g(nets.FLOOR))
 
     @classmethod
     def zero(cls) -> KyokuNoise:
-        return cls(
-            np.zeros(nets.GOALS, np.float32), np.zeros((3, nets.TOL), np.float32), np.zeros(nets.FLOOR, np.float32)
-        )
+        return cls(np.zeros((3, nets.TOL), np.float32), np.zeros(nets.FLOOR, np.float32))
 
 
 class Brain(nn.Module):
@@ -116,10 +113,10 @@ class Brain(nn.Module):
         out = self.push(x2["all_reads"])
         return {k: torch.log_softmax(v, -1) for k, v in out.items()}
 
-    def action_logits(self, x2, opp, progress, goal, tol, floor) -> Tensor:
+    def action_logits(self, x2, opp, progress, tol, floor) -> Tensor:
         """行動の網の、候補ごとの対数の確率。点数状況は外し、決定を候補と突き合わせた値を足す。"""
         xa = without(x2, SITUATION_DROP)
-        cmp = nets.compare(x2, opp, progress, goal, tol, floor)
+        cmp = nets.compare(x2, opp, progress, tol, floor)
         xa["cand"] = torch.cat([xa["cand"], cmp], -1)
         logits = self.action(xa)
         return torch.log_softmax(logits, -1)
@@ -140,11 +137,10 @@ def to_batch(scenes: list[Scene], groups: list[np.ndarray], device) -> dict[str,
 class Choice:
     """1つの判断の場面で選んだもの。"""
 
-    goal: int
     tol: np.ndarray  # (3,)
     floor: int
     action: int
-    logp_decide: float  # 決定の確率の対数（goal・tol 3つ・floor の和）
+    logp_decide: float  # 決定の確率の対数（tol 3つ・floor の和）
     logp_action: float
     value: float
 
@@ -158,22 +154,15 @@ def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greed
     x2, opp, progress = brain.reads(x)
     d = brain.decide_logits(x2)
     if greedy:
-        goal = d["goal"].argmax(-1)
         tol = d["tol"].argmax(-1)
         floor = d["floor"].argmax(-1)
     else:
-        ng = torch.from_numpy(np.stack([n.goal for n in noises])).to(device)
         nt = torch.from_numpy(np.stack([n.tol for n in noises])).to(device)
         nf = torch.from_numpy(np.stack([n.floor for n in noises])).to(device)
-        goal = (d["goal"] + ng).argmax(-1)
         tol = (d["tol"] + nt).argmax(-1)
         floor = (d["floor"] + nf).argmax(-1)
-    lp_decide = (
-        d["goal"].gather(-1, goal[:, None])[:, 0]
-        + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
-        + d["floor"].gather(-1, floor[:, None])[:, 0]
-    )
-    la = brain.action_logits(x2, opp, progress, goal, tol, floor)
+    lp_decide = d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1) + d["floor"].gather(-1, floor[:, None])[:, 0]
+    la = brain.action_logits(x2, opp, progress, tol, floor)
     if greedy:
         action = la.argmax(-1)
     else:
@@ -184,7 +173,6 @@ def choose(brain: Brain, scenes, groups, noises: list[KyokuNoise], device, greed
     for i in range(n):
         out.append(
             Choice(
-                int(goal[i]),
                 tol[i].cpu().numpy(),
                 int(floor[i]),
                 int(action[i]),

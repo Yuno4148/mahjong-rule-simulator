@@ -14,7 +14,6 @@ from riichienv import ActionType, RiichiEnv  # noqa: E402
 from riichienv.ai import agent as ag  # noqa: E402
 from riichienv.ai import cycle as cy  # noqa: E402
 from riichienv.ai import (  # noqa: E402
-    explain,  # noqa: E402
     inputs,
     nets,
 )
@@ -71,6 +70,7 @@ def test_push_levels_are_free_and_spread_at_start(played):
     # 許容と下限は段ごとに自由な確率：初めは、どの段（両端を含む）も選ばれうる
     brain, steps = played
     _, d, _ = _heads(brain, steps[:20])
+    assert set(d) == {"tol", "floor"}  # 押し引きの出力は、相手ごとの放銃の許容と、高打点の下限だけ
     assert d["tol"].shape[-1] == nets.TOL and d["floor"].shape[-1] == nets.FLOOR
     for k in ("tol", "floor"):
         p = d[k].exp()
@@ -215,35 +215,25 @@ def test_winning_is_a_candidate_the_model_chooses():
     assert pl._fixed_action(table, 0, win_obs) is None  # モデルに通す
 
 
-def test_decision_is_shown_in_words_and_points(played):
-    _, steps = played
-    st = steps[0]
-    c = ag.Choice(2, np.array([0, 3, nets.TOL - 1]), 0, st.choice.action, 0.0, 0.0, 0.0)
-    text = explain.decision_text(st.groups, c)
-    assert "失点しないこと" in text and "下家には絶対に打たない" in text and "上家には何点でも打ってよい" in text
-    assert "点以上は打たない" in text and "高打点の下限：何点でもよい" in text
-    assert explain.action_text(st.scene, st.choice.action)
-
-
 def test_probe_reports_how_actions_move_with_the_decision(played):
     brain, steps = played
     out = ln.probe(brain, steps[:60], torch.device("cpu"), AiConfig(learn_chunk=32), n=50)
-    for k in ("probe_tv_goal_0_1", "probe_tv_goal_0_2", "probe_tv_tol", "probe_tv_floor"):
+    for k in ("probe_tv_tol", "probe_tv_floor"):
         assert 0.0 <= out[k] <= 1.0
-    assert len(out["probe_unsafe_goal"]) == 3 and len(out["probe_unsafe_tol"]) == 2
+    assert len(out["probe_unsafe_tol"]) == 2 and not any("goal" in k for k in out)
 
 
-def test_mismatch_counts():
+def test_tol0_counts():
     c = inputs.LAYOUT["cand"]["dim"]
     cand = np.zeros((3, c), np.float32)
     for i, k in enumerate((0, 1, 2)):
         cand[i, nets.CAND_DISCARD + k] = 1.0
     cand[0, pl.DANGER : pl.DANGER + 5] = 1.0  # 候補0：相手1に安全でない
     scene = SimpleNamespace(cand=cand)
-    ch = lambda goal, tol, a: ag.Choice(goal, np.array(tol), 0, a, 0.0, 0.0, 0.0)  # noqa: E731
-    assert pl.mismatch(scene, ch(2, [5, 5, 5], 0)) == [1, 1, 0, 0]
-    assert pl.mismatch(scene, ch(2, [5, 5, 5], 1)) == [1, 0, 0, 0]
-    assert pl.mismatch(scene, ch(0, [0, 0, 5], 0)) == [0, 0, 2, 1]
+    ch = lambda tol, a: ag.Choice(np.array(tol), 0, a, 0.0, 0.0, 0.0)  # noqa: E731
+    assert pl.tol0_counts(scene, ch([5, 5, 5], 0)) == [0, 0]
+    assert pl.tol0_counts(scene, ch([0, 0, 5], 0)) == [2, 1]
+    assert pl.tol0_counts(scene, ch([0, 0, 5], 1)) == [2, 0]
 
 
 def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
@@ -263,7 +253,7 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
     assert any(r.get("start") == start for r in recs)
     for r in recs:
         assert sum(1 for _ in replay(r)) == len(r["steps"])
-        assert any("goal" in v for v in r["extra"].values())
+        assert any("tol" in v and "floor" in v and "goal" not in v for v in r["extra"].values())
     # 対局のときの確率と、学習のときに計算し直した確率が合う（半分の精度で持っても）
     steps = [st for s in segs for st in s.steps][:64]
     x = ag.to_batch([rd._full(rd._half(s.scene)) for s in steps], [s.groups for s in steps], "cpu")
@@ -272,7 +262,6 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
         x2,
         opp,
         prog,
-        torch.tensor([s.choice.goal for s in steps]),
         torch.from_numpy(np.stack([s.choice.tol for s in steps])),
         torch.tensor([s.choice.floor for s in steps]),
     )
@@ -297,7 +286,7 @@ def test_cycle_runs_end_to_end(tmp_path):
         for rec in read_records(os.path.join(run, "records", path)):
             assert all(k["seats"] == [LATEST] * 4 for k in rec["kyokus"])
     learn_rows = [r for r in rows if r["stage"] == "learn"]
-    assert all("probe_tv_goal_0_2" in r and r["kl"] >= 0 for r in learn_rows)
+    assert all("probe_tv_tol" in r and "goal_share" not in r and r["kl"] >= 0 for r in learn_rows)
     assert stages.count("learn") == 2 and "eval" in stages and "rebuild" in stages
     for r in rows:
         if r["stage"] == "learn":
@@ -326,11 +315,10 @@ def played():
 def _heads(brain, steps):
     x = ag.to_batch([rd._full(s.scene) for s in steps], [s.groups for s in steps], "cpu")
     x2, opp, prog = brain.reads(x)
-    goal = torch.tensor([s.choice.goal for s in steps])
     tol = torch.from_numpy(np.stack([s.choice.tol for s in steps]))
     floor = torch.tensor([s.choice.floor for s in steps])
     n = len(steps)
-    la = brain.action_logits(x2, opp, prog, goal, tol, floor)[:n]
+    la = brain.action_logits(x2, opp, prog, tol, floor)[:n]
     d = {k: v[:n] for k, v in brain.decide_logits(x2).items()}
     return la, d, brain.value_of(x2)[:n]
 
@@ -391,7 +379,7 @@ def test_padding_keeps_outputs_and_choices(played, monkeypatch):
         monkeypatch.setattr(inputs, "pad_shapes", pad)
         la, d, v = _heads(brain, steps[:9])
         ch = ag.choose(brain, [s.scene for s in steps[:9]], [s.groups for s in steps[:9]], [], "cpu", True)
-        outs.append((la, d, v, [(c.goal, tuple(c.tol), c.floor, c.action) for c in ch]))
+        outs.append((la, d, v, [(tuple(c.tol), c.floor, c.action) for c in ch]))
     (la0, d0, v0, c0), (la1, d1, v1, c1) = outs
     n = la0.shape[1]
     assert torch.allclose(la0, la1[:, :n], atol=1e-5) and torch.allclose(v0, v1, atol=1e-5)
@@ -594,7 +582,7 @@ def test_greedy_play_also_gives_segments_and_records_keep_the_table_and_candidat
     segs = []
     spec = pl.TableSpec(7, "4p-east", 0, lambda k: (LATEST,) * 4)
     pl.play([spec], {LATEST: brain}, ana, "tenhou", "cpu", 1, greedy=True, recorder=writer, on_segment=segs.append)
-    assert segs  # いちばん確率の高いものを選ぶ対局でも、局ごとの場面が渡る（explain の --greedy）
+    assert segs  # いちばん確率の高いものを選ぶ対局でも、局ごとの場面が渡る
     rec = next(read_records(str(tmp_path / "records" / "records_000000.jsonl.gz")))
     assert rec["table"] == 7 and 0 <= rec["seed"] < 2**62
     assert sum(1 for _ in replay(rec)) == len(rec["steps"])

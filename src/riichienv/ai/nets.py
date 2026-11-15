@@ -10,8 +10,7 @@
   計算（`balance`）をかけたもの。山読みの逆算（`wall_estimate`）は「それ以外」の列。
 - `ProgressNet`（手の進行の読み）：候補ごとに、テンパイまでの進み、鳴く回数、リーチするか、テンパイしたときの形、
   局の終わり方、この後に向聴数を増やす打牌をしたか、アガった巡目、アガったときの点数の段と役。
-- `PushNet`（押し引き）：取りに行くもの（アガリ・テンパイ・失点しないこと）、相手ごとの放銃の許容、高打点の
-  下限。許容と下限は、段ごとに自由な確率（形を決めない）。
+- `PushNet`（押し引き）：相手ごとの放銃の許容、高打点の下限。どちらも、段ごとに自由な確率（形を決めない）。
 - `ActionNet`（行動）：候補ごとの点数。点数状況（局の situation、各者の conditions、候補の riichi_conditions、
   結果ごとの表）は見ない。押し引きの決定は、候補と突き合わせた値（`compare`）にして候補に足す。
 
@@ -43,7 +42,6 @@ if hasattr(torch.backends, "mha") and hasattr(torch.backends.mha, "set_fastpath_
 TIERS = 24  # 点数の段の数（条件計算機の1つの「誰が、誰から」の段は22。余裕を持たせる）
 TOL = TIERS + 1  # 放銃の許容 L：段 L 以上を打たない（0＝絶対に打たない、TIERS＝何点でもよい）
 FLOOR = TIERS  # 高打点の下限：0＝何点でもよい、f＝段 f 以上
-GOALS = 3  # 取りに行くもの：0＝アガリ、1＝テンパイ、2＝失点しないこと
 GROUP_ROWS = 24  # 結果ごとの表の1つのまとまりの行の数（詰め物を含む）
 ROW_DIM = 7  # 1行の値：自分の最終順位の確率4、成績の見込み、確定か、自分の点数の動き
 GROUP_DIM = GROUP_ROWS * ROW_DIM + 1
@@ -57,7 +55,7 @@ PUSH_OPP_EXTRA = OPP_EXTRA + TIERS  # 押し引きの網の各者のトークン
 KIND_EXTRA = 3 + 3 * TIERS + 4  # 押し引きの網の牌の種類のトークン：待ち3、ロンの点数の段（3人）、濃淡4（÷4）
 CAND_WALL = 4  # 候補の、山にありそうな枚数の合計：待ち・受け入れ、進む牌、良くなる牌、役ありテンパイになる牌
 PUSH_CAND_EXTRA = CAND_EXTRA + CAND_WALL  # 押し引きの網の候補のトークン：上のものと、山の枚数の合計
-COMPARE_DIM = 3 + 3 + 1  # 決定と候補の比べ：取りに行くもの3、許容を超える見込み3、下限を満たす見込み1
+COMPARE_DIM = 3 + 1  # 決定と候補の比べ：許容を超える見込み3、下限を満たす見込み1
 PROGRESS_HEADS = {  # 手の進行の読みの出力と、その幅（押し引き・行動に、すべて確率にして渡す）
     "tenpai_turn": TURN_BINS,
     "calls": 4,
@@ -311,7 +309,6 @@ class PushNet(nn.Module):
     def __init__(self, width: int = 128, layers: int = 3):
         super().__init__()
         self.enc = Encoder(PUSH_EXTRA, width, layers)
-        self.goal = nn.Linear(width, GOALS)
         self.tol = nn.Linear(width, TOL)  # 相手ごと：段ごとに自由な確率
         self.floor = nn.Linear(width, FLOOR)
 
@@ -319,16 +316,14 @@ class PushNet(nn.Module):
         h = self.enc(x, self.USE)
         r = h["round"][:, 0]
         return {
-            "goal": self.goal(r),  # (B, GOALS)
             "tol": self.tol(h["players"][:, 1:].contiguous()),  # (B, 3, TOL)
             "floor": self.floor(r),  # (B, FLOOR)
         }
 
 
-def compare(x: dict[str, Tensor], opp: dict[str, Tensor], progress: dict[str, Tensor], goal, tol, floor) -> Tensor:
-    """決定と候補の比べ（B, C, COMPARE_DIM）。`goal`（B,）、`tol`（B, 3）、`floor`（B,）は選んだ段の番号。
+def compare(x: dict[str, Tensor], opp: dict[str, Tensor], progress: dict[str, Tensor], tol, floor) -> Tensor:
+    """決定と候補の比べ（B, C, COMPARE_DIM）。`tol`（B, 3）、`floor`（B,）は選んだ段の番号。
 
-    - 取りに行くもの：3つの印。
     - 放銃の許容（相手ごと）：その候補が切る牌で、許容を超える点数をロンされる見込み
       ＝ ロンされる確率の読み × 点数の段の読みのうち、許容の段以上の確率の合計。
     - 高打点の下限：テンパイの候補は、下限以上のロン（リーチして切る候補はリーチしたロン）になる待ちの枚数の割合。
@@ -336,7 +331,6 @@ def compare(x: dict[str, Tensor], opp: dict[str, Tensor], progress: dict[str, Te
     """
     b, c = x["cand"].shape[:2]
     dev = x["cand"].device
-    g = nn.functional.one_hot(goal, GOALS).float().unsqueeze(1).expand(b, c, GOALS)
     disc = x["cand"][..., CAND_DISCARD : CAND_DISCARD + 34]  # (B, C, 34)
     ron = torch.softmax(opp["ron"], -1)  # (B, 3, 34, T)
     j = torch.arange(TIERS, device=dev)
@@ -354,7 +348,7 @@ def compare(x: dict[str, Tensor], opp: dict[str, Tensor], progress: dict[str, Te
     read_meet = (win * (j.view(1, 1, -1) >= floor.view(-1, 1, 1)).float()).sum(-1)
     tenpai = x["cand"][..., CAND_TENPAI] > 0.5
     floor_meet = torch.where(tenpai, tenpai_meet, read_meet).unsqueeze(-1)
-    return torch.cat([g, exceed, floor_meet], -1)
+    return torch.cat([exceed, floor_meet], -1)
 
 
 class ActionNet(nn.Module):

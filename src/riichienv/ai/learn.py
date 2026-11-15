@@ -11,7 +11,7 @@
    残す。
 2. 局の成績（局の前後の成績の見込みの差。最後の局は確定の値）を `learn_reward_scale` で割り、局の終わりに返す。
    局の中は γ＝1、λ＝`learn_gae_lambda` で有利さを出す。有利さは、集めた場面すべてでならす。
-3. PPO：押し引きの決定（取りに行くもの・相手ごとの放銃の許容・高打点の下限）と行動は、確率の比を別々に持ち、
+3. PPO：押し引きの決定（相手ごとの放銃の許容・高打点の下限）と行動は、確率の比を別々に持ち、
    場面の有利さを共有する。価値の見積もりは1つ（別の網）。迷いを残す項は、決定と行動で重みを分ける。
    押し引きの決定に、こちらが決めた正解は与えない（規則の正解の損失は、2026-11-14 に外した。利用者の指摘：
    こちらが正解を作ると、その正解を目指してしまい、試行錯誤にならない）。
@@ -250,7 +250,7 @@ class Trainer:
                 # 方策の動き：このミニバッチで重みを動かす前に測る（それまでの歩で動いた分）
                 kl_a, kl_d = sums["kl_action"], sums["kl_decide"]
                 kl = kl_a + kl_d
-                if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との食い違い（0 に近いはず）
+                if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との差（0 に近いはず）
                     stats["kl0_action"] = [sums["kl_abs_action"]]
                     stats["kl0_decide"] = [sums["kl_abs_decide"]]
                 if kl > cfg.learn_target_kl and not stop_policy:
@@ -276,7 +276,7 @@ class Trainer:
                     stats.setdefault(f"grad_{k}", []).append(float(torch.stack(g).norm()) if g else 0.0)
                 nn.utils.clip_grad_norm_([p for ps in parts.values() for p in ps], 1.0)
                 self.opt.step()
-                for k in ("loss_pi", "loss_v", "ent_decide", "ent_goal", "ent_tol", "ent_floor", "ent_action"):
+                for k in ("loss_pi", "loss_v", "ent_decide", "ent_tol", "ent_floor", "ent_action"):
                     stats.setdefault(k, []).append(sums[k])
                 stats.setdefault("kl", []).append(kl)
         out = {k: float(np.mean(v)) for k, v in stats.items()}
@@ -305,7 +305,6 @@ class Trainer:
         stats = self.ppo(steps, adv, ret) if steps else {}
         self.updates += 1
         self.last_ev = ev
-        goals = np.sum([r.goals for r in results], 0)
         kyokus = max(sum(r.kyokus for r in results), 1)
         plain = [r for r in results if not r.high_start]
         tols = [st.choice.tol for st in steps]
@@ -324,8 +323,7 @@ class Trainer:
             "riichi": sum(r.riichi for r in results) / kyokus,
             "calls": sum(r.calls for r in results) / kyokus,
             "draw": sum(r.draws for r in results) / kyokus,
-            "goal_share": (goals / max(goals.sum(), 1)).round(3).tolist(),
-            **mismatch_rates(results),
+            **tol0_rates(results),
             "gens_used": self.last_gens,
             "high_tables": sum(1 for r in results if r.high_start),
             "tol_mean": float(np.mean(tols)) if tols else 0.0,
@@ -417,7 +415,6 @@ def _ppo_chunk(self, steps, idx, adv, ret, n: int, value_only: bool, chunk: int)
     full = fill(mb, dev, chunk)
     x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], dev)
     x2, opp, progress = self.brain.reads(x)
-    goal = torch.tensor([s.choice.goal for s in full], device=dev)
     tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(dev)
     floor = torch.tensor([s.choice.floor for s in full], device=dev)
     action = torch.tensor([s.choice.action for s in mb], device=dev)
@@ -426,14 +423,10 @@ def _ppo_chunk(self, steps, idx, adv, ret, n: int, value_only: bool, chunk: int)
     a = torch.from_numpy(adv[idx]).to(dev)
     rt = torch.from_numpy(ret[idx]).to(dev)
     with torch.set_grad_enabled(not value_only):  # 価値だけの歩では、方策の網は動きを測るためだけに通す
-        la = self.brain.action_logits(x2, opp, progress, goal, tol, floor)[:m]
+        la = self.brain.action_logits(x2, opp, progress, tol, floor)[:m]
         d = {k: v[:m] for k, v in self.brain.decide_logits(x2).items()}
-    goal, tol, floor = goal[:m], tol[:m], floor[:m]
-    new_d = (
-        d["goal"].gather(-1, goal[:, None])[:, 0]
-        + d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1)
-        + d["floor"].gather(-1, floor[:, None])[:, 0]
-    )
+    tol, floor = tol[:m], floor[:m]
+    new_d = d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1) + d["floor"].gather(-1, floor[:, None])[:, 0]
     new_a = la.gather(-1, action[:, None])[:, 0]
     value = self.brain.value_of(x2)[:m]
     loss_pi = 0.0
@@ -442,10 +435,9 @@ def _ppo_chunk(self, steps, idx, adv, ret, n: int, value_only: bool, chunk: int)
         clipped = torch.clamp(ratio, 1 - cfg.learn_clip, 1 + cfg.learn_clip)
         loss_pi = loss_pi - torch.min(ratio * a, clipped * a).sum() / n
     ent = lambda lp: -(lp.exp() * lp).sum(-1)  # noqa: E731
-    ent_goal = ent(d["goal"]).sum() / n
     ent_tol = ent(d["tol"]).mean(-1).sum() / n  # 相手3人の平均（1回で通すときの mean と同じ）
     ent_floor = ent(d["floor"]).sum() / n
-    ent_d = ent_goal + ent_tol + ent_floor
+    ent_d = ent_tol + ent_floor
     valid = x["cand_mask"][:m]
     ent_a = (-(la.exp() * la.masked_fill(~valid, 0)).sum(-1)).sum() / n
     loss_v = ((value - rt) ** 2).sum() / n
@@ -461,7 +453,6 @@ def _ppo_chunk(self, steps, idx, adv, ret, n: int, value_only: bool, chunk: int)
         "loss_pi": f(loss_pi),
         "loss_v": f(loss_v),
         "ent_decide": f(ent_d),
-        "ent_goal": f(ent_goal),
         "ent_tol": f(ent_tol),
         "ent_floor": f(ent_floor),
         "ent_action": f(ent_a),
@@ -477,40 +468,33 @@ def probe(brain: Brain, steps, device, cfg: AiConfig, n: int = 1024, seed: int =
     """押し引きの決定だけを書き換えて、行動を選ぶモデルの確率がどう変わるかを見る確かめ（学習には使わない）。
 
     同じ場面（最大 `n` 個）で、決定の1つだけを替え、ほかはそのままにして、行動の確率を比べる。
-    - `probe_tv_goal_0_1`・`probe_tv_goal_0_2`：取りに行くものを 0（アガリ）から 1（テンパイ）・2（失点しないこと）
-      に替えたときの、行動の確率の動き（2つの確率の差の絶対値の合計 ÷ 2 の平均。0 なら何も変わらない）。
     - `probe_tv_tol`：放銃の許容を、3人とも 0（絶対に打たない）にしたときと、3人ともいちばん上（何点でもよい）に
-      したときの、行動の確率の動き。`probe_tv_floor`：高打点の下限を、0 といちばん上で比べた動き。
-    - `probe_unsafe_goal`：取りに行くものが 0・1・2 のそれぞれのときに、当たりうる形のある牌（3人のだれかに
-      対して、当たりうる形の数が0でない牌）を切る確率の合計の平均。`probe_unsafe_tol`：許容が 0 のときと、
-      いちばん上のときの、同じ値。どちらも、当たりうる形のない牌と、ある牌の両方を切れる場面だけで数える
-      （`probe_unsafe_scenes` が、その場面の数）。"""
+      したときの、行動の確率の動き（2つの確率の差の絶対値の合計 ÷ 2 の平均。0 なら何も変わらない）。
+      `probe_tv_floor`：高打点の下限を、0 といちばん上で比べた動き。
+    - `probe_unsafe_tol`：許容が 0 のときと、いちばん上のときの、当たりうる形のある牌（3人のだれかに対して、
+      当たりうる形の数が0でない牌）を切る確率の合計の平均。当たりうる形のない牌と、ある牌の両方を切れる場面
+      だけで数える（`probe_unsafe_scenes` が、その場面の数）。"""
     if not steps:
         return {}
     rng = np.random.default_rng([cfg.seed, seed, 3])
     pick = rng.choice(len(steps), size=min(n, len(steps)), replace=False)
     chunk = chunk_size(cfg)
-    tv = {"goal_0_1": 0.0, "goal_0_2": 0.0, "tol": 0.0, "floor": 0.0}
-    unsafe_goal, unsafe_tol, scenes = np.zeros(3), np.zeros(2), 0
+    tv = {"tol": 0.0, "floor": 0.0}
+    unsafe_tol, scenes = np.zeros(2), 0
     for c in range(0, len(pick), chunk):
         mb = [steps[j] for j in pick[c : c + chunk]]
         m = len(mb)
         full = fill(mb, device, chunk)
         x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], device)
         x2, opp, progress = brain.reads(x)
-        goal = torch.tensor([s.choice.goal for s in full], device=device)
         tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(device)
         floor = torch.tensor([s.choice.floor for s in full], device=device)
-        variants = (
-            [(torch.full_like(goal, g), tol, floor) for g in range(nets.GOALS)]
-            + [(goal, torch.full_like(tol, v), floor) for v in (0, nets.TOL - 1)]
-            + [(goal, tol, torch.full_like(floor, v)) for v in (0, nets.FLOOR - 1)]
-        )
-        probs = [brain.action_logits(x2, opp, progress, g, t, f)[:m].exp() for g, t, f in variants]
-        by_goal, by_tol, by_floor = probs[:3], probs[3:5], probs[5:]
+        variants = [(torch.full_like(tol, v), floor) for v in (0, nets.TOL - 1)] + [
+            (tol, torch.full_like(floor, v)) for v in (0, nets.FLOOR - 1)
+        ]
+        probs = [brain.action_logits(x2, opp, progress, t, f)[:m].exp() for t, f in variants]
+        by_tol, by_floor = probs[:2], probs[2:]
         dist = lambda a, b: float((a - b).abs().sum(-1).sum()) / 2  # noqa: E731
-        tv["goal_0_1"] += dist(by_goal[0], by_goal[1])
-        tv["goal_0_2"] += dist(by_goal[0], by_goal[2])
         tv["tol"] += dist(*by_tol)
         tv["floor"] += dist(*by_floor)
         cand = x["cand"][:m]
@@ -520,12 +504,10 @@ def probe(brain: Brain, steps, device, cfg: AiConfig, n: int = 1024, seed: int =
         both = (unsafe.sum(-1) > 0) & ((discard.float() - unsafe).sum(-1) > 0)
         scenes += int(both.sum())
         weight = unsafe * both.float().unsqueeze(-1)  # 当たりうる形のある牌を切る確率を、両方切れる場面だけで足す
-        unsafe_goal += [float((q * weight).sum()) for q in by_goal]
         unsafe_tol += [float((q * weight).sum()) for q in by_tol]
     k = len(pick)
     out = {f"probe_tv_{name}": v / k for name, v in tv.items()}
     out["probe_unsafe_scenes"] = scenes
-    out["probe_unsafe_goal"] = (unsafe_goal / max(scenes, 1)).round(4).tolist()
     out["probe_unsafe_tol"] = (unsafe_tol / max(scenes, 1)).round(4).tolist()
     return out
 
@@ -550,15 +532,11 @@ def keep_generations(gens: list[int], recent: int, old: int, old_every: int) -> 
     return sorted(new + (rest[-old:] if old > 0 else []))
 
 
-def mismatch_rates(results: list[pl.Result]) -> dict:
-    """押し引きの決定と行動の食い違いの割合（play.py の `mismatch`）。"""
-    m = np.sum([r.mismatch for r in results], 0) if results else np.zeros(4)
-    return {
-        "goal2_scenes": int(m[0]),
-        "goal2_unsafe": float(m[1] / max(m[0], 1)),
-        "tol0_count": int(m[2]),
-        "tol0_unsafe": float(m[3] / max(m[2], 1)),
-    }
+def tol0_rates(results: list[pl.Result]) -> dict:
+    """放銃の許容0（絶対に打たない）を選んだ相手の数（`tol0_count`）と、そのうち、その相手に安全な牌が候補に
+    あるのに、その相手に安全でない牌を切った割合（`tol0_unsafe`）。play.py の `tol0_counts`。"""
+    m = np.sum([r.tol0 for r in results], 0) if results else np.zeros(2)
+    return {"tol0_count": int(m[0]), "tol0_unsafe": float(m[1] / max(m[0], 1))}
 
 
 def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: int = EVAL_SEED) -> dict:
@@ -583,7 +561,7 @@ def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: in
         pay = np.array([r.payoff[r.learner] for r in res])
         ranks = np.array([r.ranks[r.learner] for r in res])
         kyokus = max(sum(r.kyokus for r in res), 1)
-        goals = np.sum([r.goals for r in res], 0)
+        decided = np.sum([r.decided for r in res], 0)
         out[mode if greedy else f"{mode}/sample"] = {
             "games": len(res),
             "payoff": float(pay.mean()),
@@ -593,8 +571,9 @@ def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: in
             "deal_in": sum(r.deal_in for r in res) / kyokus,
             "riichi": sum(r.riichi for r in res) / kyokus,
             "calls": sum(r.calls for r in res) / kyokus,
-            "goal_share": (goals / max(goals.sum(), 1)).round(3).tolist(),
-            **mismatch_rates(res),
+            "tol_mean": float(decided[1] / max(decided[0], 1)),
+            "floor_mean": float(decided[2] / max(decided[0], 1)),
+            **tol0_rates(res),
         }
     return out
 

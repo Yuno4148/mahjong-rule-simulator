@@ -174,6 +174,7 @@ def test_truths_are_what_happened_in_the_record(tmp_path):
                 assert len(q.draw) == 4
         assert all(len(v) == 3 for v in safe.values())  # 下家・対面・上家のそれぞれに安全か
         opp, _, _ = rd.game_samples(rec, 200, 0, np.random.default_rng(0))
+        rd._fill_scenes(rec, points, set(), set(range(len(points))), None)  # 全部の歩を、全部の正解にする
         tsumo_kyokus = set(rd._tsumo_wins(rec, points))
         for s in opp:
             assert s["tsumo_mask"].sum() <= 1

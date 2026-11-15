@@ -88,6 +88,7 @@ class AiConfig:
     reads_opp_per_game: int = 40  # 1対局から、相手の読みのデータに使う場面の上限
     reads_prog_per_game: int = 60  # 1対局から、手の進行の読みのデータに使う場面の上限（モデルで打った席）
     reads_games_per_shard: int = 200  # データのファイル1つに入れる対局の数
+    reads_workers: int = 0  # 読みのデータを新しく取り出すときに、対局を分けて並べて動かすプロセスの数（0＝CPUの数）
     reads_epochs: int = 3
     reads_lr: float = 3e-4
     reads_batch: int = 256

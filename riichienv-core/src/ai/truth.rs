@@ -72,7 +72,7 @@ fn tier_of(
 
 fn seat_truth(
     state: &GameState,
-    table: &ConditionTable,
+    table: Option<&ConditionTable>,
     probe: &mut GameState,
     ura: &[u8],
     seat: u8,
@@ -109,9 +109,10 @@ fn seat_truth(
         safe_tiles,
         unsafe_tiles: p.hand.len() as u8 - safe_tiles,
     };
-    if p.hand.len() % 3 != 1 {
+    // 表がないとき（ロンとツモの正解を数えないとき）と、手牌が3n+1枚でないときは、ここまで。
+    let Some(table) = table.filter(|_| p.hand.len() % 3 == 1) else {
         return truth;
-    }
+    };
 
     let eval = HandEvaluator::new(p.hand.clone(), p.melds.clone());
     let wind = Wind::from((seat + 4 - state.oya) % 4);
@@ -177,6 +178,13 @@ fn seat_truth(
 /// 見えない情報を読むので、読みのモデルの正解を作るときだけ呼ぶ（打つときの入力には使わない）。
 /// 状態は変えない（観測を作る副作用は、複製の方に起こす）。
 pub fn truth(state: &GameState) -> Truth {
+    truth_with(state, true)
+}
+
+/// `truth` の、ロンとツモの正解を数えるかを選べるもの。`full` が偽なら、ロンとツモの正解（`ron`・
+/// `ron_tier`・`ron_tier_no_ippatsu`・`tsumo_tier`）は数えず、ロンできない・段なしのまま返す（向聴数、
+/// 手牌の枚数、安全な牌の数、山の牌は、`full` によらず同じ）。
+pub fn truth_with(state: &GameState, full: bool) -> Truth {
     let sit = Situation {
         scores: std::array::from_fn(|i| state.players[i].score),
         oya: state.oya,
@@ -185,11 +193,12 @@ pub fn truth(state: &GameState) -> Truth {
         sticks: state.riichi_sticks,
         game_mode: state.game_mode,
     };
-    let table = ConditionTable::new(sit, &state.rule);
+    let table = full.then(|| ConditionTable::new(sit, &state.rule));
     // 裏ドラ表示牌は、牌の番号のまま取る（文字列を経ると、字牌が読めずに落ちる）。
     let ura: Vec<u8> = state._get_ura_indicators();
     let mut probe = state.clone();
-    let seats = std::array::from_fn(|s| seat_truth(state, &table, &mut probe, &ura, s as u8));
+    let seats =
+        std::array::from_fn(|s| seat_truth(state, table.as_ref(), &mut probe, &ura, s as u8));
 
     let live = &state.wall.tiles[state.wall.tiles.len() - state.wall.drawable_count as usize..];
     let mut wall_counts = [0u8; TILE_MAX];
@@ -270,6 +279,30 @@ mod tests {
         assert_eq!(ippatsu.ron_tier_no_ippatsu, miss.ron_tier);
         // 一発は、ツモの段に入らない。
         assert_eq!(ippatsu.tsumo_tier, miss.tsumo_tier);
+    }
+
+    #[test]
+    fn the_light_truth_matches_the_full_one_except_ron_and_tsumo() {
+        let mut state = state_with(TANYAO);
+        state.players[1].riichi_declared = true;
+        let (full, light) = (truth(&state), truth_with(&state, false));
+        assert!(full.seats[1].ron.iter().any(|&r| r));
+        assert_eq!(full.wall_counts, light.wall_counts);
+        for (f, l) in full.seats.iter().zip(&light.seats) {
+            assert_eq!((f.shanten, f.hand_counts), (l.shanten, l.hand_counts));
+            assert_eq!(
+                (f.safe_tiles, f.unsafe_tiles),
+                (l.safe_tiles, l.unsafe_tiles)
+            );
+            assert!(l.ron.iter().all(|&r| !r));
+            assert!(
+                l.ron_tier
+                    .iter()
+                    .chain(&l.ron_tier_no_ippatsu)
+                    .chain(&l.tsumo_tier)
+                    .all(Option::is_none)
+            );
+        }
     }
 
     #[test]

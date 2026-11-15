@@ -3,7 +3,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use riichienv_core::ai::schedule::round_schedule;
-use riichienv_core::ai::truth::{SeatTruth, truth};
+use riichienv_core::ai::truth::{SeatTruth, truth_with};
 use riichienv_core::rule::GameRule;
 use riichienv_core::state::GameState;
 
@@ -26,8 +26,9 @@ fn tier_bytes<'py>(
 }
 
 /// The truth of a four-player game state. See `RiichiEnv.ai_truth` in `_riichienv.pyi`.
-pub fn truth_dict(py: Python<'_>, state: &GameState) -> PyResult<Py<PyAny>> {
-    let t = truth(state);
+/// With `full` false, the ron and tsumo entries are left uncounted (no ron, every tier -1).
+pub fn truth_dict(py: Python<'_>, state: &GameState, full: bool) -> PyResult<Py<PyAny>> {
+    let t = truth_with(state, full);
     let d = PyDict::new(py);
     d.set_item(
         "shanten",

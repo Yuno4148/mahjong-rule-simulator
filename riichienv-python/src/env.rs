@@ -752,6 +752,19 @@ impl RiichiEnv {
         Ok(list.unbind().into())
     }
 
+    /// The entries of `mjai_log` from index `start` on (empty if `start` is at or past the end).
+    /// Decodes only those entries, unlike `mjai_log`, which decodes the whole log on every access.
+    pub fn mjai_log_from(&self, py: Python, start: usize) -> PyResult<Py<PyAny>> {
+        let json = py.import("json")?;
+        let loads = json.getattr("loads")?;
+        let list = pyo3::types::PyList::empty(py);
+        let log: &Vec<String> = with_variant!(self, |s| &s.mjai_log);
+        for s in log.iter().skip(start) {
+            list.append(loads.call1((s,))?)?;
+        }
+        Ok(list.unbind().into())
+    }
+
     #[pyo3(signature = (players=None))]
     pub fn get_observations<'py>(
         &mut self,
@@ -961,14 +974,16 @@ impl RiichiEnv {
 
     /// The truth of the current state, for building the targets of a reading model. It reads
     /// hidden information (every hand, the wall, the ura dora): never use it as an input for
-    /// playing. Four-player games only.
-    pub fn ai_truth(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    /// playing. Four-player games only. With `full` false, the ron and tsumo entries are not
+    /// counted (faster; ron all 0, every tier -1).
+    #[pyo3(signature = (full=true))]
+    pub fn ai_truth(&self, py: Python<'_>, full: bool) -> PyResult<Py<PyAny>> {
         let GameStateVariant::FourPlayer(s) = &self.variant else {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "ai_truth supports four-player games only",
             ));
         };
-        crate::ai_truth::truth_dict(py, s)
+        crate::ai_truth::truth_dict(py, s, full)
     }
 
     /// The action the "zentsuppa" machine (a fixed-rule opponent for AI training) takes for

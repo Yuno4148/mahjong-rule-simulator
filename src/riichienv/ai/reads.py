@@ -39,8 +39,10 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import multiprocessing
 import os
 import pickle
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -83,28 +85,32 @@ def _i16(b) -> np.ndarray:
 
 @dataclass
 class Truth:
-    """1つの歩の、本体の `ai_truth`（席ごと）。"""
+    """1つの歩の、本体の `ai_truth`（席ごと）。
+
+    `full` が偽で作ったもの（軽い正解）は、ロンとツモの正解（`ron`・`ron_tier`・`ron_tier_no_ippatsu`・
+    `tsumo_tier`）を数えず、None にする（使えば落ちる）。向聴数・手牌・安全な牌の数・山は、どちらでも同じ。"""
 
     shanten: np.ndarray  # (4,)
     hand: np.ndarray  # (4, 34)
-    ron: np.ndarray  # (4, 34) bool
-    ron_tier: np.ndarray  # (4, 34)
-    ron_tier_no_ippatsu: np.ndarray  # (4, 34)
-    tsumo_tier: np.ndarray  # (4, 34)
+    ron: np.ndarray | None  # (4, 34) bool
+    ron_tier: np.ndarray | None  # (4, 34)
+    ron_tier_no_ippatsu: np.ndarray | None  # (4, 34)
+    tsumo_tier: np.ndarray | None  # (4, 34)
     wall: np.ndarray  # (34,)
     safe: np.ndarray  # (4,)
     unsafe: np.ndarray  # (4,)
 
     @classmethod
-    def of(cls, env) -> Truth:
-        d = env.ai_truth()
+    def of(cls, env, full: bool = True) -> Truth:
+        d = env.ai_truth(full)
+        tiers = lambda key: _i16(d[key]).reshape(4, 34) if full else None  # noqa: E731
         return cls(
             np.array(d["shanten"]),
             _u8(d["hand_counts"]).reshape(4, 34),
-            _u8(d["ron"]).reshape(4, 34) > 0,
-            _i16(d["ron_tier"]).reshape(4, 34),
-            _i16(d["ron_tier_no_ippatsu"]).reshape(4, 34),
-            _i16(d["tsumo_tier"]).reshape(4, 34),
+            _u8(d["ron"]).reshape(4, 34) > 0 if full else None,
+            tiers("ron_tier"),
+            tiers("ron_tier_no_ippatsu"),
+            tiers("tsumo_tier"),
             _u8(d["wall_counts"]),
             np.array(d["safe_tiles"]),
             np.array(d["unsafe_tiles"]),
@@ -166,12 +172,17 @@ def _new_wins(env, seen: int) -> dict[int, tuple[list[int], list[int]]]:
 
 def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict, list[dict]]:
     """記録を再生して、歩ごとの判断する席と正解、局ごとの本体の記録、打牌ごとの安全（切った席の下家・対面・
-    上家のそれぞれに安全か）、局の始まりの点数状況（本体の reset の引数）を返す。"""
+    上家のそれぞれに安全か）、局の始まりの点数状況（本体の reset の引数）を返す。
+
+    正解は、全部の歩で軽い正解（ロンとツモの正解を数えないもの）にする。ロンとツモの正解が要る歩だけ、
+    `_fill_scenes` の2回目の再生で、全部の正解に置き換える。"""
     points: list[Point] = []
     kyoku_events: list[list[dict]] = []
     starts_at: list[dict] = []
     safe: dict[tuple[int, int, int], tuple[bool, bool, bool]] = {}
     kyoku, pos, env = -1, 0, None
+    log: list[dict] = []  # 本体の記録（mjai_log）。歩ごとに、増えた分だけを足す（再生の途中で本体は reset しない）
+    starts: list[int] = []  # log の中の、局の始まり（start_kyoku）の位置
     pending: set[int] = set()
     seen_wins = seen_draws = 0
     for st in replay(record):
@@ -182,8 +193,9 @@ def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict, l
         if len(env.draw_log) > seen_draws and points:  # 前の歩で流局した
             points[-1].draw = tuple(bool(v) for v in env.draw_log[-1])
             seen_draws = len(env.draw_log)
-        log = env.mjai_log
-        starts = [i for i, e in enumerate(log) if e["type"] == "start_kyoku"]
+        new = env.mjai_log_from(len(log))
+        starts += [len(log) + i for i, e in enumerate(new) if e["type"] == "start_kyoku"]
+        log += new
         if len(starts) - 1 != kyoku:
             if kyoku >= 0:
                 kyoku_events.append(log[pos : starts[-1]])
@@ -217,7 +229,7 @@ def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict, l
                 st.index,
                 _deciders(st, pending),
                 dict(st.actions),
-                Truth.of(env),
+                Truth.of(env, full=False),
                 kyoku,
                 {},
                 {},
@@ -225,7 +237,7 @@ def _replay_points(record: dict) -> tuple[list[Point], list[list[dict]], dict, l
             )
         )
     if env is not None:
-        kyoku_events.append(env.mjai_log[pos:])
+        kyoku_events.append(log[pos:] + env.mjai_log_from(len(log)))
         if len(env.win_log) > seen_wins and points:
             points[-1].wins = _new_wins(env, seen_wins)
         if len(env.draw_log) > seen_draws and points:
@@ -257,12 +269,33 @@ def high_starts(record: dict, starts_at: list[dict]) -> list[dict]:
     return out
 
 
-def _fill_scenes(record: dict, points: list[Point], want: set[tuple[int, int]], draw_max_shanten) -> None:
-    """もう一度再生して、データに使う（歩, 席）の場面と候補だけを作る。"""
+def _fill_scenes(
+    record: dict, points: list[Point], want: set[tuple[int, int]], full_at: set[int], draw_max_shanten
+) -> None:
+    """もう一度再生して、データに使う（歩, 席）の場面と候補だけを作る。歩 `full_at` では、正解を、ロンと
+    ツモの正解まで数えた全部の正解に置き換える。"""
     for i, st in enumerate(replay(record)):
+        if i in full_at:
+            points[i].truth = Truth.of(st.env)
         for pid in points[i].deciders:
             if (i, pid) in want:
                 points[i].scenes[pid] = scene_of(st.env, st.obs[pid], draw_max_shanten)
+
+
+def _full_truth_steps(points: list[Point], discards, picked: set[tuple[int, int]]) -> set[int]:
+    """ロンとツモの正解（全部の正解）が要る歩。
+
+    - データに選んだ場面の歩（相手の読み：待ち・ロンの点数の段）。
+    - アガリの行動（ツモ・ロン）を渡した歩と、その1つ前の歩（アガリの点数の段が一覧に当たらないときの、
+      ロンの段とツモの段）。
+    - どの席でも、テンパイになる打牌をした歩の次の歩（手の進行の読み：待ちの数と良い形）。"""
+    out = {i for i, _ in picked}
+    for i, p in enumerate(points):
+        if any(a.action_type in WINS for a in p.actions.values()):
+            out.update(j for j in (i - 1, i) if j >= 0)
+    for seat_discards in discards.values():
+        out.update(step + 1 for step, _, after in seat_discards if after == 0 and step + 1 < len(points))
+    return out
 
 
 def _next_discards(points: list[Point]) -> dict[int, list[tuple[int, int, int]]]:
@@ -311,7 +344,8 @@ def game_samples(record: dict, opp_cap: int, prog_cap: int, rng: np.random.Gener
     opp_pick = sample(every, opp_cap)
     # 手の進行の読みのモデルは、モデルで打った席だけ（今の循環の牌譜に機械の席はない。古い牌譜のための条件）
     prog_pick = sample([(i, s) for i, s in every if kinds[i][s] != "machine"], prog_cap)
-    _fill_scenes(record, points, opp_pick | prog_pick, draw_max_shanten)
+    picked = opp_pick | prog_pick
+    _fill_scenes(record, points, picked, _full_truth_steps(points, discards, picked), draw_max_shanten)
     opp_out, prog_out = [], []
     tsumo_wins = _tsumo_wins(record, points)
     for i, p in enumerate(points):
@@ -535,12 +569,65 @@ def _read_note(data_path: str, note_path: str, key: list) -> dict | None:
     return note if note.get("key") == key else None
 
 
+def _extract_game(rec: dict, folder: str, key: list, cfg: AiConfig, dms) -> dict:
+    """対局1つの記録をたどって、場面と正解を作り、対局1つぶんのデータと控えを書く。控えを返す。
+
+    使う場面の選び方と、学習用・確かめ用の分け方は、対局の番号（seed）だけで決まる（どのプロセスで、どの順で
+    動かしても同じ）。"""
+    seed = rec["seed"]
+    data_path, note_path = _game_files(folder, seed)
+    val = bool(np.random.default_rng([cfg.reads_seed, seed]).random() < cfg.reads_val_ratio)
+    rng = np.random.default_rng([cfg.reads_seed, seed, 1])  # 使う場面の選び方（対局ごとに決まる）
+    opp, prog, highs = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
+    for sample in opp + prog:
+        sample["val"] = val
+    with open(data_path + ".tmp", "wb") as f:
+        pickle.dump({"opp": opp, "prog": prog}, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(data_path + ".tmp", data_path)
+    note = {"key": key, "val": val, "highs": highs}
+    with open(note_path + ".tmp", "w") as f:
+        json.dump(note, f)
+    os.replace(note_path + ".tmp", note_path)
+    return note
+
+
+def _workers(cfg: AiConfig) -> int:
+    if cfg.reads_workers > 0:
+        return cfg.reads_workers
+    count = getattr(os, "process_cpu_count", os.cpu_count)()
+    return max(count or 1, 1)
+
+
+def _extract_games(todo: list[dict], folder: str, key: list, cfg: AiConfig, dms, log) -> dict[int, dict]:
+    """まだ取り出していない対局 `todo` を取り出す（`reads_workers` のプロセスに分けて並べる）。seed → 控え。"""
+    notes: dict[int, dict] = {}
+    workers = min(_workers(cfg), len(todo))
+
+    def done(note: dict, rec: dict) -> None:
+        notes[rec["seed"]] = note
+        if len(notes) % 50 == 0:
+            log(f"読みのデータ：新しく {len(notes)} 対局をたどった")
+
+    if workers <= 1:
+        for rec in todo:
+            done(_extract_game(rec, folder, key, cfg, dms), rec)
+        return notes
+    # spawn：親の状態（torch・CUDA など）を受け継がない、新しいプロセスで動かす
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        n = len(todo)
+        for note, rec in zip(
+            pool.map(_extract_game, todo, [folder] * n, [key] * n, [cfg] * n, [dms] * n), todo, strict=True
+        ):
+            done(note, rec)
+    return notes
+
+
 def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bool = False, log=print) -> dict:
     """記録から、相手の読みのモデルと手の進行の読みのモデルのデータを作る。`max_games` は使う対局の数の上限
     （`recent` なら新しい方から）。
 
     データは、対局ごとに1つずつ置く。前に取り出した対局は、たどり直さない（新しく増えた対局だけを、記録から
-    たどる）。使わなくなった対局の分は消す。"""
+    たどる。`reads_workers` のプロセスに分けて並べる）。使わなくなった対局の分は消す。"""
     folder = reads_dir(run)
     os.makedirs(os.path.join(folder, "games"), exist_ok=True)
     for old in glob.glob(os.path.join(folder, "shard_*.pkl")):  # 前の作り（対局をまとめたファイル）の残り
@@ -548,33 +635,26 @@ def build_data(run: str, cfg: AiConfig, max_games: int | None = None, recent: bo
     dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
     key = [DATA_VERSION, cfg.reads_opp_per_game, cfg.reads_prog_per_game, dms, cfg.reads_val_ratio, cfg.reads_seed]
     order: list[int] = []
-    fresh = val_games = 0
-    found: list[dict] = []
+    notes: dict[int, dict] = {}
+    todo: list[dict] = []
+    pending: set[int] = set()
     for rec in _records(record_files(run), recent):
         if max_games is not None and len(order) >= max_games:
             break
         seed = rec["seed"]
-        data_path, note_path = _game_files(folder, seed)
-        note = _read_note(data_path, note_path, key)
-        if note is None:  # まだ取り出していない対局：記録をたどって、場面と正解を作る
-            val = bool(np.random.default_rng([cfg.reads_seed, seed]).random() < cfg.reads_val_ratio)
-            rng = np.random.default_rng([cfg.reads_seed, seed, 1])  # 使う場面の選び方（対局ごとに決まる）
-            opp, prog, highs = game_samples(rec, cfg.reads_opp_per_game, cfg.reads_prog_per_game, rng, dms)
-            for sample in opp + prog:
-                sample["val"] = val
-            with open(data_path + ".tmp", "wb") as f:
-                pickle.dump({"opp": opp, "prog": prog}, f, protocol=pickle.HIGHEST_PROTOCOL)
-            os.replace(data_path + ".tmp", data_path)
-            note = {"key": key, "val": val, "highs": highs}
-            with open(note_path + ".tmp", "w") as f:
-                json.dump(note, f)
-            os.replace(note_path + ".tmp", note_path)
-            fresh += 1
-            if fresh % 50 == 0:
-                log(f"読みのデータ：新しく {fresh} 対局をたどった")
         order.append(seed)
-        val_games += int(note["val"])
-        found += note["highs"]
+        if seed in notes or seed in pending:  # 同じ対局が2度出たときは、1度だけ取り出す
+            continue
+        note = _read_note(*_game_files(folder, seed), key)
+        if note is None:  # まだ取り出していない対局：あとで、記録をたどって、場面と正解を作る
+            todo.append(rec)
+            pending.add(seed)
+        else:
+            notes[seed] = note
+    fresh = len(todo)
+    notes.update(_extract_games(todo, folder, key, cfg, dms, log))
+    val_games = sum(int(notes[seed]["val"]) for seed in order)
+    found = [h for seed in order for h in notes[seed]["highs"]]
     keep = {os.path.basename(path) for seed in order for path in _game_files(folder, seed)}
     for path in glob.glob(os.path.join(folder, "games", "g_*")):
         if os.path.basename(path) not in keep:

@@ -1030,7 +1030,11 @@ class RiichiEnv:
     def ai_conditions_now(self) -> dict[str, Any]:
         """``ai_conditions`` of this game's current round (its own rule and game length). Four-player games only."""
         ...
-    def ai_truth(self) -> dict[str, Any]:
+    def mjai_log_from(self, start: int) -> list[dict[str, Any]]:
+        """The entries of ``mjai_log`` from index ``start`` on (empty if ``start`` is at or past the end). Only
+        those entries are decoded (``mjai_log`` decodes the whole log on every access)."""
+        ...
+    def ai_truth(self, full: bool = True) -> dict[str, Any]:
         """
         The truth of the current state, for building the targets of a reading model. It reads hidden
         information (every hand, the wall, the ura dora): never use it as an input for playing.
@@ -1053,7 +1057,8 @@ class RiichiEnv:
         - ``wall_counts``: uint8, 34, the tiles left in the live wall (the dead wall excluded), the same for all seats.
 
         Ron and tsumo are counted only for a hand of 3n+1 tiles (the seat to discard has 3n+2: shanten and
-        counts only).
+        counts only). With ``full=False`` they are not counted for any seat (faster): ``ron`` is all 0 and
+        every tier -1; the other entries are the same as with ``full=True``.
         """
         ...
     def zentsuppa_action(self, obs: Observation) -> Action:

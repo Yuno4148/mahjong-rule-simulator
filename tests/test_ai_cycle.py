@@ -2,6 +2,7 @@
 
 import json
 import os
+import pickle
 from types import SimpleNamespace
 
 import numpy as np
@@ -639,7 +640,7 @@ def test_read_model_data_is_kept_per_game_and_only_new_games_are_replayed(tmp_pa
     run = str(tmp_path)
     monkeypatch.setenv("MJ_READS_DIR", str(tmp_path / "reads"))
     _machine_records(os.path.join(run, "records"), games=3)
-    cfg = AiConfig(reads_opp_per_game=5, reads_prog_per_game=5, reads_games_per_shard=2)
+    cfg = AiConfig(reads_opp_per_game=5, reads_prog_per_game=5, reads_games_per_shard=2, reads_workers=1)
     meta = rd.build_data(run, cfg)
     assert meta["games"] == 3 and meta["new_games"] == 3 and meta["shards"] == 2
     groups = list(rd.shards(run))
@@ -658,6 +659,40 @@ def test_read_model_data_is_kept_per_game_and_only_new_games_are_replayed(tmp_pa
     note = next(p for p in sorted(os.listdir(tmp_path / "reads" / "games")) if p.endswith(".json"))
     open(tmp_path / "reads" / "games" / note, "w").close()
     assert rd.build_data(run, cfg, max_games=2, recent=True)["new_games"] == 1
+
+
+def test_parallel_extraction_writes_the_same_data(tmp_path, monkeypatch):
+    # 対局を複数のプロセスに分けて取り出しても、1つのプロセスで取り出したものと、ファイルの中身まで同じ
+    run = str(tmp_path)
+    _machine_records(os.path.join(run, "records"), games=3)
+    out = {}
+    for workers in (1, 2):
+        monkeypatch.setenv("MJ_READS_DIR", str(tmp_path / f"reads{workers}"))
+        cfg = AiConfig(reads_opp_per_game=5, reads_prog_per_game=5, reads_workers=workers)
+        meta = rd.build_data(run, cfg)
+        games = tmp_path / f"reads{workers}" / "games"
+        out[workers] = (meta, {p: (games / p).read_bytes() for p in sorted(os.listdir(games))})
+    assert out[1] == out[2] and len(out[1][1]) == 6
+
+
+def test_full_truth_only_at_needed_steps_gives_the_same_samples(tmp_path, monkeypatch):
+    # ロンとツモの正解を、要る歩だけで数えても、全部の歩で数えたときと、取り出すデータは同じ。
+    # 本体の記録は、歩ごとに増えた分だけを足しても、本体の記録の全部と同じ
+    path = _machine_records(str(tmp_path), games=3)
+    for rec in read_records(path):
+        light = rd.game_samples(rec, 40, 60, np.random.default_rng(1))
+        with monkeypatch.context() as m:
+            m.setattr(rd, "_full_truth_steps", lambda points, *_: set(range(len(points))))
+            full = rd.game_samples(rec, 40, 60, np.random.default_rng(1))
+        assert pickle.dumps(light) == pickle.dumps(full)
+        _, kyoku_events, _, _ = rd._replay_points(rec)
+        env = None
+        for st in replay(rec):
+            env = st.env
+        whole = env.mjai_log  # 再生を終えた本体の記録の全部（局ごとの記録は、最初の局の始まりから）
+        first = next(i for i, e in enumerate(whole) if e["type"] == "start_kyoku")
+        assert [e for k in kyoku_events for e in k] == whole[first:]
+        assert env.mjai_log_from(len(whole)) == [] and env.mjai_log_from(3) == whole[3:]
 
 
 def test_next_table_number_is_found_from_the_newest_record_files(tmp_path):

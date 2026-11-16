@@ -114,6 +114,9 @@ class Result:
     tol0: list[int] = field(default_factory=lambda: [0, 0])
     # learner の押し引きの決定の合計：[判断の場面の数, 放銃の許容の段の合計（相手3人の平均）, 高打点の下限の段の合計]
     decided: list[float] = field(default_factory=lambda: [0, 0.0, 0.0])
+    # 過去の世代が座った局だけの、局の成績（順位の価値の動き）の合計：[最新の重みの席の数, その成績の合計,
+    # 過去の世代の席の数, その成績の合計]。席ごとの平均の差が、最新の重みと前の世代の成績差になる
+    vs_gen: list[float] = field(default_factory=lambda: [0, 0.0, 0, 0.0])
 
 
 DANGER = nets._at("cand", "danger")  # 候補の、切る牌の相手3人ごとの危険（3 × 5。すべて0なら、その相手に安全）
@@ -235,6 +238,14 @@ class _Table:
             elif ev["type"] == "ryukyoku":
                 r.draws += 1
         r.called += int(r.calls > calls_before)
+        if any(isinstance(k, int) for k in self.kinds):
+            for s, k in enumerate(self.kinds):
+                if k == LATEST:
+                    r.vs_gen[0] += 1
+                    r.vs_gen[1] += float(gain[s])
+                elif isinstance(k, int):
+                    r.vs_gen[2] += 1
+                    r.vs_gen[3] += float(gain[s])
         out = []
         if keep:
             for s, steps in self.steps.items():

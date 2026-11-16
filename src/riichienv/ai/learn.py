@@ -325,6 +325,7 @@ class Trainer:
             "call_rate": sum(r.called for r in results) / kyokus,  # 副露率（1回でも鳴いた局の割合）
             "draw": sum(r.draws for r in results) / kyokus,
             **tol0_rates(results),
+            **vs_gen_row(results),
             "gens_used": self.last_gens,
             "high_tables": sum(1 for r in results if r.high_start),
             "tol_mean": float(np.mean(tols)) if tols else 0.0,
@@ -538,6 +539,16 @@ def tol0_rates(results: list[pl.Result]) -> dict:
     あるのに、その相手に安全でない牌を切った割合（`tol0_unsafe`）。play.py の `tol0_counts`。"""
     m = np.sum([r.tol0 for r in results], 0) if results else np.zeros(2)
     return {"tol0_count": int(m[0]), "tol0_unsafe": float(m[1] / max(m[0], 1))}
+
+
+def vs_gen_row(results: list[pl.Result]) -> dict:
+    """最新の重みと過去の世代の成績差。過去の世代が座った局だけで、局の成績（順位の価値の動き）を席ごとに平均し、
+    最新の重みの席の平均から過去の世代の席の平均を引く（`vs_gen`。正なら最新が上）。`vs_gen_seats` は、その局で
+    過去の世代が座った席の数（0 なら差は測れていない）。play.py の `Result.vs_gen`。"""
+    m = np.sum([r.vs_gen for r in results], 0) if results else np.zeros(4)
+    if m[0] < 1 or m[2] < 1:
+        return {"vs_gen": None, "vs_gen_seats": int(m[2])}
+    return {"vs_gen": float(m[1] / m[0] - m[3] / m[2]), "vs_gen_seats": int(m[2])}
 
 
 def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: int = EVAL_SEED) -> dict:

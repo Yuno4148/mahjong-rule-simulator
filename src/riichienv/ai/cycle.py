@@ -85,6 +85,7 @@ def short_line(row: dict) -> str:
     if stage == "learn":
         return (
             f"[更新 {row['update']}] 成績 {row.get('learner_payoff', 0):+.1f} "
+            f"対前世代 {_num(row.get('vs_gen'), '+.1f')} "
             f"アガリ {row.get('win', 0):.3f} 放銃 {row.get('deal_in', 0):.3f} "
             f"副露 {_num(row.get('call_rate'), '.3f')} "
             f"許容の段 {_num(row.get('tol_mean'), '.1f')} 下限の段 {_num(row.get('floor_mean'), '.1f')} "

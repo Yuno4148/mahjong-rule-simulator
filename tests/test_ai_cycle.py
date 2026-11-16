@@ -285,6 +285,8 @@ def test_play_records_replay_and_kl_is_zero_before_update(tmp_path):
         assert r.tol0 == counts.tolist()
         # 鳴いた局の数（副露率の分子）は、局の数と鳴いた回数を超えず、鳴いた回数が0のときだけ0
         assert 0 <= r.called <= min(r.calls, r.kyokus) and (r.called > 0) == (r.calls > 0)
+        # 過去の世代が座った局の席の数は、局の数×4を超えず、過去の世代の席がなければ最新の席も数えない
+        assert r.vs_gen[0] + r.vs_gen[2] <= 4 * r.kyokus and (r.vs_gen[0] > 0) <= (r.vs_gen[2] > 0)
     rates = ln.tol0_rates(res)
     total = np.sum([r.tol0 for r in res], 0)
     assert rates == {"tol0_count": int(total[0]), "tol0_unsafe": float(total[1] / max(total[0], 1))}
@@ -363,6 +365,9 @@ def test_cycle_runs_end_to_end(tmp_path):
             assert all(k["seats"] == [LATEST] * 4 for k in rec["kyokus"])
     learn_rows = [r for r in rows if r["stage"] == "learn"]
     assert all("probe_tv_tol" in r and "goal_share" not in r and r["kl"] >= 0 for r in learn_rows)
+    # 最新と過去の世代の成績差：世代がまだない更新では測れず（None）、過去の世代が座った更新では数になる
+    assert learn_rows[0]["gens_used"] == [] and learn_rows[0]["vs_gen"] is None
+    assert all((r["vs_gen"] is None) == (r["vs_gen_seats"] == 0) for r in learn_rows)
     assert stages.count("learn") == 2 and "eval" in stages and "rebuild" in stages
     for r in rows:
         if r["stage"] == "learn":
@@ -816,3 +821,19 @@ def test_next_table_number_is_found_from_the_newest_record_files(tmp_path):
     assert len(os.listdir(folder)) == 3
     assert max(cy.recorded_tables(folder, 2)) == max(cy.recorded_tables(folder)) == 4
     assert cy.recorded_tables(folder, 1) == {3}
+
+
+def test_vs_gen_row_is_latest_mean_minus_generation_mean():
+    """最新の重みと過去の世代の成績差は、過去の世代が座った局での、席ごとの平均の差。"""
+
+    def result(vs_gen):
+        return pl.Result(0, "4p-east", 0, [], [], [], 1, vs_gen=vs_gen)
+
+    # 最新の席3つの合計 +6（平均 +2）、過去の世代の席2つの合計 −6（平均 −3）→ 差は +5
+    row = ln.vs_gen_row([result([2, 5.0, 1, -4.0]), result([1, 1.0, 1, -2.0])])
+    assert row == {"vs_gen": 5.0, "vs_gen_seats": 2}
+    # 過去の世代が1席も座らなかったら、差は測れない（0 とは書かない）
+    assert ln.vs_gen_row([result([0, 0.0, 0, 0.0])]) == {"vs_gen": None, "vs_gen_seats": 0}
+    assert ln.vs_gen_row([]) == {"vs_gen": None, "vs_gen_seats": 0}
+    assert "対前世代 +5.0" in cy.short_line({"stage": "learn", "update": 1, "vs_gen": 5.0})
+    assert "対前世代 -" in cy.short_line({"stage": "learn", "update": 1})

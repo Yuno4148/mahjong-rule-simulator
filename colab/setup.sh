@@ -7,7 +7,7 @@
 # - `maturin build --release` で wheel を作り、その中の本体（.so）を src/riichienv に置く（最適化なしの本体は約10倍遅い）。
 #   Python 側は src をそのまま使う（.pth）ので、Python 側だけの更新は、作り直さなくても効く。
 # - その場所にある PyTorch（Colab なら GPU 版）は入れ直さない。pyproject の Linux 向けの設定は CPU 版の PyTorch を
-#   入れるので、`uv sync` は使わない。要るのは、numpy・psutil・pyyaml・pygments だけ（すでに入っているものは上げない）。
+#   入れるので、`uv sync` は使わない。要るのは、numpy・psutil・pyyaml・pygments・boto3（同期）だけ（すでに入っているものは上げない）。
 # - Rust 側（riichienv-core・riichienv-python・Cargo.toml・Cargo.lock）の中身を表す番号を、印のファイル .mj_setup_done に書く。
 #   番号が同じで、import もできるなら飛ばす。Rust 側が変わったときだけ、作り直す（Python 側だけの更新では、作り直さない）。
 # - 最後に、`import riichienv.ai.train` ができること、GPU の種類、PyTorch の版を表示する。
@@ -44,7 +44,7 @@ print(f"PyTorch：{torch.__version__}")
 EOF
 }
 
-if [ -f "$MARK" ] && [ "$(cat "$MARK")" = "$STAMP" ] && "$PY" -c "import riichienv.ai.train" >/dev/null 2>&1; then
+if [ -f "$MARK" ] && [ "$(cat "$MARK")" = "$STAMP" ] && "$PY" -c "import riichienv.ai.train, boto3" >/dev/null 2>&1; then
   echo "準備は済んでいるので飛ばす（Rust 側は変わっていない。$MARK）"
   report
   exit 0
@@ -67,7 +67,7 @@ cargo --version
 # --- Python の部品（PyTorch は入れ直さない） ---
 # --upgrade は付けない：すでに入っているもの（Colab の numpy など）は上げず、足りないとき（なし・下限未満）だけ入れる。
 # numpy を上げると、最初から入っている別の部品（numba など）との食い違いの警告が出る（2026-11-11 改訂）。
-"$PY" -m pip install -q "maturin>=1.9.4,<2.0" numpy "psutil>=5.9" "pyyaml>=6.0.3" "pygments>=2.20.0"
+"$PY" -m pip install -q "maturin>=1.9.4,<2.0" numpy "psutil>=5.9" "pyyaml>=6.0.3" "pygments>=2.20.0" "boto3>=1.35"
 
 # --- 本体 ---
 rm -rf dist

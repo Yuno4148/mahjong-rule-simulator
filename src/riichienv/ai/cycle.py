@@ -24,6 +24,9 @@ RUN/report.txt に書く。
     python -m riichienv.ai.cycle --run RUN --updates N [--boot-east E --boot-half H] [設定 --名前 値]
 
 止めたあとは、同じコマンドで続きから回る（learn.pt から）。
+
+`--sync` を付けると、学習のフォルダを置き場（R2 など。sync.py）とそろえる：始める前に取ってきて、更新のたびと
+終わったときに上げる。別の端末（Mac と Colab）で、同じ学習を引き継げる。
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from . import learn as ln
 from . import memory
 from . import play as pl
 from . import reads as rd
+from . import sync as sy
 from .agent import Brain
 from .checkpoint import resolve_device
 from .config import REC_HALF_OFFSET, AiConfig, add_config_arguments, config_from_args
@@ -270,6 +274,48 @@ def rebuild(tr: ln.Trainer) -> dict:
     }
 
 
+def _cycle(args, cfg: AiConfig, lock: RunLock, store) -> None:
+    """印を持った後の、学習の本体。"""
+    if not os.path.exists(os.path.join(args.run, "brain.pt")):
+        bootstrap(args.run, cfg, args.boot_east, args.boot_half)
+    tr = ln.Trainer(args.run, cfg, resume=True)
+    # 作り直しの途中で切れていたら、先に作り直す
+    if (
+        tr.updates > 0
+        and tr.updates % cfg.cycle_rebuild_every == 0
+        and tr.rebuilt_at != tr.updates
+        and tr.updates < args.updates
+    ):
+        log_line(args.run, rebuild(tr))
+    if tr.updates == 0 and not _has_eval(args.run, 0):  # 学習を始める前の評価（比べる基準）
+        run_eval(args.run, tr, cfg)
+    while tr.updates < args.updates:
+        row = tr.update()
+        lock.touch()
+        log_line(args.run, {"stage": "learn", **row})
+        if cfg.max_memory_gb > 0 and memory.total_gb(row) > cfg.max_memory_gb:  # 保存は update の中で済んでいる
+            raise SystemExit(f"メモリが上限（{cfg.max_memory_gb} GB）を超えた")
+        if tr.updates % cfg.learn_eval_every == 0:
+            run_eval(args.run, tr, cfg)
+        if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
+            log_line(args.run, rebuild(tr))
+        if store is not None:
+            sync_push(args.run, store)
+
+
+def sync_push(run: str, store, final: bool = False) -> None:
+    """置き場へ上げる。つながらないなどの失敗では学習を止めない（次の更新でまた上げる）。置き場のほうが変わって
+    いたら（別の端末が同じ学習を回している）、止める（終わりのときは、表示だけ）。"""
+    try:
+        sy.push(run, store)
+    except sy.SyncConflictError as e:
+        if not final:
+            raise SystemExit(str(e)) from e
+        print(e, flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"同期（push）に失敗した（学習は続ける）：{e}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", required=True)
@@ -280,9 +326,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--boot-half", type=int, default=2000)
     add_config_arguments(parser)
     add_lock_argument(parser)
+    parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="置き場（sync.py の MJ_SYNC_*）と同期する：始める前に取ってきて、更新のたびと終わったときに上げる",
+    )
     args = parser.parse_args(argv)
     cfg = config_from_args(args)
     os.makedirs(args.run, exist_ok=True)
+    store = None
+    if args.sync:  # 印（lock.json）も届くので、別の端末で回っていれば下の RunLock で止まる
+        store = sy.store_for(args.run)
+        sy.pull(args.run, store)
     log_line(
         args.run,
         {
@@ -296,29 +351,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     try:
         with RunLock(args.run, cfg.lock_timeout_min, args.take_over) as lock:
-            if not os.path.exists(os.path.join(args.run, "brain.pt")):
-                bootstrap(args.run, cfg, args.boot_east, args.boot_half)
-            tr = ln.Trainer(args.run, cfg, resume=True)
-            # 作り直しの途中で切れていたら、先に作り直す
-            if (
-                tr.updates > 0
-                and tr.updates % cfg.cycle_rebuild_every == 0
-                and tr.rebuilt_at != tr.updates
-                and tr.updates < args.updates
-            ):
-                log_line(args.run, rebuild(tr))
-            if tr.updates == 0 and not _has_eval(args.run, 0):  # 学習を始める前の評価（比べる基準）
-                run_eval(args.run, tr, cfg)
-            while tr.updates < args.updates:
-                row = tr.update()
-                lock.touch()
-                log_line(args.run, {"stage": "learn", **row})
-                if cfg.max_memory_gb > 0 and memory.total_gb(row) > cfg.max_memory_gb:  # 保存は update の中で済んでいる
-                    raise SystemExit(f"メモリが上限（{cfg.max_memory_gb} GB）を超えた")
-                if tr.updates % cfg.learn_eval_every == 0:
-                    run_eval(args.run, tr, cfg)
-                if tr.updates % cfg.cycle_rebuild_every == 0 and tr.updates < args.updates:
-                    log_line(args.run, rebuild(tr))
+            try:
+                _cycle(args, cfg, lock, store)
+            finally:
+                if store is not None:  # 印を外してから上げる（置き場の印も消える）
+                    lock.release()
+                    sync_push(args.run, store, final=True)
     except LockedError as e:
         raise SystemExit(f"{e}\n（終了コード {EXIT_LOCKED}）") from e
 

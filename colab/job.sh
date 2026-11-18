@@ -23,8 +23,15 @@ cycle() {  # cycle <フォルダの名前> <更新の回数（合計）> [設定
   shift 2
   # 読みのデータ（数GB）は、ドライブではなく Colab の手元のディスクに置く（切れたら、次の作り直しで作り直す）
   export MJ_READS_DIR="/content/reads_$NAME"
-  python -m riichienv.ai.cycle --run "$MJ_BASE/runs/$NAME" --updates "$UPDATES" \
-    --take-over "$@" 2>&1 | tee -a "$MJ_BASE/status/cycle_$NAME.log"
+  if [ -n "${MJ_SYNC_BUCKET:-}" ]; then
+    # 置き場（R2 など。riichienv/ai/sync.py）と同期する：学習のフォルダは Colab の手元に置き、始める前に置き場から取り、
+    # 更新のたびに上げる。Mac など別の端末で回っていれば、その印で止まる（--take-over は付けない）
+    python -m riichienv.ai.cycle --run "/content/runs/$NAME" --updates "$UPDATES" \
+      --sync "$@" 2>&1 | tee -a "$MJ_BASE/status/cycle_$NAME.log"
+  else
+    python -m riichienv.ai.cycle --run "$MJ_BASE/runs/$NAME" --updates "$UPDATES" \
+      --take-over "$@" 2>&1 | tee -a "$MJ_BASE/status/cycle_$NAME.log"
+  fi
   local CODE="${PIPESTATUS[0]}"
   echo "$NAME の終了コード：$CODE"
   return "$CODE"

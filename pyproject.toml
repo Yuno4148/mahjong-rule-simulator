@@ -24,6 +24,7 @@ ai = [
     "numpy>=1.26",
     "torch>=2.3",
     "psutil>=5.9",  # メモリの使用量を測る
+    "boto3>=1.35",  # 学習のフォルダの同期（riichienv.ai.sync。R2 などの S3 の形の置き場）
 ]
 
 [build-system]

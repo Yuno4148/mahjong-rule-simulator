@@ -291,6 +291,41 @@ caffeinate -i python -m riichienv.ai.cycle --run "$RUN" --updates 1000000 --boot
 - Mac から Colab に戻すときも、同じ順番（Mac で `Ctrl-C` → 保存の表示を待つ → ドライブの同期を待つ →
   Colab で「すべてのセルを実行」）。Colab で書いた後は、ドライブに反映されるまで数分かかる（手順書 9.2）。
 
+### 5.3 ドライブを使わずに、置き場（Cloudflare R2）で同期する（2026-11-16）
+
+Google ドライブのデスクトップ版を入れずに、Mac と Colab で同じ学習を引き継ぐための仕組み（`riichienv/ai/sync.py`）。
+学習のフォルダは、それぞれの端末の手元に置き、S3 の形の置き場（R2 のバケット）とそろえる。
+
+- `cycle` に `--sync` を付けると、始める前に置き場から取ってきて（pull）、更新のたびと終わったときに上げる（push）。
+- 使用中の印（`lock.json`）も置き場に上がる。もう片方の端末が回していれば、始める前の pull で印が届き、止まる。
+- 最後にそろえた後で、置き場のほうが変わっていたら（もう片方が書いた）、push せずに止まる。古いフォルダで、
+  新しい置き場を上書きしないため。
+- 置き場の場所：`s3://<バケット>/runs/<フォルダの名前>/`。手で動かすときは
+  `python -m riichienv.ai.sync status|pull|push --run "$RUN"`。
+
+**設定（鍵）**：Mac では `~/.config/mahjong-ai/sync.env` に書く（`chmod 600`。リポジトリには入れない）。
+
+```
+MJ_SYNC_ENDPOINT=https://<アカウントのID>.r2.cloudflarestorage.com
+MJ_SYNC_BUCKET=<バケットの名前>
+MJ_SYNC_ACCESS_KEY_ID=<アクセスキーのID>
+MJ_SYNC_SECRET_ACCESS_KEY=<シークレットのアクセスキー>
+```
+
+Colab では、同じ4つを、同じ名前でシークレット（左の鍵のアイコン）に入れ、「ノートブックからのアクセス」を ON にする。
+4つともあれば、`colab/job.sh` は学習のフォルダを `/content/runs/` に置いて `--sync` で回す（`--take-over` は付けない）。
+なければ、今までどおりドライブで回す。
+
+**Mac で回す**：
+
+```bash
+caffeinate -i python -m riichienv.ai.cycle --run ~/mahjong-runs/redesign2 --updates 1000000 \
+  --boot-east 200 --boot-half 200 --max-memory-gb 13 --learn-eval-every 100 --sync
+```
+
+**端末を替えるとき**：今の端末で `Ctrl-C` → 保存と push の表示を待つ（置き場の印が消える）→ もう片方で始める。
+切れて push できずに終わったときは、置き場の印が古くなる（最後の更新から15分）まで待つ。
+
 ## 6. まだ決まっていないこと・確かめていないこと
 
 - M4 の Mac で、本番のモデルの学習の計算（MPS）が、メモリに収まるか。どれくらいの時間がかかるか。

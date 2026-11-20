@@ -1602,13 +1602,13 @@ impl GameState3P {
         } else {
             self.total_winds()
         };
-        if start_wind + winds > 2 {
+        if start_wind as u16 + winds as u16 > 2 {
             return Err(format!(
                 "ザンルールの場風は東と南だけ：最初の場風 {} から {} 場は、南場に収まらない",
                 start_wind, winds
             ));
         }
-        if round_wind < start_wind || round_wind >= start_wind + winds {
+        if round_wind < start_wind || round_wind as u16 >= start_wind as u16 + winds as u16 {
             return Err(format!(
                 "局の場風 {} は、最初の場風 {} から {} 場の範囲にない",
                 round_wind, start_wind, winds

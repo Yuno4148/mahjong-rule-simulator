@@ -934,3 +934,59 @@ fn pon_that_leaves_only_flowers_is_not_offered() {
     discard(&mut st, 0, x);
     assert!(!has(&st, 1, ActionType::Pon));
 }
+
+/// 確かめ直しの指摘：ポンの後に、食い換えの牌（9索）と華牌しか残らず、9索がオープンリーチの人の待ちのとき、
+/// そのポンは手詰まりに入れるので選べない（オープンリーチがなければ選べる）。
+fn kuikae_only_scene(open: bool) -> GameState3P {
+    let mut a = Alloc::new();
+    let melds0 = [
+        a.take("111z"),
+        a.take("222z"),
+        a.take("333z"),
+        a.take("444z"),
+    ];
+    let six = a.kind(23);
+    let x = a.kind(26); // 9s
+    let mut h0 = a.take("1m9m9p9p1s1s5z6z2p3p4p5p");
+    h0.push(six);
+    h0.push(x);
+    let melds1 = [a.take("111m"), a.take("999m"), a.take("777z")];
+    let mut h1 = a.take("9s9s9s8z");
+    let filler = a.take("6p6p6p7s7s7s5s5s5s");
+    let mut h1_full = h1.clone();
+    h1_full.extend(filler);
+    let h2 = a.take("1p2p3p4p5p6p7p8p9p2s2s7s8s");
+    let draws = a.take("3p");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1_full, h2], draws, dead);
+    st.players[0].hand = vec![six, x];
+    st.players[0].melds = melds0
+        .iter()
+        .map(|t| Meld::new(MeldType::Pon, t.clone(), true, 1, Some(t[0])))
+        .collect();
+    st.drawn_tile = Some(x);
+    h1.sort();
+    st.players[1].hand = h1;
+    st.players[1].melds = melds1
+        .iter()
+        .map(|t| Meld::new(MeldType::Pon, t.clone(), true, 0, Some(t[0])))
+        .collect();
+    st.zan.calls_happened = true;
+    if open {
+        st.players[2].riichi_declared = true;
+        st.zan.open_riichi[2] = true;
+    }
+    discard(&mut st, 0, x);
+    st
+}
+
+#[test]
+fn pon_leaving_only_kuikae_tiles_in_open_waits_is_not_offered() {
+    let st = kuikae_only_scene(false);
+    assert!(
+        has(&st, 1, ActionType::Pon),
+        "control: pon offered without open riichi"
+    );
+    let st = kuikae_only_scene(true);
+    assert!(!has(&st, 1, ActionType::Pon));
+}

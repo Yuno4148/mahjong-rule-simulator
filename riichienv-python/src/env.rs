@@ -693,8 +693,10 @@ impl RiichiEnv {
         with_variant!(self, |s| s.round_wind)
     }
     #[setter]
-    pub fn set_round_wind(&mut self, v: u8) {
+    pub fn set_round_wind(&mut self, v: u8) -> PyResult<()> {
+        self.refuse_zan("round_wind の書き換え")?;
         with_variant_mut!(self, |s| s.round_wind = v);
+        Ok(())
     }
 
     pub fn _reveal_kan_dora(&mut self) {
@@ -720,7 +722,8 @@ impl RiichiEnv {
         riichi_sticks: Option<u32>,
         scores: Option<Vec<i32>>,
         round_wind: Option<u8>,
-    ) {
+    ) -> PyResult<()> {
+        self.refuse_zan("set_state")?;
         let np = self.variant.num_players() as usize;
         with_variant_mut!(self, |s| {
             if let Some(o) = oya {
@@ -744,6 +747,7 @@ impl RiichiEnv {
                 s.round_wind = rw;
             }
         });
+        Ok(())
     }
 
     /// 1-based places. Ties follow the rule (shared place or seat order).
@@ -1228,6 +1232,7 @@ impl RiichiEnv {
     /// For online inference, prefer `observe_event()` which combines
     /// event application with observation retrieval.
     pub fn apply_event(&mut self, py: Python, event: Py<PyAny>) -> PyResult<()> {
+        self.refuse_zan("apply_event")?;
         let (ev, json_val) = Self::parse_mjai_event(py, event)?;
         let is_start_game = matches!(ev, MjaiEvent::StartGame { .. });
         with_variant_mut!(self, |s| {
@@ -1248,6 +1253,7 @@ impl RiichiEnv {
         event: Py<PyAny>,
         player_id: u8,
     ) -> PyResult<Option<Py<PyAny>>> {
+        self.refuse_zan("observe_event")?;
         let (ev, json_val) = Self::parse_mjai_event(py, event)?;
 
         // Events that never require a player decision.
@@ -1299,6 +1305,19 @@ impl RiichiEnv {
 }
 
 impl RiichiEnv {
+    /// ザンルールの対局で、局の状態を確かめずに書き換える道（set_state、round_wind の書き換え、牌譜の出来事の
+    /// 当てはめ）を止める。半荘の始め方は reset で渡す（場風は東と南だけ）。
+    fn refuse_zan(&self, what: &str) -> PyResult<()> {
+        match &self.variant {
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => {
+                Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "{what} は、ザンルールの対局では使えない（reset で始め方を渡す）"
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Parse a Python event dict into (MjaiEvent, serde_json::Value).
     /// Parses the JSON string once into a Value, then converts to MjaiEvent
     /// via `from_value` to avoid double-parsing.

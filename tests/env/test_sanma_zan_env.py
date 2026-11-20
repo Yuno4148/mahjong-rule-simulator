@@ -142,3 +142,18 @@ def test_restart_a_round_in_the_middle_of_a_half_game():
         env.reset(chips=[1, 0, 0])
     with pytest.raises(ValueError):
         RiichiEnv(game_mode="3p-red-half", seed=1).reset(start_oya=1)
+
+
+def test_paths_that_bypass_the_start_checks_are_refused():
+    # 確かめ直しの指摘：set_state・round_wind の書き換え・牌譜の出来事の当てはめは、場風の確かめを通らない。
+    env = RiichiEnv(game_mode="3p-red-half", seed=1, rule=zan_rule())
+    env.reset()
+    with pytest.raises(ValueError):
+        env.set_state(round_wind=2)
+    with pytest.raises(ValueError):
+        env.round_wind = 2
+    with pytest.raises(ValueError):
+        env.apply_event({"type": "start_game"})
+    with pytest.raises(ValueError):
+        env.observe_event({"type": "start_game"}, 0)
+    assert env.round_wind == 0

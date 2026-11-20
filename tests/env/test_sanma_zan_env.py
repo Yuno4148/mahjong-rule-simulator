@@ -156,4 +156,12 @@ def test_paths_that_bypass_the_start_checks_are_refused():
         env.apply_event({"type": "start_game"})
     with pytest.raises(ValueError):
         env.observe_event({"type": "start_game"}, 0)
-    assert env.round_wind == 0
+    with pytest.raises(ValueError):
+        env.oya = 3
+    with pytest.raises(ValueError):
+        env.honba = 1
+    with pytest.raises(ValueError):
+        env.riichi_sticks = 1
+    with pytest.raises(ValueError):
+        env.set_scores([40_000, 60_000, 50_000])
+    assert env.round_wind == 0 and env.oya == 0

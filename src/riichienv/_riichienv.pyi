@@ -1257,7 +1257,7 @@ class RiichiEnv:
     def get_viewer(self) -> GameViewer: ...
     def _reveal_kan_dora(self) -> None: ...
     def apply_event(self, event: dict[str, Any]) -> None:
-        """Apply an MJAI event to advance the game state.
+        """ZAN games (SanmaRule): raises ValueError. Apply an MJAI event to advance the game state.
 
         Use this for replay parsing and training data generation where
         observations are obtained separately via ``get_observation()``.
@@ -1265,7 +1265,8 @@ class RiichiEnv:
         """
         ...
     def observe_event(self, event: dict[str, Any], player_id: int) -> Observation | None:
-        """Apply an MJAI event and return an Observation if *player_id* needs to act.
+        """ZAN games (SanmaRule): raises ValueError.
+        Apply an MJAI event and return an Observation if *player_id* needs to act.
 
         Returns ``None`` for events that never require decisions
         (start_game, start_kyoku, dora, hora, ryukyoku, etc.) and when

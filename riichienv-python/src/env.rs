@@ -465,7 +465,8 @@ impl RiichiEnv {
         with_variant!(self, |s| s.players.iter().map(|p| p.score).collect())
     }
     #[pyo3(name = "set_scores")]
-    pub fn set_scores_method(&mut self, v: Vec<i32>) {
+    pub fn set_scores_method(&mut self, v: Vec<i32>) -> PyResult<()> {
+        self.refuse_zan("set_scores")?;
         let np = self.variant.num_players() as usize;
         if v.len() == np {
             with_variant_mut!(self, |s| {
@@ -474,6 +475,7 @@ impl RiichiEnv {
                 }
             });
         }
+        Ok(())
     }
     #[getter]
     pub fn get_scores(&self) -> Vec<i32> {
@@ -496,8 +498,10 @@ impl RiichiEnv {
         with_variant!(self, |s| s.riichi_sticks)
     }
     #[setter]
-    pub fn set_riichi_sticks(&mut self, v: u32) {
+    pub fn set_riichi_sticks(&mut self, v: u32) -> PyResult<()> {
+        self.refuse_zan("riichi_sticks の書き換え")?;
         with_variant_mut!(self, |s| s.riichi_sticks = v);
+        Ok(())
     }
 
     #[getter]
@@ -578,8 +582,10 @@ impl RiichiEnv {
         with_variant!(self, |s| s.oya)
     }
     #[setter]
-    pub fn set_oya(&mut self, v: u8) {
+    pub fn set_oya(&mut self, v: u8) -> PyResult<()> {
+        self.refuse_zan("oya の書き換え")?;
         with_variant_mut!(self, |s| s.oya = v);
+        Ok(())
     }
 
     #[getter]
@@ -587,8 +593,10 @@ impl RiichiEnv {
         with_variant!(self, |s| s.honba)
     }
     #[setter]
-    pub fn set_honba(&mut self, v: u8) {
+    pub fn set_honba(&mut self, v: u8) -> PyResult<()> {
+        self.refuse_zan("honba の書き換え")?;
         with_variant_mut!(self, |s| s.honba = v);
+        Ok(())
     }
 
     #[getter]
@@ -1305,8 +1313,8 @@ impl RiichiEnv {
 }
 
 impl RiichiEnv {
-    /// ザンルールの対局で、局の状態を確かめずに書き換える道（set_state、round_wind の書き換え、牌譜の出来事の
-    /// 当てはめ）を止める。半荘の始め方は reset で渡す（場風は東と南だけ）。
+    /// ザンルールの対局で、局と席の状態を確かめずに書き換える道（set_state、親・場風・積み棒・リーチ棒・持ち点の
+    /// 書き換え、牌譜の出来事の当てはめ）を止める。半荘の始め方は reset で渡す（場風は東と南だけ）。
     fn refuse_zan(&self, what: &str) -> PyResult<()> {
         match &self.variant {
             GameStateVariant::ThreePlayer(s) if s.is_zan() => {

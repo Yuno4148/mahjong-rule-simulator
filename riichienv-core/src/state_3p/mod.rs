@@ -25,7 +25,7 @@ use wall::WallState3P;
 
 const NP: usize = 3;
 
-/// 3-player games keep RiichiEnv's red fives until 3-player rules exist.
+/// Red fives of today's 3-player behaviour (one 5p and one 5s). SanmaRule::red_fives replaces this as stages are wired.
 pub(crate) const RED_FIVES_3P: bool = true;
 
 #[derive(Debug, Clone)]
@@ -77,9 +77,11 @@ pub struct GameState3P {
     pub game_mode: u8,
     pub skip_mjai_logging: bool,
     pub seed: Option<u64>,
-    /// もとの8項目を読む設定（今までどおり）。`sanma` から作ったときは、`SanmaRule::to_game_rule`。
+    /// もとの8項目を読む設定（今までどおり、三人打ちの状態は8項目をここから読む）。`sanma` から作ったときは、
+    /// `SanmaRule::to_game_rule`（8項目以外は天鳳の値）。
     pub rule: GameRule,
-    /// 三人打ちの設定（docs/sanma_zan_design.md 3章）。
+    /// 三人打ちの設定（docs/sanma_zan_design.md 3章）。新しい項目は、ここから読む。もとの8項目の写しも持つが、
+    /// 状態は8項目を `rule` から読む（作った後に `rule` を書き換えても、`sanma` の写しは変わらない）。
     pub sanma: SanmaRule,
     pub last_error: Option<String>,
     pub is_after_kan: bool,
@@ -111,9 +113,17 @@ impl GameState3P {
         seed: Option<u64>,
         round_wind: u8,
         sanma: SanmaRule,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        sanma.validate()?;
         let rule = sanma.to_game_rule();
-        Self::with_rules(game_mode, skip_mjai_logging, seed, round_wind, rule, sanma)
+        Ok(Self::with_rules(
+            game_mode,
+            skip_mjai_logging,
+            seed,
+            round_wind,
+            rule,
+            sanma,
+        ))
     }
 
     fn with_rules(

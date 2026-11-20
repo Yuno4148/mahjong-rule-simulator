@@ -21,7 +21,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_the_installed_engine_is_built_from_the_current_source():
     built = os.path.getmtime(_riichienv.__file__)
-    sources = [p for d in ("riichienv-core/src", "riichienv-python/src") for p in (ROOT / d).rglob("*.rs")]
+    sources = [
+        p
+        for d in ("riichienv-core", "riichienv-python")
+        for pattern in ("src/**/*.rs", "src/data/*", "Cargo.toml")
+        for p in (ROOT / d).glob(pattern)
+    ] + [ROOT / "Cargo.toml", ROOT / "Cargo.lock"]
     newest = max(sources, key=os.path.getmtime)
     assert os.path.getmtime(newest) <= built, (
         f"{newest} が、組み込み済みの本体より新しい（maturin develop で組み込み直す）"

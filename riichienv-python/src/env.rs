@@ -729,7 +729,7 @@ impl RiichiEnv {
     }
 
     /// Points: (score - return score) / 1,000 + rank points of the rule.
-    /// 3-player games use RiichiEnv's "basic" values until 3-player rules exist.
+    /// 3-player games use RiichiEnv's "basic" values (the chips of a SanmaRule with `Results::Chips` are not wired here yet).
     pub fn points(&self) -> Vec<f64> {
         match &self.variant {
             GameStateVariant::FourPlayer(s) => s.points(),

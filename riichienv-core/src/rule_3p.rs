@@ -309,9 +309,10 @@ pub struct SanmaRule {
     // ---- 成績 ----
     pub results: Results,
     /// 半荘の終わりの精算：2着の枚数。持ち点の帯ごと（0点以下、千点台、1万点台、…、9万点台以上）。
-    pub chip_end_second: [i32; 11],
+    /// 値なしの帯は、表にない（その帯で終わったら、決まっていないルールとしてエラー）。
+    pub chip_end_second: [Option<i32>; 11],
     /// 半荘の終わりの精算：3着の枚数（同じ帯）。
-    pub chip_end_third: [i32; 11],
+    pub chip_end_third: [Option<i32>; 11],
     pub chip_ippatsu: i32,
     /// 裏ドラ1枚あたり。
     pub chip_ura: i32,
@@ -319,6 +320,10 @@ pub struct SanmaRule {
     pub chip_yakuman_ron: i32,
     pub chip_yakuman_tsumo_each: i32,
     pub chip_bust: i32,
+    /// 華牌を4枚抜いてのアガリの祝儀：ロン（放銃者の払い）。
+    pub chip_four_flowers_ron: i32,
+    /// 華牌を4枚抜いてのアガリの祝儀：ツモ（1人あたり）。
+    pub chip_four_flowers_tsumo_each: i32,
 }
 
 /// 名前で選べるプリセット（三人打ちの設定だけのもの）。`GameRule` のプリセットの名前は、[`SanmaRule::from_game_rule`] で使う。
@@ -401,14 +406,16 @@ impl SanmaRule {
             leftover_sticks_to_top: true,
             illegal_action: IllegalAction::Chombo,
             results: Results::RankPoints,
-            chip_end_second: [0; 11],
-            chip_end_third: [0; 11],
+            chip_end_second: [None; 11],
+            chip_end_third: [None; 11],
             chip_ippatsu: 0,
             chip_ura: 0,
             chip_pocchi: 0,
             chip_yakuman_ron: 0,
             chip_yakuman_tsumo_each: 0,
             chip_bust: 0,
+            chip_four_flowers_ron: 0,
+            chip_four_flowers_tsumo_each: 0,
         }
     }
 
@@ -469,15 +476,41 @@ impl SanmaRule {
             illegal_action: IllegalAction::Error,
             results: Results::Chips,
             // 帯：0点以下、千点台、1万点台、2万、3万、4万、5万、6万、7万、8万、9万点台以上。
-            chip_end_second: [-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8],
-            // 3着は5万点台より上にならない（3人の合計が15万点以下）。表の空欄は0にしておく。
-            chip_end_third: [-18, -16, -14, -12, -10, -8, -6, 0, 0, 0, 0],
+            chip_end_second: [
+                Some(-12),
+                Some(-10),
+                Some(-8),
+                Some(-6),
+                Some(-4),
+                Some(-2),
+                Some(0),
+                Some(2),
+                Some(4),
+                Some(6),
+                Some(8),
+            ],
+            // ルール表の空欄（3着の6万点台より上）は、値なし。
+            chip_end_third: [
+                Some(-18),
+                Some(-16),
+                Some(-14),
+                Some(-12),
+                Some(-10),
+                Some(-8),
+                Some(-6),
+                None,
+                None,
+                None,
+                None,
+            ],
             chip_ippatsu: 1,
             chip_ura: 1,
             chip_pocchi: 1,
             chip_yakuman_ron: 10,
             chip_yakuman_tsumo_each: 5,
             chip_bust: 2,
+            chip_four_flowers_ron: 10,
+            chip_four_flowers_tsumo_each: 5,
         }
     }
 
@@ -508,8 +541,11 @@ impl SanmaRule {
     /// 項目の組み合わせを確かめる。当てはまる決まりのない組み合わせはエラー（docs/sanma_zan_design.md 3.1）。
     pub fn validate(&self) -> Result<(), String> {
         let flowers = self.wall == WallKind::Zan;
-        if flowers != (self.pull_tile == PullTile::Flower) {
-            return Err("pull_tile が Flower なのは、wall が Zan（華牌のある山）のときだけ".into());
+        if flowers && self.pull_tile != PullTile::Flower {
+            return Err("wall が Zan（華牌のある山）なら、pull_tile は Flower".into());
+        }
+        if !flowers && self.pull_tile == PullTile::Flower {
+            return Err("pull_tile が Flower なら、wall は Zan（華牌のある山）".into());
         }
         if self.shiro_pocchi && self.red_fives != RedFives::All {
             return Err("shiro_pocchi は、red_fives が All のときだけ（白ポッチで5を選んだときの赤の決まりがない）".into());
@@ -556,6 +592,26 @@ impl SanmaRule {
             }
         }
         Ok(())
+    }
+
+    /// 半荘の終わりの精算の枚数（2着か3着の、終わりの持ち点 `score` の帯）。表にない帯ならエラー。
+    pub fn chip_end(&self, place: u8, score: i32) -> Result<i32, String> {
+        let band = if score <= 0 {
+            0
+        } else {
+            (score / 10000 + 1).min(10) as usize
+        };
+        let table = match place {
+            2 => &self.chip_end_second,
+            3 => &self.chip_end_third,
+            _ => return Err(format!("精算の表は2着と3着だけ（{}着）", place)),
+        };
+        table[band].ok_or_else(|| {
+            format!(
+                "決まっていないルールに当たった：{}着の{}点の精算の枚数が、表にない",
+                place, score
+            )
+        })
     }
 
     /// 流し（役満）の5つの項目の値。どれかに値がなければ、決まっていないルールとしてエラー。
@@ -607,6 +663,47 @@ pub fn tile_to_mjai(tile: u8, rule: &SanmaRule) -> String {
     crate::parser::tid_to_mjai(tile, false)
 }
 
+/// 列挙の項目なら、渡した値を JSON にする（その列挙の値か、名前の文字列だけを受け付ける）。列挙の項目でなければ None。
+#[cfg(feature = "python")]
+fn sanma_enum_value(key: &str, value: &Bound<'_, PyAny>) -> Option<PyResult<serde_json::Value>> {
+    macro_rules! typed {
+        ($t:ty) => {
+            Some(if let Ok(v) = value.extract::<$t>() {
+                serde_json::to_value(v).map_err(sanma_rule_err)
+            } else if let Ok(name) = value.extract::<String>() {
+                Ok(serde_json::Value::String(name))
+            } else {
+                Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "SanmaRule の {} は、{} の値か名前の文字列で渡す",
+                    key,
+                    stringify!($t)
+                )))
+            })
+        };
+    }
+    match key {
+        "wall" => typed!(WallKind),
+        "pull_tile" => typed!(PullTile),
+        "pull_replacement" => typed!(PullReplacement),
+        "pull_timing" => typed!(PullTiming),
+        "red_fives" => typed!(RedFives),
+        "kan_dora_timing" => typed!(KanDoraTiming),
+        "kan_limit" => typed!(KanLimit),
+        "scoring" => typed!(Scoring),
+        "yaku_table" => typed!(YakuTable),
+        "thirteen_han" => typed!(ThirteenHan),
+        "riichi_when" => typed!(RiichiWhen),
+        "double_ron_renchan" => typed!(DoubleRonRenchan),
+        "tenpai_shape" => typed!(TenpaiShape),
+        "nagashi" => typed!(Nagashi),
+        "bust" => typed!(Bust),
+        "all_last_dealer" => typed!(AllLastDealer),
+        "illegal_action" => typed!(IllegalAction),
+        "results" => typed!(Results),
+        _ => None,
+    }
+}
+
 #[cfg(feature = "python")]
 fn sanma_rule_err(e: impl std::fmt::Display) -> PyErr {
     pyo3::exceptions::PyValueError::new_err(format!("invalid SanmaRule: {}", e))
@@ -633,17 +730,12 @@ impl SanmaRule {
                         key
                     )));
                 }
-                // 数・真偽・None・リスト・文字列は、そのまま JSON に直す。列挙は、名前（"Zan" など）にする
-                // （列挙は、値でも、名前の文字列でも渡せる）。
-                let v: serde_json::Value = match json.call_method1("dumps", (&value,)) {
-                    Ok(text) => {
-                        serde_json::from_str(&text.extract::<String>()?).map_err(sanma_rule_err)?
-                    }
-                    Err(_) => {
-                        let repr: String = value.repr()?.extract()?;
-                        serde_json::Value::String(
-                            repr.rsplit('.').next().unwrap_or(&repr).to_string(),
-                        )
+                // 列挙の項目は、その列挙の値か、名前の文字列（"Zan" など）で渡す。ほかの項目は、JSON に直せる値。
+                let v: serde_json::Value = match sanma_enum_value(&key, &value) {
+                    Some(r) => r?,
+                    None => {
+                        let text: String = json.call_method1("dumps", (&value,))?.extract()?;
+                        serde_json::from_str(&text).map_err(sanma_rule_err)?
                     }
                 };
                 obj.insert(key, v);
@@ -663,6 +755,18 @@ impl SanmaRule {
                 name, SANMA_PRESET_NAMES
             ))
         })
+    }
+
+    #[staticmethod]
+    #[pyo3(name = "preset_names")]
+    pub fn py_preset_names() -> Vec<&'static str> {
+        SANMA_PRESET_NAMES.to_vec()
+    }
+
+    /// 項目の組み合わせを確かめる（当てはまる決まりのない組み合わせなら ValueError）。
+    #[pyo3(name = "validate")]
+    pub fn py_validate(&self) -> PyResult<()> {
+        self.validate().map_err(sanma_rule_err)
     }
 
     #[staticmethod]
@@ -761,10 +865,67 @@ mod tests {
         // 子ツモ 3翻は、子1,000・親3,000。
         assert_eq!((z.points_table[2][3], z.points_table[2][4]), (1000, 3000));
         // 半荘の終わりの精算（ルール表10章）。
-        assert_eq!(z.chip_end_second, [-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8]);
-        assert_eq!(&z.chip_end_third[..7], &[-18, -16, -14, -12, -10, -8, -6]);
-        // 流しのアガリとしての扱いは、決まっていない。
+        let second: Vec<i32> = z.chip_end_second.iter().map(|v| v.unwrap()).collect();
+        assert_eq!(second, vec![-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8]);
+        let third: Vec<Option<i32>> = z.chip_end_third.to_vec();
+        assert_eq!(
+            &third[..7],
+            &[
+                Some(-18),
+                Some(-16),
+                Some(-14),
+                Some(-12),
+                Some(-10),
+                Some(-8),
+                Some(-6)
+            ]
+        );
+        assert!(
+            third[7..].iter().all(|v| v.is_none()),
+            "ルール表の空欄は値なし"
+        );
+        // 帯：0点以下、千点台（1,000〜9,999）、1万点台、…。マイナスは0点以下の帯。
+        assert_eq!(z.chip_end(2, -5000), Ok(-12));
+        assert_eq!(z.chip_end(2, 0), Ok(-12));
+        assert_eq!(z.chip_end(2, 9999), Ok(-10));
+        assert_eq!(z.chip_end(2, 10000), Ok(-8));
+        assert_eq!(z.chip_end(2, 95000), Ok(8));
+        assert_eq!(z.chip_end(3, 52000), Ok(-6));
+        assert!(z.chip_end(3, 61000).is_err(), "表にない帯はエラー");
+        assert_eq!(
+            (z.chip_four_flowers_ron, z.chip_four_flowers_tsumo_each),
+            (10, 5)
+        );
+        // 点数表のすべての行と列（ルール表6章）。
+        let table: Vec<[i32; 5]> = z.points_table.to_vec();
+        let rows = [
+            [2000, 1000, 1000, 1000, 1000],
+            [3000, 2000, 2000, 1000, 1000],
+            [6000, 3000, 4000, 1000, 3000],
+            [12000, 6000, 8000, 3000, 5000],
+            [18000, 9000, 12000, 4000, 8000],
+            [24000, 12000, 16000, 6000, 10000],
+            [36000, 18000, 24000, 8000, 16000],
+            [48000, 24000, 32000, 12000, 20000],
+        ];
+        let han_to_row = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7];
+        for (i, &r) in han_to_row.iter().enumerate() {
+            assert_eq!(table[i], rows[r], "{} 翻", i + 1);
+        }
+        // 流しのアガリとしての扱いは、決まっていない。値を入れれば使える。
         assert!(z.nagashi_terms().is_err());
+        let decided = SanmaRule {
+            nagashi_dealer_renchan: Some(true),
+            nagashi_honba_increases: Some(true),
+            nagashi_takes_sticks: Some(false),
+            nagashi_tenpai_payments: Some(false),
+            nagashi_adds_honba: Some(true),
+            ..z.clone()
+        };
+        assert_eq!(
+            decided.nagashi_terms(),
+            Ok([true, true, false, false, true])
+        );
         assert!(SanmaRule::preset("tenhou").is_none());
     }
 
@@ -807,6 +968,21 @@ mod tests {
 
     #[test]
     fn combinations_without_a_rule_are_rejected() {
+        let zan_wall_with_north = SanmaRule {
+            wall: WallKind::Zan,
+            ..SanmaRule::default()
+        };
+        assert!(zan_wall_with_north.validate().is_err());
+        let ron_on_flower = SanmaRule {
+            ron_on_pull: true,
+            ..SanmaRule::default_zan()
+        };
+        assert!(ron_on_flower.validate().is_err());
+        let negative = SanmaRule {
+            noten_pool: -1,
+            ..SanmaRule::default()
+        };
+        assert!(negative.validate().is_err());
         let flower_without_flowers = SanmaRule {
             pull_tile: PullTile::Flower,
             ..SanmaRule::default()

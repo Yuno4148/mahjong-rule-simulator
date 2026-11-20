@@ -30,6 +30,156 @@ class Renhou(IntEnum):
     Baiman = 2  # 8-han yaku
     Yakuman = 3
 
+class WallKind(IntEnum):
+    Current = 0
+    Zan = 1
+
+class PullTile(IntEnum):
+    North = 0
+    Flower = 1
+
+class PullReplacement(IntEnum):
+    Rinshan = 0
+    StandIn = 1
+
+class PullTiming(IntEnum):
+    Current = 0
+    AfterDraw = 1
+
+class RedFives(IntEnum):
+    OnePerSuit = 0
+    All = 1
+
+class KanDoraTiming(IntEnum):
+    Current = 0
+    Immediate = 1
+
+class KanLimit(IntEnum):
+    Current = 0
+    LastTwoDrawable = 1
+
+class Scoring(IntEnum):
+    FuTsumoLoss = 0
+    Table = 1
+
+class YakuTable(IntEnum):
+    Current = 0
+    Zan = 1
+
+class ThirteenHan(IntEnum):
+    Current = 0
+    YakumanPoints = 1
+
+class RiichiWhen(IntEnum):
+    ThreeDrawable = 0
+    NotHaiteiDrawer = 1
+
+class DoubleRonRenchan(IntEnum):
+    AnyDealer = 0
+    HeadWinner = 1
+
+class TenpaiShape(IntEnum):
+    Current = 0
+    ExcludeSelfUsed = 1
+
+class Nagashi(IntEnum):
+    Mangan = 0
+    Yakuman = 1
+
+class Bust(IntEnum):
+    BelowZero = 0
+    ZeroOrBelow = 1
+
+class AllLastDealer(IntEnum):
+    Current = 0
+    Choose = 1
+
+class IllegalAction(IntEnum):
+    Chombo = 0
+    Error = 1
+
+class Results(IntEnum):
+    RankPoints = 0
+    Chips = 1
+
+class SanmaRule:
+    """Three-player rule settings. See docs/sanma_zan_design.md section 3."""
+
+    kuikae_forbidden: bool
+    allows_ron_on_ankan_for_kokushi_musou: bool
+    is_kokushi_musou_13machi_double: bool
+    is_suuankou_tanki_double: bool
+    is_junsei_chuurenpoutou_double: bool
+    is_daisuushii_double: bool
+    yakuman_pao_is_liability_only: bool
+    dealer_first_discard_is_tedashi: bool
+    wall: WallKind
+    pull_tile: PullTile
+    ron_on_pull: bool
+    pull_replacement: PullReplacement
+    pull_ends_first_turn: bool
+    pull_clears_ippatsu: bool
+    pull_timing: PullTiming
+    north_is_yakuhai: bool
+    red_fives: RedFives
+    shiro_pocchi: bool
+    kan_dora_timing: KanDoraTiming
+    kan_limit: KanLimit
+    scoring: Scoring
+    points_table: list[list[int]]
+    honba_ron: int
+    honba_tsumo_each: int
+    starting_score: int
+    noten_pool: int
+    yaku_table: YakuTable
+    chiitoi_four_of_a_kind: bool
+    thirteen_han: ThirteenHan
+    yakuman_stacking: bool
+    pao: bool
+    riichi_skip_win: bool
+    open_riichi: bool
+    riichi_when: RiichiWhen
+    double_ron_renchan: DoubleRonRenchan
+    abortive_draws: bool
+    declare_tenpai: bool
+    tenpai_shape: TenpaiShape
+    nagashi: Nagashi
+    nagashi_dealer_renchan: bool | None
+    nagashi_honba_increases: bool | None
+    nagashi_takes_sticks: bool | None
+    nagashi_tenpai_payments: bool | None
+    nagashi_adds_honba: bool | None
+    bust: Bust
+    west_round: bool
+    all_last_dealer: AllLastDealer
+    leftover_sticks_to_top: bool
+    illegal_action: IllegalAction
+    results: Results
+    chip_end_second: list[int | None]
+    chip_end_third: list[int | None]
+    chip_ippatsu: int
+    chip_ura: int
+    chip_pocchi: int
+    chip_yakuman_ron: int
+    chip_yakuman_tsumo_each: int
+    chip_bust: int
+    chip_four_flowers_ron: int
+    chip_four_flowers_tsumo_each: int
+
+    def __init__(self, **kwargs: Any) -> None:
+        """``from_game_rule(GameRule())`` with the given fields overridden. Enum fields also accept names."""
+        ...
+    @staticmethod
+    def preset(name: str) -> SanmaRule: ...
+    @staticmethod
+    def preset_names() -> list[str]: ...
+    @staticmethod
+    def from_game_rule(rule: GameRule) -> SanmaRule: ...
+    def validate(self) -> None: ...
+    def to_json(self) -> str: ...
+    @staticmethod
+    def from_json(text: str) -> SanmaRule: ...
+
 class GameRule:
     """Rule configuration. See docs/design.md for the 30 items."""
 

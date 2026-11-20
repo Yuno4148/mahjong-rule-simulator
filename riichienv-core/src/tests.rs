@@ -1039,6 +1039,29 @@ mod unit_tests {
     }
 
     #[test]
+    fn sanma_state_holds_the_three_player_rule() {
+        use crate::rule::GameRule;
+        use crate::rule_3p::SanmaRule;
+        use crate::state_3p::GameState3P;
+        // GameRule を渡したときは、from_game_rule の設定を持つ。
+        for rule in [GameRule::default_tenhou(), GameRule::default_mjsoul()] {
+            let s = GameState3P::new(4, true, Some(1), 0, rule);
+            assert_eq!(s.sanma, SanmaRule::from_game_rule(&rule));
+            assert_eq!(s.rule, rule);
+        }
+        // SanmaRule で作ると、もとの8項目は rule にも入る。組み合わせの確かめも通る。
+        let zan = SanmaRule::default_zan();
+        let s = GameState3P::new_sanma(4, true, Some(1), 0, zan.clone()).unwrap();
+        assert_eq!(s.rule, zan.to_game_rule());
+        assert_eq!(s.wall.kind, zan.wall);
+        let bad = SanmaRule {
+            shiro_pocchi: true,
+            ..SanmaRule::default()
+        };
+        assert!(GameState3P::new_sanma(4, true, Some(1), 0, bad).is_err());
+    }
+
+    #[test]
     fn test_sanma_game_mode_config() {
         use crate::state_3p::game_mode;
 

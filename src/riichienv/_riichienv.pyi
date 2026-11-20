@@ -1014,6 +1014,8 @@ class MjaiReplay:
     def take_kyokus(self) -> KyokuIterator: ...
 
 class RiichiEnv:
+    # ZAN games (SanmaRule): assigning oya, riichi_sticks, honba or round_wind, and set_scores() /
+    # set_state(), raise ValueError (pass the start of a half-game to reset instead).
     oya: int
     riichi_sticks: int
     honba: int

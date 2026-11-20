@@ -46,6 +46,8 @@ class Scene:
     cand: np.ndarray  # (c, CAND)
     blocks: np.ndarray  # (c, BLOCK) uint8
     cand_kinds: np.ndarray  # (c,) int
+    # (c, 2) int8：候補ごとの、届く区分（一人麻雀の打点評価モデルだけが使う。solo.py の `reach_marks`）。なければ None
+    reach: np.ndarray | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> Scene:

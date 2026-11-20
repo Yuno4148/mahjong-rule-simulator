@@ -17,11 +17,15 @@ pub mod legal_actions;
 pub mod player;
 pub mod sanma;
 pub mod wall;
+pub mod zan;
+#[cfg(test)]
+mod zan_tests;
 use event_handler::GameState3PEventHandler;
 use game_mode::GameSubMode3P;
 use legal_actions::GameState3PLegalActions;
 use player::PlayerState3P;
 use wall::WallState3P;
+use zan::ZanRound;
 
 const NP: usize = 3;
 
@@ -88,6 +92,8 @@ pub struct GameState3P {
 
     pub riichi_sutehais: [Option<u8>; NP],
     pub last_tedashis: [Option<u8>; NP],
+    /// ザンルールの局と半荘の状態（`is_zan()` のときだけ使う。zan.rs）。
+    pub zan: ZanRound,
 }
 
 impl GameState3P {
@@ -135,7 +141,12 @@ impl GameState3P {
         sanma: SanmaRule,
     ) -> Self {
         let sub_mode = GameSubMode3P::from_game_mode(game_mode);
-        let players = [(); NP].map(|_| PlayerState3P::new(game_mode::starting_score()));
+        let start = if sanma.yaku_table == crate::rule_3p::YakuTable::Zan {
+            sanma.starting_score
+        } else {
+            game_mode::starting_score()
+        };
+        let players = [(); NP].map(|_| PlayerState3P::new(start));
 
         let wall = WallState3P::with_kind(seed, sanma.wall);
 
@@ -181,6 +192,7 @@ impl GameState3P {
             is_after_kan: false,
             riichi_sutehais: [None; NP],
             last_tedashis: [None; NP],
+            zan: ZanRound::default(),
         };
 
         if !state.skip_mjai_logging {
@@ -239,11 +251,19 @@ impl GameState3P {
         };
         self.player_event_counts[pid] = full_log_len;
 
-        let calc = crate::hand_evaluator_3p::HandEvaluator3P::new(
-            self.players[pid].hand.clone(),
-            self.players[pid].melds.clone(),
-        );
-        let waits = calc.get_waits_u8();
+        let waits = if self.is_zan() {
+            crate::zan_eval::waits(
+                &self.players[pid].hand,
+                &self.players[pid].melds,
+                &self.sanma,
+            )
+        } else {
+            let calc = crate::hand_evaluator_3p::HandEvaluator3P::new(
+                self.players[pid].hand.clone(),
+                self.players[pid].melds.clone(),
+            );
+            calc.get_waits_u8()
+        };
         let is_tenpai = !waits.is_empty();
 
         let melds: [Vec<Meld>; 3] = std::array::from_fn(|i| self.players[i].melds.clone());
@@ -347,6 +367,9 @@ impl GameState3P {
     }
 
     pub fn step(&mut self, actions: &HashMap<u8, Action>) {
+        if self.is_zan() {
+            return self.zan_step(actions);
+        }
         if self.is_done {
             return;
         }
@@ -1723,6 +1746,9 @@ impl GameState3P {
         wall: Option<Vec<u8>>,
         scores: Option<Vec<i32>>,
     ) {
+        if self.is_zan() {
+            return self.zan_initialize_round(oya, round_wind, honba, kyotaku, wall, scores);
+        }
         self.oya = oya;
         self.kyoku_idx = oya;
         self.current_player = oya;
@@ -2099,10 +2125,20 @@ impl GameState3P {
     }
 
     pub fn apply_mjai_event(&mut self, event: MjaiEvent) {
+        if self.is_zan() {
+            self.last_error =
+                Some("ザンルールの対局には、牌譜の出来事を当てはめる道は使えない".into());
+            return;
+        }
         <Self as GameState3PEventHandler>::apply_mjai_event(self, event)
     }
 
     pub fn apply_log_action(&mut self, action: &LogAction) {
+        if self.is_zan() {
+            self.last_error =
+                Some("ザンルールの対局には、牌譜の出来事を当てはめる道は使えない".into());
+            return;
+        }
         <Self as GameState3PEventHandler>::apply_log_action(self, action)
     }
 }

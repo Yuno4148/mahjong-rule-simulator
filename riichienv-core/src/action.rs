@@ -10,6 +10,8 @@ use crate::parser::tid_to_mjai;
 
 pub const ACTION_SPACE_4P: usize = 82;
 pub const ACTION_SPACE_3P: usize = 60;
+/// 三人打ちの設定の行動（オープン立直、テンパイの宣言、オーラスの選択、白ポッチのアガリ）を含む表の大きさ。
+pub const ACTION_SPACE_3P_RULES: usize = 65 + 27;
 
 const TILE34_TO_COMPACT: [u8; 34] = [
     0, // type  0: 1m
@@ -65,6 +67,18 @@ pub enum ActionType {
     Kakan = 9,
     KyushuKyuhai = 10,
     Kita = 11,
+    /// オープン立直（三人打ちの設定 `open_riichi`）。手牌を全部見せる立直。
+    OpenRiichi = 12,
+    /// 流局のとき、テンパイを宣言する（三人打ちの設定 `declare_tenpai`）。
+    DeclareTenpai = 13,
+    /// 流局のとき、テンパイしていても、ノーテンにする。
+    DeclareNoten = 14,
+    /// オーラスのトップ目の親が、続ける（三人打ちの設定 `all_last_dealer`）。
+    ContinueGame = 15,
+    /// オーラスのトップ目の親が、終える。
+    EndGame = 16,
+    /// リーチ中に白ポッチをツモったとき、アガリ牌の種類を選んでアガる（`tile` に、選んだ種類の牌）。
+    PocchiWin = 17,
 }
 
 #[cfg(feature = "python")]
@@ -119,6 +133,12 @@ impl Action {
             ActionType::KyushuKyuhai => "ryukyoku",
             ActionType::Kita => "kita",
             ActionType::Pass => "none",
+            ActionType::OpenRiichi => "open_reach",
+            ActionType::DeclareTenpai => "tenpai",
+            ActionType::DeclareNoten => "noten",
+            ActionType::ContinueGame => "continue_game",
+            ActionType::EndGame => "end_game_choice",
+            ActionType::PocchiWin => "hora",
         };
 
         let mut data = serde_json::Map::new();
@@ -245,6 +265,17 @@ impl Action {
             ActionType::Kita => Err(RiichiError::InvalidAction {
                 message: "Kita action is not valid in 4-player mode".to_string(),
             }),
+            ActionType::OpenRiichi
+            | ActionType::DeclareTenpai
+            | ActionType::DeclareNoten
+            | ActionType::ContinueGame
+            | ActionType::EndGame
+            | ActionType::PocchiWin => Err(RiichiError::InvalidAction {
+                message: format!(
+                    "{:?} is a three-player rule action, not valid in 4-player mode",
+                    self.action_type
+                ),
+            }),
         }
     }
 }
@@ -364,6 +395,28 @@ impl ActionEncoder {
             ActionType::KyushuKyuhai => Ok(57),
             ActionType::Pass => Ok(58),
             ActionType::Kita => Ok(59),
+            // 三人打ちの設定の行動（ザンルールなど）。今までの設定では出てこないので、今までの表（60個）の
+            // 外の番号にする。これらを使う設定の表の大きさは ACTION_SPACE_3P_RULES。
+            ActionType::OpenRiichi => Ok(60),
+            ActionType::DeclareTenpai => Ok(61),
+            ActionType::DeclareNoten => Ok(62),
+            ActionType::ContinueGame => Ok(63),
+            ActionType::EndGame => Ok(64),
+            ActionType::PocchiWin => {
+                let tile = action.tile.ok_or_else(|| RiichiError::InvalidAction {
+                    message: "PocchiWin action requires a tile".to_string(),
+                })?;
+                let compact = TILE34_TO_COMPACT
+                    .get((tile / 4) as usize)
+                    .copied()
+                    .unwrap_or(255);
+                if compact == 255 {
+                    return Err(RiichiError::InvalidAction {
+                        message: format!("PocchiWin tile {} is not a three-player tile", tile),
+                    });
+                }
+                Ok(65 + compact as i32)
+            }
         }
     }
 }

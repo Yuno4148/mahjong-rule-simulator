@@ -18,10 +18,14 @@ def test_presets_and_game_rule():
 
 
 def test_construct_with_values_or_names_and_round_trip_json():
-    a = SanmaRule(
-        starting_score=40000, wall=WallKind.Zan, pull_tile="Flower", ron_on_pull=False, nagashi_takes_sticks=True
-    )
+    a = SanmaRule(preset="zan", starting_score=40000, bust="BelowZero", nagashi_takes_sticks=True)
     assert a.starting_score == 40000 and a.wall == WallKind.Zan and a.nagashi_takes_sticks is True
+    # いまの進行（役の表が Current）は新しい項目を読まないので、変えた値は受け付けない（設計書 3.3）。
+    with pytest.raises(ValueError):
+        SanmaRule(starting_score=40000)
+    with pytest.raises(ValueError):
+        SanmaRule(preset="zan", west_round=True)  # ザンルールの進行が読まない項目
+    assert SanmaRule(kuikae_forbidden=False).kuikae_forbidden is False
     assert SanmaRule.from_json(a.to_json()) == a
     assert SanmaRule.from_json(SanmaRule.preset("zan").to_json()) == SanmaRule.preset("zan")
 

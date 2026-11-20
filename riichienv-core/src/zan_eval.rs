@@ -149,10 +149,15 @@ fn closed_counts(tiles: &[u8]) -> Option<Hand> {
     Some(Hand::new(Some(tiles.iter().map(|&t| t / 4).collect())))
 }
 
-/// 七対子の形（同じ牌4枚は、対子2つ）。
-fn is_chiitoi_four(hand: &Hand) -> bool {
+/// 七対子の形。`four_of_a_kind` なら、同じ牌4枚を対子2つとして数える（設定の項目
+/// `chiitoi_four_of_a_kind`）。そうでなければ、7種類の対子。
+fn is_chiitoi(hand: &Hand, four_of_a_kind: bool) -> bool {
     let total: u32 = hand.counts.iter().map(|&c| c as u32).sum();
-    total == 14 && hand.counts.iter().all(|&c| c % 2 == 0)
+    total == 14
+        && hand
+            .counts
+            .iter()
+            .all(|&c| c == 0 || c == 2 || (four_of_a_kind && c == 4))
 }
 
 /// 面子1つ（副露を含む）。
@@ -270,10 +275,11 @@ fn standard_yaku(
     win: (u8, WinPart),
     all_kinds: &[u8],
     ctx: &ZanContext,
+    open: bool,
 ) -> (Vec<(u32, u32)>, Vec<u32>) {
     let mut yaku = Vec::new();
     let mut yakuman = Vec::new();
-    let open = sets.iter().any(|s| !s.concealed);
+    // 門前かどうかは、副露（暗槓を除く）だけで決まる。ロンで刻子になった牌は、三暗刻の数え方にだけ効く。
     let menzen = !open;
     add_situation_yaku(&mut yaku, &mut yakuman, ctx, menzen);
     add_tile_yaku(&mut yaku, &mut yakuman, all_kinds);
@@ -563,7 +569,7 @@ pub fn evaluate(
             best = r;
         }
     }
-    if melds.is_empty() && rule.chiitoi_four_of_a_kind && is_chiitoi_four(&closed) {
+    if melds.is_empty() && is_chiitoi(&closed, rule.chiitoi_four_of_a_kind) {
         let (yaku, yakuman) = chiitoi_yaku(&all_kinds, ctx);
         let r = finish(yaku, yakuman, dora);
         if better(&r, &best) {
@@ -583,6 +589,7 @@ pub fn evaluate(
             concealed: m.meld_type == MeldType::Ankan,
         })
         .collect();
+    let open = melds.iter().any(|m| m.meld_type != MeldType::Ankan);
     let need = 4 - melds.len();
     for div in find_divisions(&closed) {
         if div.body.len() != need {
@@ -622,7 +629,8 @@ pub fn evaluate(
                 WinPart::Shuntsu(_) => div.body[idx].shuntsu_start(),
                 _ => w,
             };
-            let (yaku, yakuman) = standard_yaku(&sets, div.head, (win_kind, part), &all_kinds, ctx);
+            let (yaku, yakuman) =
+                standard_yaku(&sets, div.head, (win_kind, part), &all_kinds, ctx, open);
             let r = finish(yaku, yakuman, dora);
             if better(&r, &best) {
                 best = r;
@@ -668,7 +676,7 @@ pub fn waits(hand: &[u8], melds: &[Meld], rule: &SanmaRule) -> Vec<u8> {
         let shape = (melds.is_empty()
             && is_kokushi(&h)
             && h.counts.iter().map(|&c| c as u32).sum::<u32>() == 14)
-            || (melds.is_empty() && rule.chiitoi_four_of_a_kind && is_chiitoi_four(&h))
+            || (melds.is_empty() && is_chiitoi(&h, rule.chiitoi_four_of_a_kind))
             || find_divisions(&h).iter().any(|d| d.body.len() == need);
         if shape {
             out.push(k);
@@ -751,6 +759,28 @@ mod tests {
         };
         let (h, w) = tiles("1111p2233s44s55s6p6p");
         assert!(!evaluate(&h, &[], w, &ctx(), &no).is_win);
+        // 7種類の対子は、4枚使いを認めない設定でも七対子（監査の指摘）。
+        let (h, w) = tiles("1133p5577s99s1122z");
+        let r = evaluate(&h, &[], w, &ctx(), &no);
+        assert!(r.is_win);
+        assert!(ids(&r).contains(&ID_CHITOITSU));
+        let (h, _) = tiles("1133p5577s99s112z1z");
+        assert_eq!(waits(&h, &[], &no), vec![28]);
+    }
+
+    #[test]
+    fn ron_completing_a_triplet_keeps_the_hand_closed() {
+        // 監査の指摘：ロンで刻子になっても、門前のまま（一盃口・混一色・一気通貫・全帯幺九の翻数）。
+        // 南家・東場。223344p 678s 99m 11z + 1z ロン：一盃口1 + 場風1 = 2。
+        let r = eval("223344p678s99m11z1z", &ctx());
+        assert!(r.is_win);
+        assert!(ids(&r).contains(&ID_IPEIKO));
+        assert_eq!(r.han, 2);
+        // 123456789p 99p 11z + 1z ロン：混一色3 + 一気通貫2 + 場風1 = 6（赤の5pは1）。
+        let r = eval("123456789p99p11z1z", &ctx());
+        assert!(r.yaku.contains(&(ID_HONITSU, 3)));
+        assert!(r.yaku.contains(&(ID_ITTSU, 2)));
+        // ロンで刻子になった牌は、三暗刻には数えない（明刻）ことは変わらない。
     }
 
     #[test]

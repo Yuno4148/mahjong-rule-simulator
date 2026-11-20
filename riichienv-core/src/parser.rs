@@ -6,19 +6,20 @@ use pyo3::prelude::*;
 use std::iter::Peekable;
 use std::str::Chars;
 
+/// 種類34は華牌（`8z`、番号136〜139。三人打ちのザンルール）。
 struct TileManager {
-    used: [[bool; 4]; 34],
+    used: [[bool; 4]; 35],
 }
 
 impl TileManager {
     fn new() -> Self {
         Self {
-            used: [[false; 4]; 34],
+            used: [[false; 4]; 35],
         }
     }
 
     fn get_tile(&mut self, tile_34: usize, is_red: bool) -> Result<u8, String> {
-        if tile_34 >= 34 {
+        if tile_34 > 34 {
             return Err(format!("Invalid tile ID: {}", tile_34));
         }
 
@@ -374,7 +375,12 @@ pub fn mjai_to_tid(mjai: &str) -> Option<u8> {
         'p' => 1,
         's' => 2,
         'z' => {
-            return Some(108 + (num - 1) * 4);
+            // 8z は華牌（三人打ちのザンルール。番号136。docs/sanma_zan_design.md 4章）。
+            return match num {
+                1..=7 => Some(108 + (num - 1) * 4),
+                8 => Some(136),
+                _ => None,
+            };
         }
         _ => return None,
     };

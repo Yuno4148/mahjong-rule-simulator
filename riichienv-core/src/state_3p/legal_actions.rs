@@ -9,6 +9,9 @@ pub trait GameState3PLegalActions {
 
 impl GameState3PLegalActions for GameState3P {
     fn _get_legal_actions_internal(&self, pid: u8) -> Vec<Action> {
+        if self.is_zan() {
+            return self.zan_legal_actions(pid);
+        }
         let mut legals = Vec::new();
         let pid_us = pid as usize;
         let mut hand = self.players[pid_us].hand.clone();

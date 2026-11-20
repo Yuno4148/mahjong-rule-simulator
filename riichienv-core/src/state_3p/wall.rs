@@ -222,6 +222,7 @@ impl WallState3P {
     pub fn load_wall(&mut self, tiles: Vec<u8>) {
         let mut t = tiles;
         if self.kind == WallKind::Zan {
+            assert_eq!(t.len(), 112, "ザンルールの山は112枚");
             t.reverse();
             self.tiles = t;
             for i in 0..5 {

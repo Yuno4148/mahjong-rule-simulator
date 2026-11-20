@@ -166,8 +166,9 @@ class SanmaRule:
     chip_four_flowers_ron: int
     chip_four_flowers_tsumo_each: int
 
-    def __init__(self, **kwargs: Any) -> None:
-        """``from_game_rule(GameRule())`` with the given fields overridden. Enum fields also accept names."""
+    def __init__(self, preset: str | None = None, **kwargs: Any) -> None:
+        """``from_game_rule(GameRule())`` (or the named preset) with the given fields overridden.
+        Enum fields also accept names."""
         ...
     @staticmethod
     def preset(name: str) -> SanmaRule: ...
@@ -290,6 +291,12 @@ class ActionType:
     KAKAN: ActionType
     KYUSHU_KYUHAI: ActionType
     KITA: ActionType
+    OPEN_RIICHI: ActionType
+    DECLARE_TENPAI: ActionType
+    DECLARE_NOTEN: ActionType
+    CONTINUE_GAME: ActionType
+    END_GAME: ActionType
+    POCCHI_WIN: ActionType
     # PascalCase aliases (deprecated)
     Discard: ActionType
     Chi: ActionType

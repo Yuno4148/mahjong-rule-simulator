@@ -13,6 +13,7 @@
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::rule::GameRule;
 
@@ -540,6 +541,7 @@ impl SanmaRule {
 
     /// 項目の組み合わせを確かめる。当てはまる決まりのない組み合わせはエラー（docs/sanma_zan_design.md 3.1）。
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_flow()?;
         let flowers = self.wall == WallKind::Zan;
         if flowers && self.pull_tile != PullTile::Flower {
             return Err("wall が Zan（華牌のある山）なら、pull_tile は Flower".into());
@@ -589,6 +591,88 @@ impl SanmaRule {
         ] {
             if v < 0 {
                 return Err(format!("{} が負", name));
+            }
+        }
+        Ok(())
+    }
+
+    /// 進行ごとに、値を変えられない項目（docs/sanma_zan_design.md 3.3）。
+    ///
+    /// - 役の表が `Current`（いまの進行）：新しい項目は、どれも「いまの動き」の値でなければならない（いまの
+    ///   進行は、新しい項目を読まない）。
+    /// - 役の表が `Zan`（ザンルールの進行、state_3p/zan.rs）：進行が1つずつ読む項目（点数表、積み棒、持ち点、
+    ///   テンパイ料、オープンリーチ、ダブロンの連荘、テンパイの宣言、トビ、残ったリーチ棒、流しの5項目、
+    ///   チップ、精算の表、赤、白ポッチ、七対子の4枚使い、食い換え、国士無双の暗槓へのロン）のほかは、
+    ///   プリセット `zan` の値でなければならない。
+    fn validate_flow(&self) -> Result<(), String> {
+        let me = serde_json::to_value(self).expect("SanmaRule serializes");
+        let (reference, free): (Value, &[&str]) = if self.yaku_table == YakuTable::Zan {
+            (
+                serde_json::to_value(Self::default_zan()).expect("SanmaRule serializes"),
+                &[
+                    "points_table",
+                    "honba_ron",
+                    "honba_tsumo_each",
+                    "starting_score",
+                    "noten_pool",
+                    "open_riichi",
+                    "double_ron_renchan",
+                    "declare_tenpai",
+                    "bust",
+                    "leftover_sticks_to_top",
+                    "nagashi_dealer_renchan",
+                    "nagashi_honba_increases",
+                    "nagashi_takes_sticks",
+                    "nagashi_tenpai_payments",
+                    "nagashi_adds_honba",
+                    "chip_end_second",
+                    "chip_end_third",
+                    "chip_ippatsu",
+                    "chip_ura",
+                    "chip_pocchi",
+                    "chip_yakuman_ron",
+                    "chip_yakuman_tsumo_each",
+                    "chip_bust",
+                    "chip_four_flowers_ron",
+                    "chip_four_flowers_tsumo_each",
+                    "red_fives",
+                    "shiro_pocchi",
+                    "chiitoi_four_of_a_kind",
+                    "kuikae_forbidden",
+                    "allows_ron_on_ankan_for_kokushi_musou",
+                    "dealer_first_discard_is_tedashi",
+                ],
+            )
+        } else {
+            (
+                serde_json::to_value(Self::from_game_rule(&self.to_game_rule()))
+                    .expect("SanmaRule serializes"),
+                &[
+                    "kuikae_forbidden",
+                    "allows_ron_on_ankan_for_kokushi_musou",
+                    "is_kokushi_musou_13machi_double",
+                    "is_suuankou_tanki_double",
+                    "is_junsei_chuurenpoutou_double",
+                    "is_daisuushii_double",
+                    "yakuman_pao_is_liability_only",
+                    "dealer_first_discard_is_tedashi",
+                ],
+            )
+        };
+        let (Value::Object(a), Value::Object(b)) = (&me, &reference) else {
+            return Ok(());
+        };
+        for (k, v) in a {
+            if free.contains(&k.as_str()) {
+                continue;
+            }
+            if b.get(k) != Some(v) {
+                let flow = if self.yaku_table == YakuTable::Zan {
+                    "ザンルールの進行（yaku_table が Zan）では、この項目はプリセット zan の値でなければならない"
+                } else {
+                    "いまの進行（yaku_table が Current）は、この項目を読まないので、いまの動きの値でなければならない"
+                };
+                return Err(format!("{}：{}", k, flow));
             }
         }
         Ok(())
@@ -712,11 +796,24 @@ fn sanma_rule_err(e: impl std::fmt::Display) -> PyErr {
 #[cfg(feature = "python")]
 #[pymethods]
 impl SanmaRule {
-    /// `GameRule::default()`（天鳳）からの `from_game_rule` に、与えた項目を上書きして作る。
+    /// `GameRule::default()`（天鳳）からの `from_game_rule`（`preset="zan"` を渡せば、そのプリセット）に、
+    /// 与えた項目を上書きして作る。
     #[new]
-    #[pyo3(signature = (**kwargs))]
-    pub fn py_new(kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<Self> {
-        let mut doc = serde_json::to_value(Self::default()).map_err(sanma_rule_err)?;
+    #[pyo3(signature = (preset=None, **kwargs))]
+    pub fn py_new(
+        preset: Option<&str>,
+        kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Self> {
+        let base = match preset {
+            None => Self::default(),
+            Some(name) => Self::preset(name).ok_or_else(|| {
+                pyo3::exceptions::PyValueError::new_err(format!(
+                    "unknown SanmaRule preset '{}'",
+                    name
+                ))
+            })?,
+        };
+        let mut doc = serde_json::to_value(base).map_err(sanma_rule_err)?;
         if let Some(kwargs) = kwargs {
             let obj = doc
                 .as_object_mut()
@@ -934,9 +1031,11 @@ mod tests {
         let z = SanmaRule::default_zan();
         assert_eq!(SanmaRule::from_json(&z.to_json()).unwrap(), z);
         // 書いていない項目は、いまの動き。
-        let partial = SanmaRule::from_json(r#"{"starting_score": 40000}"#).unwrap();
-        assert_eq!(partial.starting_score, 40000);
+        let partial = SanmaRule::from_json(r#"{"kuikae_forbidden": false}"#).unwrap();
+        assert!(!partial.kuikae_forbidden);
         assert_eq!(partial.wall, WallKind::Current);
+        // いまの進行は新しい項目を読まないので、変えた値は受け付けない（設計書 3.3）。
+        assert!(SanmaRule::from_json(r#"{"starting_score": 40000}"#).is_err());
         assert!(SanmaRule::from_json(r#"{"no_such_field": 1}"#).is_err());
     }
 
@@ -1014,11 +1113,26 @@ mod tests {
             ..SanmaRule::from_game_rule(&GameRule::default_mjsoul())
         };
         assert!(liability_without_pao.validate().is_err());
+        // いまの進行（役の表が Current）では、新しい項目は変えられない。
         let mixed = SanmaRule {
             open_riichi: true,
             declare_tenpai: true,
             ..SanmaRule::default()
         };
-        assert!(mixed.validate().is_ok());
+        assert!(mixed.validate().is_err());
+        // ザンルールの進行では、進行が1つずつ読む項目は変えられる。読まない項目は変えられない。
+        let zan_variant = SanmaRule {
+            open_riichi: false,
+            declare_tenpai: false,
+            starting_score: 40000,
+            bust: Bust::BelowZero,
+            ..SanmaRule::default_zan()
+        };
+        assert!(zan_variant.validate().is_ok());
+        let zan_west = SanmaRule {
+            west_round: true,
+            ..SanmaRule::default_zan()
+        };
+        assert!(zan_west.validate().is_err());
     }
 }

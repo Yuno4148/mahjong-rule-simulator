@@ -1,0 +1,799 @@
+//! 三人打ちの設定（docs/sanma_zan_design.md 3章）。
+//!
+//! 三人打ちの状態は1つで、ルールの違いは、この設定の項目として持つ。項目は2種類ある。
+//!
+//! - **もとの8項目**：三人打ちの状態が、四人打ちの設定 [`GameRule`] から読んでいた8項目。同じ名前・同じ意味で持つ。
+//! - **新しい項目**：ザンルールとの違い。値 `Current` などは、項目を足す前の三人打ちの動きである。
+//!
+//! 作り方：
+//! - [`SanmaRule::from_game_rule`]：もとの8項目を `GameRule` から写し、新しい項目は、すべて「いまの動き」にする。
+//!   三人打ちの対局に `GameRule` を渡したときは、これになり、今までと何も変わらない。
+//! - [`SanmaRule::preset`]`("zan")`：ザンルール（docs/sanma_zan_rules.md）。
+
+#[cfg(feature = "python")]
+use pyo3::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::rule::GameRule;
+
+macro_rules! sanma_enum {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $n:expr),+ $(,)? }) => {
+        $(#[$m])*
+        #[cfg_attr(
+            feature = "python",
+            pyclass(module = "riichienv._riichienv", eq, eq_int, from_py_object)
+        )]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum $name { $($(#[$vm])* $v = $n),+ }
+    };
+}
+
+sanma_enum!(
+    /// 山の作り（牌の集まり、王牌、補充の牌、カンの表示牌をひとまとめにした種類）。
+    WallKind {
+        /// いまの作り：108枚。王牌14枚（補充8枚、表示牌の幢3つ）。
+        Current = 0,
+        /// ザンルール：112枚（華牌4枚を含む）。王牌10枚（表示牌の幢1つと補充8枚）。カンの表示牌はツモる山の側。
+        Zan = 1,
+    }
+);
+
+sanma_enum!(
+    /// 抜きドラの牌。
+    PullTile {
+        /// 北。
+        North = 0,
+        /// 華牌。
+        Flower = 1,
+    }
+);
+
+sanma_enum!(
+    /// 抜いたときの補充の牌の扱い。
+    PullReplacement {
+        /// 嶺上牌。ツモれる山が1枚減る。ツモれる山が0枚なら抜けない。
+        Rinshan = 0,
+        /// もとのツモ牌の代わり。ツモれる山は減らない。海底でも抜ける。
+        StandIn = 1,
+    }
+);
+
+sanma_enum!(
+    /// 抜ける時。
+    PullTiming {
+        /// いまの動き。
+        Current = 0,
+        /// ツモった後の切り番だけ。リーチ前は自由、リーチ後は強制。
+        AfterDraw = 1,
+    }
+);
+
+sanma_enum!(
+    /// 赤の牌。
+    RedFives {
+        /// 5筒・5索の各1枚。
+        OnePerSuit = 0,
+        /// 5筒・5索のすべて。
+        All = 1,
+    }
+);
+
+sanma_enum!(
+    /// 槓ドラをめくる時。
+    KanDoraTiming {
+        /// 暗槓はすぐ。明槓・加槓は、あとでめくる。
+        Current = 0,
+        /// どのカンも、牌を見せた時にすぐ。
+        Immediate = 1,
+    }
+);
+
+sanma_enum!(
+    /// カンできない時。
+    KanLimit {
+        /// いまの動き。
+        Current = 0,
+        /// ツモれる山の最後の2枚をツモった人と、ツモれる山が2枚に足りないとき。
+        LastTwoDrawable = 1,
+    }
+);
+
+sanma_enum!(
+    /// 点数の数え方。
+    Scoring {
+        /// 符計算。ツモ損あり。
+        FuTsumoLoss = 0,
+        /// 点数表（[`SanmaRule::points_table`]）。ツモ損なし。
+        Table = 1,
+    }
+);
+
+sanma_enum!(
+    /// 役の表。
+    YakuTable {
+        /// いまの一覧。
+        Current = 0,
+        /// ザンルール（docs/sanma_zan_rules.md 5章・13章）。
+        Zan = 1,
+    }
+);
+
+sanma_enum!(
+    /// 13翻以上の扱い。
+    ThirteenHan {
+        /// いまの動き。
+        Current = 0,
+        /// 役満の点数（役満の祝儀は付かない）。
+        YakumanPoints = 1,
+    }
+);
+
+sanma_enum!(
+    /// リーチできる時。
+    RiichiWhen {
+        /// ツモれる山が3枚以上のとき。
+        ThreeDrawable = 0,
+        /// ツモ番がなくてもよい。海底牌をツモった人はできない。
+        NotHaiteiDrawer = 1,
+    }
+);
+
+sanma_enum!(
+    /// ダブロンの連荘。
+    DoubleRonRenchan {
+        /// アガった人に親がいれば連荘。
+        AnyDealer = 0,
+        /// 供託を取る人（放銃者の下家）が親のときだけ連荘。
+        HeadWinner = 1,
+    }
+);
+
+sanma_enum!(
+    /// テンパイにならない形。
+    TenpaiShape {
+        /// いまの動き。
+        Current = 0,
+        /// 自分の手牌と副露でアガリ牌を使い切った形と、華牌を手に持った手は、テンパイにならない。
+        ExcludeSelfUsed = 1,
+    }
+);
+
+sanma_enum!(
+    /// 流し。
+    Nagashi {
+        /// 流し満貫（いまの動き）。
+        Mangan = 0,
+        /// 役満。アガリとしての扱いは、流しの5つの項目で決める。
+        Yakuman = 1,
+    }
+);
+
+sanma_enum!(
+    /// トビ。
+    Bust {
+        /// 0点未満。
+        BelowZero = 0,
+        /// 0点以下。
+        ZeroOrBelow = 1,
+    }
+);
+
+sanma_enum!(
+    /// オーラスの親。
+    AllLastDealer {
+        /// トップ目で40,000点以上の親が連荘の条件を満たしたら、自動で終わる。
+        Current = 0,
+        /// トップ目なら、続けるか終えるかを選べる。トップ目でなければ続行。
+        Choose = 1,
+    }
+);
+
+sanma_enum!(
+    /// 選べない行動を渡したとき。
+    IllegalAction {
+        /// チョンボ（点数を動かす）。
+        Chombo = 0,
+        /// エラー（状態は変えない）。
+        Error = 1,
+    }
+);
+
+sanma_enum!(
+    /// 成績の数え方。
+    Results {
+        /// 順位点（35,000点返し、+40／0／▲40）。
+        RankPoints = 0,
+        /// チップ（[`SanmaRule::chip_end_second`] などの表と、祝儀の枚数）。
+        Chips = 1,
+    }
+);
+
+/// 点数表の1行：翻数ごとの、親ロン・親ツモ（1人あたり）・子ロン・子ツモ（子の払い）・子ツモ（親の払い）。
+pub type PointsRow = [i32; 5];
+
+/// 三人打ちの設定。
+#[cfg_attr(
+    feature = "python",
+    pyclass(module = "riichienv._riichienv", get_all, set_all, eq, from_py_object)
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SanmaRule {
+    // ---- もとの8項目（GameRule と同じ名前・同じ意味） ----
+    pub kuikae_forbidden: bool,
+    pub allows_ron_on_ankan_for_kokushi_musou: bool,
+    pub is_kokushi_musou_13machi_double: bool,
+    pub is_suuankou_tanki_double: bool,
+    pub is_junsei_chuurenpoutou_double: bool,
+    pub is_daisuushii_double: bool,
+    pub yakuman_pao_is_liability_only: bool,
+    pub dealer_first_discard_is_tedashi: bool,
+
+    // ---- 牌と山 ----
+    pub wall: WallKind,
+    pub pull_tile: PullTile,
+    /// 抜いた牌へのロン（搶槓のようなロン）ができるか。
+    pub ron_on_pull: bool,
+    pub pull_replacement: PullReplacement,
+    /// 抜くと、第一巡が終わるか。
+    pub pull_ends_first_turn: bool,
+    /// 抜くと（ロンがなかったとき）、全員の一発が消えるか。
+    pub pull_clears_ippatsu: bool,
+    pub pull_timing: PullTiming,
+    /// 北が、全員の役牌か（1翻。場風・自風と重ならない）。
+    pub north_is_yakuhai: bool,
+    pub red_fives: RedFives,
+    /// 白ポッチ（白の1枚）があるか。
+    pub shiro_pocchi: bool,
+    pub kan_dora_timing: KanDoraTiming,
+    pub kan_limit: KanLimit,
+
+    // ---- 点数 ----
+    pub scoring: Scoring,
+    /// 点数表（`scoring` が `Table` のとき）。行は、場ゾロを含まない翻数の1〜13（13は13翻以上と役満）。
+    pub points_table: [PointsRow; 13],
+    /// 積み棒の額：ロン（放銃者の払い）。
+    pub honba_ron: i32,
+    /// 積み棒の額：ツモ（1人あたりの払い）。
+    pub honba_tsumo_each: i32,
+    pub starting_score: i32,
+    /// テンパイ料の額（場の合計）。
+    pub noten_pool: i32,
+
+    // ---- 役 ----
+    pub yaku_table: YakuTable,
+    /// 七対子で、同じ牌4枚を対子2つ分として数えるか。
+    pub chiitoi_four_of_a_kind: bool,
+    pub thirteen_han: ThirteenHan,
+    /// 役満が重なったとき、足すか（足さなければ1つ分）。
+    pub yakuman_stacking: bool,
+    /// パオがあるか。
+    pub pao: bool,
+
+    // ---- リーチ ----
+    /// リーチ後に、アガリを見送れるか。
+    pub riichi_skip_win: bool,
+    pub open_riichi: bool,
+    pub riichi_when: RiichiWhen,
+
+    // ---- アガリ ----
+    pub double_ron_renchan: DoubleRonRenchan,
+
+    // ---- 流局 ----
+    pub abortive_draws: bool,
+    /// 流局時に、テンパイの人が、宣言するかを選べるか（選べなければ、自動）。
+    pub declare_tenpai: bool,
+    pub tenpai_shape: TenpaiShape,
+    pub nagashi: Nagashi,
+    /// 流し（役満）で、親が連荘するか。値なしは、決まっていない（流しが起きたらエラー）。
+    pub nagashi_dealer_renchan: Option<bool>,
+    /// 流し（役満）で、積み棒が増えるか（偽なら0本場に戻る）。値なしは、決まっていない。
+    pub nagashi_honba_increases: Option<bool>,
+    /// 流し（役満）で、供託のリーチ棒を、流した人が受け取るか。値なしは、決まっていない。
+    pub nagashi_takes_sticks: Option<bool>,
+    /// 流し（役満）で、テンパイ料の受け渡しをするか。値なしは、決まっていない。
+    pub nagashi_tenpai_payments: Option<bool>,
+    /// 流し（役満）の点数に、積み棒の分が加わるか。値なしは、決まっていない。
+    pub nagashi_adds_honba: Option<bool>,
+
+    // ---- 半荘 ----
+    pub bust: Bust,
+    pub west_round: bool,
+    pub all_last_dealer: AllLastDealer,
+    /// 半荘が終わったときに残ったリーチ棒を、トップが取るか（取らなければ、誰のものにもならない）。
+    pub leftover_sticks_to_top: bool,
+
+    // ---- 反則 ----
+    pub illegal_action: IllegalAction,
+
+    // ---- 成績 ----
+    pub results: Results,
+    /// 半荘の終わりの精算：2着の枚数。持ち点の帯ごと（0点以下、千点台、1万点台、…、9万点台以上）。
+    pub chip_end_second: [i32; 11],
+    /// 半荘の終わりの精算：3着の枚数（同じ帯）。
+    pub chip_end_third: [i32; 11],
+    pub chip_ippatsu: i32,
+    /// 裏ドラ1枚あたり。
+    pub chip_ura: i32,
+    pub chip_pocchi: i32,
+    pub chip_yakuman_ron: i32,
+    pub chip_yakuman_tsumo_each: i32,
+    pub chip_bust: i32,
+}
+
+/// 名前で選べるプリセット（三人打ちの設定だけのもの）。`GameRule` のプリセットの名前は、[`SanmaRule::from_game_rule`] で使う。
+pub const SANMA_PRESET_NAMES: [&str; 1] = ["zan"];
+
+/// ザンルールの点数表（docs/sanma_zan_rules.md 6章）。
+const ZAN_POINTS: [PointsRow; 13] = [
+    [2000, 1000, 1000, 1000, 1000],
+    [3000, 2000, 2000, 1000, 1000],
+    [6000, 3000, 4000, 1000, 3000],
+    [12000, 6000, 8000, 3000, 5000],
+    [12000, 6000, 8000, 3000, 5000],
+    [18000, 9000, 12000, 4000, 8000],
+    [18000, 9000, 12000, 4000, 8000],
+    [24000, 12000, 16000, 6000, 10000],
+    [24000, 12000, 16000, 6000, 10000],
+    [24000, 12000, 16000, 6000, 10000],
+    [36000, 18000, 24000, 8000, 16000],
+    [36000, 18000, 24000, 8000, 16000],
+    [48000, 24000, 32000, 12000, 20000],
+];
+
+impl Default for SanmaRule {
+    fn default() -> Self {
+        Self::from_game_rule(&GameRule::default())
+    }
+}
+
+impl SanmaRule {
+    /// もとの8項目を `rule` から写し、新しい項目は、すべて「いまの動き」の値にする。
+    pub fn from_game_rule(rule: &GameRule) -> Self {
+        Self {
+            kuikae_forbidden: rule.kuikae_forbidden,
+            allows_ron_on_ankan_for_kokushi_musou: rule.allows_ron_on_ankan_for_kokushi_musou,
+            is_kokushi_musou_13machi_double: rule.is_kokushi_musou_13machi_double,
+            is_suuankou_tanki_double: rule.is_suuankou_tanki_double,
+            is_junsei_chuurenpoutou_double: rule.is_junsei_chuurenpoutou_double,
+            is_daisuushii_double: rule.is_daisuushii_double,
+            yakuman_pao_is_liability_only: rule.yakuman_pao_is_liability_only,
+            dealer_first_discard_is_tedashi: rule.dealer_first_discard_is_tedashi,
+            wall: WallKind::Current,
+            pull_tile: PullTile::North,
+            ron_on_pull: true,
+            pull_replacement: PullReplacement::Rinshan,
+            pull_ends_first_turn: true,
+            pull_clears_ippatsu: true,
+            pull_timing: PullTiming::Current,
+            north_is_yakuhai: false,
+            red_fives: RedFives::OnePerSuit,
+            shiro_pocchi: false,
+            kan_dora_timing: KanDoraTiming::Current,
+            kan_limit: KanLimit::Current,
+            scoring: Scoring::FuTsumoLoss,
+            points_table: [[0; 5]; 13],
+            honba_ron: 200,
+            honba_tsumo_each: 100,
+            starting_score: 35000,
+            noten_pool: 2000,
+            yaku_table: YakuTable::Current,
+            chiitoi_four_of_a_kind: false,
+            thirteen_han: ThirteenHan::Current,
+            yakuman_stacking: true,
+            pao: true,
+            riichi_skip_win: true,
+            open_riichi: false,
+            riichi_when: RiichiWhen::ThreeDrawable,
+            double_ron_renchan: DoubleRonRenchan::AnyDealer,
+            abortive_draws: true,
+            declare_tenpai: false,
+            tenpai_shape: TenpaiShape::Current,
+            nagashi: Nagashi::Mangan,
+            nagashi_dealer_renchan: None,
+            nagashi_honba_increases: None,
+            nagashi_takes_sticks: None,
+            nagashi_tenpai_payments: None,
+            nagashi_adds_honba: None,
+            bust: Bust::BelowZero,
+            west_round: true,
+            all_last_dealer: AllLastDealer::Current,
+            leftover_sticks_to_top: true,
+            illegal_action: IllegalAction::Chombo,
+            results: Results::RankPoints,
+            chip_end_second: [0; 11],
+            chip_end_third: [0; 11],
+            chip_ippatsu: 0,
+            chip_ura: 0,
+            chip_pocchi: 0,
+            chip_yakuman_ron: 0,
+            chip_yakuman_tsumo_each: 0,
+            chip_bust: 0,
+        }
+    }
+
+    /// ザンルール（docs/sanma_zan_rules.md）。流しの5つの項目は、値を持たない（ルール表15章で保留）。
+    pub fn default_zan() -> Self {
+        Self {
+            kuikae_forbidden: true,
+            allows_ron_on_ankan_for_kokushi_musou: true,
+            is_kokushi_musou_13machi_double: false,
+            is_suuankou_tanki_double: false,
+            is_junsei_chuurenpoutou_double: false,
+            is_daisuushii_double: false,
+            // パオがないので使われない。
+            yakuman_pao_is_liability_only: false,
+            // ルールではなく、記録の書き方。天鳳のプリセットと同じ値。
+            dealer_first_discard_is_tedashi: GameRule::default_tenhou()
+                .dealer_first_discard_is_tedashi,
+            wall: WallKind::Zan,
+            pull_tile: PullTile::Flower,
+            ron_on_pull: false,
+            pull_replacement: PullReplacement::StandIn,
+            pull_ends_first_turn: false,
+            pull_clears_ippatsu: false,
+            pull_timing: PullTiming::AfterDraw,
+            north_is_yakuhai: true,
+            red_fives: RedFives::All,
+            shiro_pocchi: true,
+            kan_dora_timing: KanDoraTiming::Immediate,
+            kan_limit: KanLimit::LastTwoDrawable,
+            scoring: Scoring::Table,
+            points_table: ZAN_POINTS,
+            honba_ron: 1000,
+            honba_tsumo_each: 1000,
+            starting_score: 50000,
+            noten_pool: 2000,
+            yaku_table: YakuTable::Zan,
+            chiitoi_four_of_a_kind: true,
+            thirteen_han: ThirteenHan::YakumanPoints,
+            yakuman_stacking: false,
+            pao: false,
+            riichi_skip_win: false,
+            open_riichi: true,
+            riichi_when: RiichiWhen::NotHaiteiDrawer,
+            double_ron_renchan: DoubleRonRenchan::HeadWinner,
+            abortive_draws: false,
+            declare_tenpai: true,
+            tenpai_shape: TenpaiShape::ExcludeSelfUsed,
+            nagashi: Nagashi::Yakuman,
+            nagashi_dealer_renchan: None,
+            nagashi_honba_increases: None,
+            nagashi_takes_sticks: None,
+            nagashi_tenpai_payments: None,
+            nagashi_adds_honba: None,
+            bust: Bust::ZeroOrBelow,
+            west_round: false,
+            all_last_dealer: AllLastDealer::Choose,
+            leftover_sticks_to_top: false,
+            illegal_action: IllegalAction::Error,
+            results: Results::Chips,
+            // 帯：0点以下、千点台、1万点台、2万、3万、4万、5万、6万、7万、8万、9万点台以上。
+            chip_end_second: [-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8],
+            // 3着は5万点台より上にならない（3人の合計が15万点以下）。表の空欄は0にしておく。
+            chip_end_third: [-18, -16, -14, -12, -10, -8, -6, 0, 0, 0, 0],
+            chip_ippatsu: 1,
+            chip_ura: 1,
+            chip_pocchi: 1,
+            chip_yakuman_ron: 10,
+            chip_yakuman_tsumo_each: 5,
+            chip_bust: 2,
+        }
+    }
+
+    /// 三人打ちのプリセット。知らない名前なら None。
+    pub fn preset(name: &str) -> Option<Self> {
+        match name {
+            "zan" => Some(Self::default_zan()),
+            _ => None,
+        }
+    }
+
+    /// もとの8項目だけを持つ `GameRule`（ほかの項目は天鳳の値）。三人打ちの状態が、今までどおり
+    /// `GameRule` から8項目を読むために使う。
+    pub fn to_game_rule(&self) -> GameRule {
+        GameRule {
+            kuikae_forbidden: self.kuikae_forbidden,
+            allows_ron_on_ankan_for_kokushi_musou: self.allows_ron_on_ankan_for_kokushi_musou,
+            is_kokushi_musou_13machi_double: self.is_kokushi_musou_13machi_double,
+            is_suuankou_tanki_double: self.is_suuankou_tanki_double,
+            is_junsei_chuurenpoutou_double: self.is_junsei_chuurenpoutou_double,
+            is_daisuushii_double: self.is_daisuushii_double,
+            yakuman_pao_is_liability_only: self.yakuman_pao_is_liability_only,
+            dealer_first_discard_is_tedashi: self.dealer_first_discard_is_tedashi,
+            ..GameRule::default_tenhou()
+        }
+    }
+
+    /// 項目の組み合わせを確かめる。当てはまる決まりのない組み合わせはエラー（docs/sanma_zan_design.md 3.1）。
+    pub fn validate(&self) -> Result<(), String> {
+        let flowers = self.wall == WallKind::Zan;
+        if flowers != (self.pull_tile == PullTile::Flower) {
+            return Err("pull_tile が Flower なのは、wall が Zan（華牌のある山）のときだけ".into());
+        }
+        if self.shiro_pocchi && self.red_fives != RedFives::All {
+            return Err("shiro_pocchi は、red_fives が All のときだけ（白ポッチで5を選んだときの赤の決まりがない）".into());
+        }
+        if self.pull_tile == PullTile::Flower && self.ron_on_pull {
+            return Err("ron_on_pull は、pull_tile が Flower のときは使えない（華牌はアガリの形に使えない）".into());
+        }
+        if self.pull_tile == PullTile::North && self.north_is_yakuhai {
+            return Err(
+                "north_is_yakuhai は、北を抜きドラにしないとき（pull_tile が Flower）だけ".into(),
+            );
+        }
+        if !self.yakuman_stacking
+            && (self.is_kokushi_musou_13machi_double
+                || self.is_suuankou_tanki_double
+                || self.is_junsei_chuurenpoutou_double
+                || self.is_daisuushii_double)
+        {
+            return Err(
+                "yakuman_stacking が偽（役満は1つ分）なら、ダブル役満の4項目はすべて偽".into(),
+            );
+        }
+        if !self.pao && self.yakuman_pao_is_liability_only {
+            return Err("pao が偽なら、yakuman_pao_is_liability_only も偽".into());
+        }
+        if self.scoring == Scoring::Table {
+            for (i, row) in self.points_table.iter().enumerate() {
+                if row.iter().any(|&v| v <= 0) {
+                    return Err(format!(
+                        "points_table の {} 翻の行に、正でない値がある",
+                        i + 1
+                    ));
+                }
+            }
+        }
+        for (name, v) in [
+            ("honba_ron", self.honba_ron),
+            ("honba_tsumo_each", self.honba_tsumo_each),
+            ("starting_score", self.starting_score),
+            ("noten_pool", self.noten_pool),
+        ] {
+            if v < 0 {
+                return Err(format!("{} が負", name));
+            }
+        }
+        Ok(())
+    }
+
+    /// 流し（役満）の5つの項目の値。どれかに値がなければ、決まっていないルールとしてエラー。
+    pub fn nagashi_terms(&self) -> Result<[bool; 5], String> {
+        match (
+            self.nagashi_dealer_renchan,
+            self.nagashi_honba_increases,
+            self.nagashi_takes_sticks,
+            self.nagashi_tenpai_payments,
+            self.nagashi_adds_honba,
+        ) {
+            (Some(a), Some(b), Some(c), Some(d), Some(e)) => Ok([a, b, c, d, e]),
+            _ => Err("決まっていないルールに当たった：流し（役満）のアガリとしての扱い（docs/sanma_zan_rules.md 15章）".into()),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("SanmaRule serializes to JSON")
+    }
+
+    /// JSON から作る。書いていない項目は「いまの動き」の値（天鳳のもとの8項目）になる。
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let rule: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        rule.validate()?;
+        Ok(rule)
+    }
+}
+
+#[cfg(feature = "python")]
+fn sanma_rule_err(e: impl std::fmt::Display) -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(format!("invalid SanmaRule: {}", e))
+}
+
+#[cfg(feature = "python")]
+#[pymethods]
+impl SanmaRule {
+    /// `GameRule::default()`（天鳳）からの `from_game_rule` に、与えた項目を上書きして作る。
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    pub fn py_new(kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<Self> {
+        let mut doc = serde_json::to_value(Self::default()).map_err(sanma_rule_err)?;
+        if let Some(kwargs) = kwargs {
+            let obj = doc
+                .as_object_mut()
+                .expect("SanmaRule serializes to an object");
+            let json = kwargs.py().import("json")?;
+            for (key, value) in kwargs.iter() {
+                let key: String = key.extract()?;
+                if !obj.contains_key(&key) {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                        "SanmaRule has no field '{}'",
+                        key
+                    )));
+                }
+                // 数・真偽・None・リスト・文字列は、そのまま JSON に直す。列挙は、名前（"Zan" など）にする
+                // （列挙は、値でも、名前の文字列でも渡せる）。
+                let v: serde_json::Value = match json.call_method1("dumps", (&value,)) {
+                    Ok(text) => {
+                        serde_json::from_str(&text.extract::<String>()?).map_err(sanma_rule_err)?
+                    }
+                    Err(_) => {
+                        let repr: String = value.repr()?.extract()?;
+                        serde_json::Value::String(
+                            repr.rsplit('.').next().unwrap_or(&repr).to_string(),
+                        )
+                    }
+                };
+                obj.insert(key, v);
+            }
+        }
+        let rule: Self = serde_json::from_value(doc).map_err(sanma_rule_err)?;
+        rule.validate().map_err(sanma_rule_err)?;
+        Ok(rule)
+    }
+
+    #[staticmethod]
+    #[pyo3(name = "preset")]
+    pub fn py_preset(name: &str) -> PyResult<Self> {
+        Self::preset(name).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "unknown three-player rule preset '{}' (expected one of {:?})",
+                name, SANMA_PRESET_NAMES
+            ))
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(name = "from_game_rule")]
+    pub fn py_from_game_rule(rule: GameRule) -> Self {
+        Self::from_game_rule(&rule)
+    }
+
+    #[pyo3(name = "to_json")]
+    pub fn py_to_json(&self) -> String {
+        self.to_json()
+    }
+
+    #[staticmethod]
+    #[pyo3(name = "from_json")]
+    pub fn py_from_json(text: &str) -> PyResult<Self> {
+        Self::from_json(text).map_err(sanma_rule_err)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SanmaRule({})",
+            serde_json::to_string(self).expect("SanmaRule serializes")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_game_rule_keeps_the_eight_fields_and_current_behaviour() {
+        for rule in [GameRule::default_tenhou(), GameRule::default_mjsoul()] {
+            let s = SanmaRule::from_game_rule(&rule);
+            let back = s.to_game_rule();
+            assert_eq!(back.kuikae_forbidden, rule.kuikae_forbidden);
+            assert_eq!(
+                back.allows_ron_on_ankan_for_kokushi_musou,
+                rule.allows_ron_on_ankan_for_kokushi_musou
+            );
+            assert_eq!(
+                back.is_kokushi_musou_13machi_double,
+                rule.is_kokushi_musou_13machi_double
+            );
+            assert_eq!(back.is_suuankou_tanki_double, rule.is_suuankou_tanki_double);
+            assert_eq!(
+                back.is_junsei_chuurenpoutou_double,
+                rule.is_junsei_chuurenpoutou_double
+            );
+            assert_eq!(back.is_daisuushii_double, rule.is_daisuushii_double);
+            assert_eq!(
+                back.yakuman_pao_is_liability_only,
+                rule.yakuman_pao_is_liability_only
+            );
+            assert_eq!(
+                back.dealer_first_discard_is_tedashi,
+                rule.dealer_first_discard_is_tedashi
+            );
+            assert_eq!(s.wall, WallKind::Current);
+            assert_eq!(
+                (
+                    s.honba_ron,
+                    s.honba_tsumo_each,
+                    s.starting_score,
+                    s.noten_pool
+                ),
+                (200, 100, 35000, 2000)
+            );
+            assert!(s.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn zan_preset_matches_the_rule_table() {
+        let z = SanmaRule::preset("zan").unwrap();
+        assert!(z.validate().is_ok());
+        assert_eq!(
+            (
+                z.starting_score,
+                z.honba_ron,
+                z.honba_tsumo_each,
+                z.noten_pool
+            ),
+            (50000, 1000, 1000, 2000)
+        );
+        // 点数表（ルール表6章）：子ロン 1翻1,000、4・5翻8,000、6・7翻12,000、8〜10翻16,000、11・12翻24,000、13翻32,000。
+        let child_ron: Vec<i32> = z.points_table.iter().map(|r| r[2]).collect();
+        assert_eq!(
+            child_ron,
+            vec![
+                1000, 2000, 4000, 8000, 8000, 12000, 12000, 16000, 16000, 16000, 24000, 24000,
+                32000
+            ]
+        );
+        // 子ツモ 3翻は、子1,000・親3,000。
+        assert_eq!((z.points_table[2][3], z.points_table[2][4]), (1000, 3000));
+        // 半荘の終わりの精算（ルール表10章）。
+        assert_eq!(z.chip_end_second, [-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8]);
+        assert_eq!(&z.chip_end_third[..7], &[-18, -16, -14, -12, -10, -8, -6]);
+        // 流しのアガリとしての扱いは、決まっていない。
+        assert!(z.nagashi_terms().is_err());
+        assert!(SanmaRule::preset("tenhou").is_none());
+    }
+
+    #[test]
+    fn json_round_trip_and_partial_documents() {
+        let z = SanmaRule::default_zan();
+        assert_eq!(SanmaRule::from_json(&z.to_json()).unwrap(), z);
+        // 書いていない項目は、いまの動き。
+        let partial = SanmaRule::from_json(r#"{"starting_score": 40000}"#).unwrap();
+        assert_eq!(partial.starting_score, 40000);
+        assert_eq!(partial.wall, WallKind::Current);
+        assert!(SanmaRule::from_json(r#"{"no_such_field": 1}"#).is_err());
+    }
+
+    #[test]
+    fn combinations_without_a_rule_are_rejected() {
+        let flower_without_flowers = SanmaRule {
+            pull_tile: PullTile::Flower,
+            ..SanmaRule::default()
+        };
+        assert!(flower_without_flowers.validate().is_err());
+        let pocchi_without_all_red = SanmaRule {
+            shiro_pocchi: true,
+            ..SanmaRule::default()
+        };
+        assert!(pocchi_without_all_red.validate().is_err());
+        let empty_table = SanmaRule {
+            scoring: Scoring::Table,
+            ..SanmaRule::default()
+        };
+        assert!(empty_table.validate().is_err());
+        // それ以外の項目は、別々に切り替えられる。
+        let north_both = SanmaRule {
+            north_is_yakuhai: true,
+            ..SanmaRule::default()
+        };
+        assert!(north_both.validate().is_err());
+        let one_yakuman_with_doubles = SanmaRule {
+            yakuman_stacking: false,
+            ..SanmaRule::from_game_rule(&GameRule::default_mjsoul())
+        };
+        assert!(one_yakuman_with_doubles.validate().is_err());
+        let liability_without_pao = SanmaRule {
+            pao: false,
+            ..SanmaRule::from_game_rule(&GameRule::default_mjsoul())
+        };
+        assert!(liability_without_pao.validate().is_err());
+        let mixed = SanmaRule {
+            open_riichi: true,
+            declare_tenpai: true,
+            ..SanmaRule::default()
+        };
+        assert!(mixed.validate().is_ok());
+    }
+}

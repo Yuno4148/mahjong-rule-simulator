@@ -9,6 +9,7 @@ use crate::parser::tid_to_mjai;
 use crate::replay::Action as LogAction;
 use crate::replay::MjaiEvent;
 use crate::rule::GameRule;
+use crate::rule_3p::SanmaRule;
 use crate::types::{Conditions, INITIAL_HAND_SIZE, Meld, MeldType, WinResult, Wind};
 pub mod event_handler;
 pub mod game_mode;
@@ -76,7 +77,10 @@ pub struct GameState3P {
     pub game_mode: u8,
     pub skip_mjai_logging: bool,
     pub seed: Option<u64>,
+    /// もとの8項目を読む設定（今までどおり）。`sanma` から作ったときは、`SanmaRule::to_game_rule`。
     pub rule: GameRule,
+    /// 三人打ちの設定（docs/sanma_zan_design.md 3章）。
+    pub sanma: SanmaRule,
     pub last_error: Option<String>,
     pub is_after_kan: bool,
 
@@ -95,6 +99,30 @@ impl GameState3P {
         seed: Option<u64>,
         round_wind: u8,
         rule: GameRule,
+    ) -> Self {
+        let sanma = SanmaRule::from_game_rule(&rule);
+        Self::with_rules(game_mode, skip_mjai_logging, seed, round_wind, rule, sanma)
+    }
+
+    /// 三人打ちの設定 `sanma` で作る。もとの8項目は、`sanma` から作った `GameRule` で読む。
+    pub fn new_sanma(
+        game_mode: u8,
+        skip_mjai_logging: bool,
+        seed: Option<u64>,
+        round_wind: u8,
+        sanma: SanmaRule,
+    ) -> Self {
+        let rule = sanma.to_game_rule();
+        Self::with_rules(game_mode, skip_mjai_logging, seed, round_wind, rule, sanma)
+    }
+
+    fn with_rules(
+        game_mode: u8,
+        skip_mjai_logging: bool,
+        seed: Option<u64>,
+        round_wind: u8,
+        rule: GameRule,
+        sanma: SanmaRule,
     ) -> Self {
         let sub_mode = GameSubMode3P::from_game_mode(game_mode);
         let players = [(); NP].map(|_| PlayerState3P::new(game_mode::starting_score()));
@@ -138,6 +166,7 @@ impl GameState3P {
             skip_mjai_logging,
             seed,
             rule,
+            sanma,
             last_error: None,
             is_after_kan: false,
             riichi_sutehais: [None; NP],

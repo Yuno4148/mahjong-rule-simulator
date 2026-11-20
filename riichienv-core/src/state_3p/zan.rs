@@ -401,6 +401,33 @@ impl GameState3P {
         out
     }
 
+    /// リーチの宣言牌として選べる牌。ふつうの打牌が手詰まりでなければ、オープンリーチの人の待ちの牌は
+    /// 宣言牌にできない（リーチを選ぶことで手詰まりに入れない。監査の指摘）。
+    fn allowed_riichi_discards(&self, pid: u8, open: bool) -> Vec<u8> {
+        let cands = self.riichi_discards(pid, open);
+        let (_, normal_tezumari) =
+            self.restrict_open_waits(pid, self.discard_candidates(pid, None));
+        if normal_tezumari {
+            return cands;
+        }
+        let ow = self.open_riichi_waits_against(pid);
+        cands
+            .into_iter()
+            .filter(|&t| !ow.contains(&kind_of(t)))
+            .collect()
+    }
+
+    /// ポンの直後の打牌の候補（食い換えを禁じる設定なら、ポンした種類を除く。除くと何も残らなければ、除かない）。
+    fn after_pon_candidates(&self, pid: u8) -> Vec<u8> {
+        let k = self.zan.after_pon.filter(|_| self.sanma.kuikae_forbidden);
+        let cands = self.discard_candidates(pid, k);
+        if cands.is_empty() {
+            self.discard_candidates(pid, None)
+        } else {
+            cands
+        }
+    }
+
     fn discard_actions(&self, pid: u8, tiles: &[u8]) -> Vec<Action> {
         tiles
             .iter()
@@ -414,18 +441,13 @@ impl GameState3P {
 
         // リーチの宣言の後の打牌
         if p.riichi_stage {
-            let tiles = self.riichi_discards(pid, self.zan.declaring_open);
-            let (tiles, _) = self.restrict_open_waits(pid, tiles);
+            let tiles = self.allowed_riichi_discards(pid, self.zan.declaring_open);
             return self.discard_actions(pid, &tiles);
         }
 
         // ポンの直後：打牌だけ（食い換えはできない）
-        if let Some(k) = self.zan.after_pon {
-            let mut cands = self.discard_candidates(pid, Some(k));
-            if cands.is_empty() {
-                cands = self.discard_candidates(pid, None);
-            }
-            let (tiles, _) = self.restrict_open_waits(pid, cands);
+        if self.zan.after_pon.is_some() {
+            let (tiles, _) = self.restrict_open_waits(pid, self.after_pon_candidates(pid));
             return self.discard_actions(pid, &tiles);
         }
 
@@ -493,10 +515,10 @@ impl GameState3P {
         // 海底牌をツモった人（ツモれる山が0枚）は、リーチできない
         let can_riichi = self.is_menzen(pid) && self.wall.drawable_count > 0 && p.score >= 1000;
         if can_riichi {
-            if !self.riichi_discards(pid, false).is_empty() {
+            if !self.allowed_riichi_discards(pid, false).is_empty() {
                 out.push(Action::new(ActionType::Riichi, None, vec![], Some(pid)));
             }
-            if self.sanma.open_riichi && !self.riichi_discards(pid, true).is_empty() {
+            if self.sanma.open_riichi && !self.allowed_riichi_discards(pid, true).is_empty() {
                 out.push(Action::new(ActionType::OpenRiichi, None, vec![], Some(pid)));
             }
         }
@@ -552,6 +574,27 @@ impl GameState3P {
         })
     }
 
+    /// ポンすると、直後の打牌が手詰まり（切れる牌がすべてオープンリーチの人の待ちの牌）になるか。そのポンは
+    /// 選べない（自分から手詰まりに入れない。監査の指摘。ルール表11章・13章の手詰まりの読み）。
+    fn pon_forces_tezumari(&self, q: u8, consumed: &[u8], kind: u8) -> bool {
+        let ow = self.open_riichi_waits_against(q);
+        if ow.is_empty() {
+            return false;
+        }
+        let mut hand = self.players[q as usize].hand.clone();
+        for c in consumed {
+            if let Some(i) = hand.iter().position(|x| x == c) {
+                hand.remove(i);
+            }
+        }
+        let cands: Vec<u8> = hand
+            .iter()
+            .copied()
+            .filter(|&t| !(is_flower(t) || self.sanma.kuikae_forbidden && kind_of(t) == kind))
+            .collect();
+        !cands.is_empty() && cands.iter().all(|&t| ow.contains(&kind_of(t)))
+    }
+
     /// 他家の牌に応える行動（ロン・ポン・明槓・見送り）。リーチしていてロンできる人は、ロンだけ。
     fn response_actions(&self, q: u8, tile: u8, kind: RonKind) -> Vec<Action> {
         let mut out = Vec::new();
@@ -573,7 +616,7 @@ impl GameState3P {
                 .copied()
                 .filter(|&t| kind_of(t) == k)
                 .collect();
-            if same.len() >= 2 {
+            if same.len() >= 2 && !self.pon_forces_tezumari(q, &same[..2], k) {
                 out.push(Action::new(
                     ActionType::Pon,
                     Some(tile),
@@ -624,12 +667,20 @@ impl GameState3P {
                         .find(|l| same_action(l, a))
                         .cloned()
                         .or_else(|| {
-                            // 打牌は、同じ種類の手牌の牌なら、どの1枚でもよい
+                            // 打牌は、同じ種類の手牌の牌なら、どの1枚でもよい。華牌を抜くのも、手のどの華牌でもよい。
+                            let t = a.tile?;
+                            let in_hand = self.players[pid as usize].hand.contains(&t);
+                            if a.action_type == ActionType::Kita {
+                                let ok = in_hand
+                                    && is_flower(t)
+                                    && legals.iter().any(|l| l.action_type == ActionType::Kita);
+                                return ok.then(|| {
+                                    Action::new(ActionType::Kita, Some(t), vec![], Some(pid))
+                                });
+                            }
                             if a.action_type != ActionType::Discard {
                                 return None;
                             }
-                            let t = a.tile?;
-                            let in_hand = self.players[pid as usize].hand.contains(&t);
                             legals
                                 .iter()
                                 .find(|l| {
@@ -820,19 +871,15 @@ impl GameState3P {
         // 手詰まりの打牌か（打つ前の手で確かめる）
         let declaring = self.players[pid as usize].riichi_stage;
         let in_riichi = self.players[pid as usize].riichi_declared;
+        // 手詰まり：切れる牌（リーチの宣言中も、ふつうの打牌の候補で数える。ポンの直後は、食い換えを除いた候補）が、
+        // すべてオープンリーチの人の待ちの牌。
         let tezumari = !in_riichi && {
-            let cands = if declaring {
-                self.riichi_discards(pid, self.zan.declaring_open)
-            } else if let Some(k) = self.zan.after_pon {
-                let c = self.discard_candidates(pid, Some(k));
-                if c.is_empty() {
-                    self.discard_candidates(pid, None)
-                } else {
-                    c
-                }
+            let cands = if self.zan.after_pon.is_some() {
+                self.after_pon_candidates(pid)
             } else {
                 self.discard_candidates(pid, None)
             };
+            let _ = declaring;
             self.restrict_open_waits(pid, cands).1
         };
         let first_discard = self.players[pid as usize].discards.is_empty();
@@ -1229,7 +1276,10 @@ impl GameState3P {
                 self.riichi_sticks = 0;
             }
             // チップ
-            let ippatsu = r.yaku.iter().any(|&(id, _)| id == ID_IPPATSU);
+            // 役満の手は役の一覧に一発が残らないので、リーチの一発の巡目かどうかで決める（監査の指摘）。
+            let ippatsu = r.yaku.iter().any(|&(id, _)| id == ID_IPPATSU)
+                || (self.players[w as usize].riichi_declared
+                    && self.players[w as usize].ippatsu_cycle);
             let flowers = self.players[w as usize].kita_tiles.len() as u8;
             let tsumo = loser.is_none();
             let unit = (if ippatsu { self.sanma.chip_ippatsu } else { 0 })
@@ -1521,9 +1571,9 @@ impl GameState3P {
     }
 
     fn total_winds(&self) -> u8 {
-        match self.game_mode {
-            4 => 1,
-            _ => 2,
+        match self.sub_mode {
+            super::game_mode::GameSubMode3P::Half => 2,
+            _ => 1,
         }
     }
 
@@ -1559,7 +1609,7 @@ impl GameState3P {
             }
             return self.zan_end_game();
         }
-        if self.game_mode == 3 {
+        if self.sub_mode == super::game_mode::GameSubMode3P::Single {
             return self.zan_end_game();
         }
         let all_last = self.round_wind + 1 == self.total_winds() && self.oya as usize == NP - 1;

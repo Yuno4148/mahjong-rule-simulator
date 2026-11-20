@@ -817,3 +817,94 @@ fn bust_at_zero_ends_the_game_with_bust_chips() {
     assert_eq!(st.zan.chips, [2 + 2 + 22, -1 - 2 - 18, -1 - 4]);
     assert_eq!(st.zan.final_ranks, Some([0, 2, 1]));
 }
+
+#[test]
+fn yakuman_with_ippatsu_pays_both_chips() {
+    // 監査の指摘：役満の手でも、一発の祝儀は付く（ルール表10章・13章「重なり」）。
+    // 四暗刻の単騎（111p 333p 444p 888p 5z）でリーチ、一発でツモ。
+    let mut a = Alloc::new();
+    let mut h0 = a.take("111p333p444p888p5z");
+    h0.extend(a.take("9m"));
+    let (h1, h2) = idle_hands(&mut a);
+    let mut draws = a.take("6z3z5z");
+    draws.push(a.free(&[30, 29]));
+    let dead = dead_with(&mut a, "6p6p6p6p7p7p7p7p"); // 裏ドラ表示牌は西（裏ドラは北）
+    let mut st = scene([h0, h1, h2], draws, dead);
+    play(&mut st, 0, ActionType::Riichi);
+    tsumogiri(&mut st);
+    pass_all(&mut st);
+    tsumogiri(&mut st);
+    pass_all(&mut st);
+    tsumogiri(&mut st);
+    pass_all(&mut st);
+    play(&mut st, 0, ActionType::Tsumo);
+    let w = st.zan.wins.last().unwrap();
+    assert!(w.yakuman && w.ippatsu);
+    // 役満5枚オール + 一発1枚オール。
+    assert_eq!(w.chips, [12, -6, -6]);
+}
+
+#[test]
+fn riichi_cannot_be_used_to_enter_tezumari() {
+    // 監査の指摘：ふつうの打牌が手詰まりでないのに、リーチの宣言牌がオープンリーチの待ちの牌しかないなら、
+    // リーチは選べない（手詰まりでないのにアガリ牌を切ることは選べない。ルール表11章・13章）。
+    let mut a = Alloc::new();
+    let h1 = a.take("2345678p234s555s");
+    let mut h0 = a.take("123p789s999m11z66z");
+    h0.extend(a.take("5p"));
+    let h2 = a.take(OTHER1);
+    let draws = a.take("6z");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], draws, dead);
+    st.players[1].riichi_declared = true;
+    st.zan.open_riichi[1] = true;
+    assert!(!has(&st, 0, ActionType::Riichi));
+    assert!(!has(&st, 0, ActionType::OpenRiichi));
+}
+
+#[test]
+fn kuikae_setting_is_read_by_the_zan_flow() {
+    // 監査の指摘：kuikae_forbidden を偽にすると、ポンの直後にポンした牌と同じ牌を切れる。
+    let mut a = Alloc::new();
+    let mut h0 = a.take("1m9m1p9p1s9s1z2z3z4z5z6z2p");
+    let x = a.kind(15);
+    h0.push(x);
+    let h1 = a.take("777p24p2468s157z9s");
+    let h2 = a.take(OTHER2);
+    let draws = a.take("3p");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], draws, dead);
+    st.sanma.kuikae_forbidden = false;
+    discard(&mut st, 0, x);
+    play(&mut st, 1, ActionType::Pon);
+    assert!(
+        st.zan_legal_actions(1)
+            .iter()
+            .any(|a| a.tile.map(|t| t / 4) == Some(15))
+    );
+}
+
+#[test]
+fn any_flower_in_hand_can_be_pulled() {
+    // 監査の指摘：華牌を2枚持っているとき、どちらの華牌を指定して抜いてもよい。
+    let mut a = Alloc::new();
+    let mut h0 = a.take("123p456p789p11s2s");
+    h0.extend(a.take("8z8z"));
+    let (h1, h2) = idle_hands(&mut a);
+    let draws = a.take("6z3z");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], draws, dead);
+    let flowers: Vec<u8> = st.players[0]
+        .hand
+        .iter()
+        .copied()
+        .filter(|&t| t >= 136)
+        .collect();
+    let high = *flowers.iter().max().unwrap();
+    act(
+        &mut st,
+        0,
+        Action::new(ActionType::Kita, Some(high), vec![], Some(0)),
+    );
+    assert_eq!(st.players[0].kita_tiles, vec![high]);
+}

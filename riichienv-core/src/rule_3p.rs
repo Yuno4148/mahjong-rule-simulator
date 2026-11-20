@@ -640,7 +640,6 @@ impl SanmaRule {
                     "chiitoi_four_of_a_kind",
                     "kuikae_forbidden",
                     "allows_ron_on_ankan_for_kokushi_musou",
-                    "dealer_first_discard_is_tedashi",
                 ],
             )
         } else {

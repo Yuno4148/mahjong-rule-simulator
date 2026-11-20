@@ -208,6 +208,11 @@ impl GameState3P {
     /// Clear logs and event counters in preparation for a new game.
     /// Call `_initialize_round()` afterwards to set up the first round.
     pub fn reset(&mut self) {
+        if self.is_zan() {
+            // ザンルール：半荘の状態（チップ、アガリの記録、順位、起親）と、最後のエラーも新しくする。
+            self.zan = ZanRound::default();
+            self.last_error = None;
+        }
         self.mjai_log = Vec::new();
         self.win_log.clear();
         self.draw_log.clear();

@@ -908,3 +908,29 @@ fn any_flower_in_hand_can_be_pulled() {
     );
     assert_eq!(st.players[0].kita_tiles, vec![high]);
 }
+
+#[test]
+fn pon_that_leaves_only_flowers_is_not_offered() {
+    // 監査の指摘：ポンの後に華牌でない牌が残らないと、切れる牌がなく、対局が止まる。そのポンは選べない。
+    let mut a = Alloc::new();
+    let mut h0 = a.take("1m9m9p9p1s1s1z2z3z4z5z6z2p");
+    let x = a.kind(26); // 9索
+    h0.push(x);
+    let melds1 = [a.take("111p"), a.take("222s"), a.take("333s")];
+    let mut h1 = a.take("9s9s8z8z");
+    let filler = a.take("4p5p6p7p8p4s5s6s7p");
+    let mut h1_full = h1.clone();
+    h1_full.extend(filler);
+    let h2 = a.take("1m9m5z7z3s5s7s6s8s4z4z6z7z");
+    let draws = a.take("3p");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1_full, h2], draws, dead);
+    h1.sort();
+    st.players[1].hand = h1;
+    st.players[1].melds = melds1
+        .iter()
+        .map(|t| Meld::new(MeldType::Pon, t.clone(), true, 0, Some(t[0])))
+        .collect();
+    discard(&mut st, 0, x);
+    assert!(!has(&st, 1, ActionType::Pon));
+}

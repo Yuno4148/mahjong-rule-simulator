@@ -71,3 +71,39 @@ def test_zan_preset_name_and_four_player_refusal():
     assert env.sanma_rule.wall == WallKind.Zan
     with pytest.raises(ValueError):
         RiichiEnv(game_mode="4p-red-half", rule=SanmaRule(preset="zan"))
+
+
+def play_env(env: RiichiEnv, obs, seed: int) -> None:
+    rng = random.Random(seed)
+    for _ in range(100_000):
+        if env.done():
+            return
+        actions = {}
+        for pid, o in obs.items():
+            legal = o.legal_actions()
+            if legal:
+                actions[pid] = rng.choice(legal)
+        obs = env.step(actions)
+    raise AssertionError("the game did not end")
+
+
+def test_reset_starts_a_new_game_with_zero_chips():
+    # 監査の指摘：reset() で、前の半荘のチップ・アガリの記録・順位・最後のエラーが残っていた。
+    env = RiichiEnv(game_mode="3p-red-half", seed=3, rule=zan_rule())
+    play_env(env, env.reset(), 3)
+    obs = env.reset()
+    assert env.chips() == [0, 0, 0]
+    assert env.last_error is None
+    assert all(o.chips == [0, 0, 0] for o in obs.values())
+
+
+@pytest.mark.parametrize(("mode", "oya", "wind", "rounds"), [("3p-red-east", 0, 1, 3), ("3p-red-half", 1, 0, 6)])
+def test_game_length_counts_from_the_starting_dealer_and_wind(mode, oya, wind, rounds):
+    # 監査の指摘：起親が席0でない、または最初の場風が東でない半荘も、決まった局数で終わる（連荘を除く）。
+    env = RiichiEnv(game_mode=mode, seed=5, rule=zan_rule())
+    obs = env.reset(oya=oya, round_wind=wind)
+    play_env(env, obs, 5)
+    starts = [e for e in env.mjai_log if e["type"] == "start_kyoku"]
+    distinct = {(e["bakaze"], e["oya"]) for e in starts}
+    assert len(distinct) <= rounds
+    assert starts[0]["oya"] == oya

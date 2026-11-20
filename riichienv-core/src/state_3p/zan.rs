@@ -94,6 +94,8 @@ pub struct ZanRound {
     pub wins: Vec<ZanWinRecord>,
     /// 半荘の終わりの順位（席。1着から）。
     pub final_ranks: Option<[u8; NP]>,
+    /// 起親の席と、最初の場風（半荘の最初の局で決まる）。
+    pub start: Option<(u8, u8)>,
 }
 
 impl ZanRound {
@@ -576,11 +578,9 @@ impl GameState3P {
 
     /// ポンすると、直後の打牌が手詰まり（切れる牌がすべてオープンリーチの人の待ちの牌）になるか。そのポンは
     /// 選べない（自分から手詰まりに入れない。監査の指摘。ルール表11章・13章の手詰まりの読み）。
+    /// ポンの後に華牌でない牌が1枚も残らないときも、切れる牌がないので、そのポンは選べない（監査の指摘）。
     fn pon_forces_tezumari(&self, q: u8, consumed: &[u8], kind: u8) -> bool {
         let ow = self.open_riichi_waits_against(q);
-        if ow.is_empty() {
-            return false;
-        }
         let mut hand = self.players[q as usize].hand.clone();
         for c in consumed {
             if let Some(i) = hand.iter().position(|x| x == c) {
@@ -592,7 +592,10 @@ impl GameState3P {
             .copied()
             .filter(|&t| !(is_flower(t) || self.sanma.kuikae_forbidden && kind_of(t) == kind))
             .collect();
-        !cands.is_empty() && cands.iter().all(|&t| ow.contains(&kind_of(t)))
+        if hand.iter().all(|&t| is_flower(t)) {
+            return true;
+        }
+        !ow.is_empty() && !cands.is_empty() && cands.iter().all(|&t| ow.contains(&kind_of(t)))
     }
 
     /// 他家の牌に応える行動（ロン・ポン・明槓・見送り）。リーチしていてロンできる人は、ロンだけ。
@@ -879,7 +882,6 @@ impl GameState3P {
             } else {
                 self.discard_candidates(pid, None)
             };
-            let _ = declaring;
             self.restrict_open_waits(pid, cands).1
         };
         let first_discard = self.players[pid as usize].discards.is_empty();
@@ -1579,8 +1581,14 @@ impl GameState3P {
 
     /// 起親に近い人が上の順位（席の並び。1着から）。
     pub fn zan_ranks(&self) -> [u8; NP] {
+        let start = self.zan.start.map_or(0, |(o, _)| o);
         let mut seats: Vec<u8> = (0..NP as u8).collect();
-        seats.sort_by_key(|&s| (-self.players[s as usize].score, s));
+        seats.sort_by_key(|&s| {
+            (
+                -self.players[s as usize].score,
+                (s as usize + NP - start as usize) % NP,
+            )
+        });
         [seats[0], seats[1], seats[2]]
     }
 
@@ -1612,7 +1620,10 @@ impl GameState3P {
         if self.sub_mode == super::game_mode::GameSubMode3P::Single {
             return self.zan_end_game();
         }
-        let all_last = self.round_wind + 1 == self.total_winds() && self.oya as usize == NP - 1;
+        let (start_oya, start_wind) = self.zan.start.unwrap_or((0, 0));
+        let last_oya = (start_oya as usize + NP - 1) % NP;
+        let all_last =
+            self.round_wind + 1 >= start_wind + self.total_winds() && self.oya as usize == last_oya;
         if renchan {
             if all_last {
                 let top = self.zan_ranks()[0];
@@ -1638,9 +1649,10 @@ impl GameState3P {
             (self.oya, self.round_wind)
         } else {
             let o = (self.oya + 1) % NP as u8;
+            let start_oya = self.zan.start.map_or(0, |(o, _)| o);
             (
                 o,
-                if o == 0 {
+                if o == start_oya {
                     self.round_wind + 1
                 } else {
                     self.round_wind
@@ -1710,6 +1722,9 @@ impl GameState3P {
             p.reset_round();
         }
         self.zan.reset_round();
+        if self.zan.start.is_none() {
+            self.zan.start = Some((oya, round_wind));
+        }
         self.is_done = false;
         self.current_claims = HashMap::new();
         self.pending_kan = None;

@@ -60,11 +60,15 @@ pub struct Observation3P {
     #[serde(default)]
     pub open_hands: [Vec<u32>; 3],
     /// ザンルール：流局時のテンパイの宣言（宣言した席だけ。1 テンパイ、0 ノーテン、-1 まだ）。
-    #[serde(default)]
+    #[serde(default = "undeclared")]
     pub declared: [i8; 3],
     /// ザンルール：局の中の場面（"play"・"pocchi"・"declare"・"all_last"）。
     #[serde(default)]
     pub zan_stage: String,
+}
+
+fn undeclared() -> [i8; 3] {
+    [-1; 3]
 }
 
 /// Pure Rust methods (no PyO3 dependency).

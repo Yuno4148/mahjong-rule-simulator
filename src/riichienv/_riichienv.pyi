@@ -752,6 +752,13 @@ class Observation3P:
     riichi_sutehais: list[int | None]
     last_tedashis: list[int | None]
     last_discard: int | None
+    zan: bool
+    """ザンルールの進行の観測か（行動の番号の表は 92 個）。"""
+    chips: list[int]
+    flowers: list[list[int]]
+    open_hands: list[list[int]]
+    declared: list[int]
+    zan_stage: str
     @property
     def hand(self) -> list[int]:
         """Shorthand for ``hands[player_id]``."""
@@ -1065,17 +1072,24 @@ class RiichiEnv:
         skip_mjai_logging: bool = False,
         seed: int | None = None,
         round_wind: int | None = None,
-        rule: GameRule | str | None = None,
+        rule: GameRule | SanmaRule | str | None = None,
     ) -> None:
-        """game_mode: "4p-single" / "4p-east" / "4p-half" (or RiichiEnv's "4p-red-..." names).
-        rule: a GameRule or a preset name ("renmei", "saikouisen", "kyoukai", "wrc", "tenhou", "mjsoul")."""
+        """game_mode: "4p-single" / "4p-east" / "4p-half" (or RiichiEnv's "4p-red-..." names), "3p-...".
+        rule: a GameRule or a preset name ("renmei", "saikouisen", "kyoukai", "wrc", "tenhou", "mjsoul").
+        For 3-player modes, a SanmaRule or "zan" (ZAN league rule; docs/sanma_zan_design.md)."""
+    @property
+    def sanma_rule(self) -> SanmaRule | None: ...
+    @property
+    def last_error(self) -> str | None: ...
+    def chips(self) -> list[int]:
+        """ZAN games only: chip changes of the game by seat."""
     @property
     def game_mode(self) -> int: ...
     @property
     def rule(self) -> GameRule: ...
     def scores(self) -> list[int]: ...
     def points(self) -> list[float]:
-        """(score - return score) / 1000 + rank points, from the rule."""
+        """(score - return score) / 1000 + rank points, from the rule. ZAN games: the chips."""
     def ranks(self) -> list[int]: ...
     def reset(
         self, oya: int | None = None, honba: int | None = None, *args: Any, **kwargs: Any

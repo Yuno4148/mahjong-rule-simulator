@@ -141,7 +141,7 @@ RiichiEnv の天鳳設定・雀魂設定と同じく、設定値を埋めた既�
 
 役・符・点数の計算は、ルールを受け取る `HandEvaluator::calc_with_rule` で行う。RiichiEnv からある `HandEvaluator::calc` はルールを受け取らず、RiichiEnv と同じ値を返す。
 
-四人打ちと三人打ちは、RiichiEnv と同じく別の状態で持つ。三人打ち（`state_3p`、`yaku_3p.rs`、`hand_evaluator_3p.rs`）は、~~今回は手を付けず、RiichiEnv の動きのまま残す。三人打ちの決め打ちの値（持ち点35,000、対局終了の基準40,000、聴牌料2,000）をルール設定から読むのは、三人打ちの設定を決めるときに行う。~~（2026-11-20 改訂）三人打ちの設定 `SanmaRule`（`riichienv-core/src/rule_3p.rs`）の項目として、ルールの違いを持つ。四人打ちの設定 `GameRule` を渡したときは、今までの動きのまま。最初のルールはザンルール（プリセット `zan`）。作り方は docs/sanma_zan_design.md。
+四人打ちと三人打ちは、RiichiEnv と同じく別の状態で持つ。三人打ち（`state_3p`、`yaku_3p.rs`、`hand_evaluator_3p.rs`）は、~~今回は手を付けず、RiichiEnv の動きのまま残す。三人打ちの決め打ちの値（持ち点35,000、対局終了の基準40,000、聴牌料2,000）をルール設定から読むのは、三人打ちの設定を決めるときに行う。~~（2026-11-20 改訂）三人打ちの設定 `SanmaRule`（`riichienv-core/src/rule_3p.rs`）の項目として、ルールの違いを持つ。四人打ちの設定 `GameRule` を渡したときは、今までの動きのまま。最初のルールはザンルール（プリセット `zan`）。作り方は docs/sanma_zan_design.md。設定の役の表が `Zan` のときは、ザンルールの進行（`state_3p/zan.rs`）で動き、Python からは `RiichiEnv(game_mode="3p-...", rule="zan" か SanmaRule)` で打てる（2026-11-20）。
 
 ## 6. 学習用の呼び出し口（Python）
 

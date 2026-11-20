@@ -294,6 +294,37 @@ impl GameState3P {
             self.drawn_tile,
         );
         obs.forced_tedashi = self.is_forced_tedashi(player_id);
+        if self.is_zan() {
+            obs.zan = true;
+            obs.chips = self.zan.chips;
+            obs.flowers = std::array::from_fn(|i| {
+                self.players[i]
+                    .kita_tiles
+                    .iter()
+                    .map(|&t| t as u32)
+                    .collect()
+            });
+            obs.open_hands = std::array::from_fn(|i| {
+                if !self.zan.open_riichi[i] {
+                    return Vec::new();
+                }
+                let mut h: Vec<u32> = self.players[i].hand.iter().map(|&t| t as u32).collect();
+                h.sort();
+                h
+            });
+            obs.declared = std::array::from_fn(|i| match self.zan.declared[i] {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            });
+            obs.zan_stage = match self.zan.stage {
+                zan::ZanStage::Play => "play",
+                zan::ZanStage::Pocchi { .. } => "pocchi",
+                zan::ZanStage::Declare => "declare",
+                zan::ZanStage::AllLast => "all_last",
+            }
+            .to_string();
+        }
         obs
     }
 

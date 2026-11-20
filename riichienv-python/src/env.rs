@@ -119,6 +119,30 @@ impl RiichiEnv {
             0
         };
 
+        // 三人打ちの設定（SanmaRule、またはそのプリセットの名前 "zan"）。
+        if let Some(val) = &rule {
+            let sanma = if let Ok(r) = val.extract::<riichienv_core::rule_3p::SanmaRule>() {
+                Some(r)
+            } else if let Ok(name) = val.extract::<String>() {
+                riichienv_core::rule_3p::SanmaRule::preset(&name)
+            } else {
+                None
+            };
+            if let Some(sanma) = sanma {
+                let variant = GameStateVariant::new_sanma(
+                    gt,
+                    skip_mjai_logging,
+                    seed,
+                    round_wind.unwrap_or(0),
+                    sanma,
+                )
+                .map_err(|e| {
+                    pyo3::exceptions::PyValueError::new_err(format!("invalid SanmaRule: {e}"))
+                })?;
+                return Ok(RiichiEnv { variant });
+            }
+        }
+
         let rule = match rule {
             None => GameRule::default(),
             Some(val) => {
@@ -357,7 +381,12 @@ impl RiichiEnv {
 
     #[getter]
     pub fn get_action_space_size(&self) -> usize {
-        ActionEncoder::from_num_players(self.variant.num_players()).action_space_size()
+        match &self.variant {
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => {
+                riichienv_core::action::ACTION_SPACE_3P_RULES
+            }
+            _ => ActionEncoder::from_num_players(self.variant.num_players()).action_space_size(),
+        }
     }
 
     #[getter]
@@ -721,6 +750,15 @@ impl RiichiEnv {
     pub fn ranks(&self) -> Vec<usize> {
         match &self.variant {
             GameStateVariant::FourPlayer(s) => s.ranks(),
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => {
+                // 起親に近い人が上（ルール表9章）
+                let order = s.zan_ranks();
+                let mut ranks = vec![0usize; 3];
+                for (place, &seat) in order.iter().enumerate() {
+                    ranks[seat as usize] = place + 1;
+                }
+                ranks
+            }
             GameStateVariant::ThreePlayer(s) => {
                 let scores: Vec<i32> = s.players.iter().map(|p| p.score).collect();
                 riichienv_core::ranking::places(&scores, false)
@@ -728,11 +766,40 @@ impl RiichiEnv {
         }
     }
 
+    /// ザンルールの半荘のチップの増減（席ごと）。ザンルールでない対局はエラー。
+    pub fn chips(&self) -> PyResult<Vec<i32>> {
+        match &self.variant {
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => Ok(s.zan.chips.to_vec()),
+            _ => Err(pyo3::exceptions::PyValueError::new_err(
+                "chips は、ザンルール（SanmaRule の結果がチップ）の対局だけ",
+            )),
+        }
+    }
+
+    /// 三人打ちの設定（三人打ちの対局だけ）。
+    #[getter]
+    pub fn get_sanma_rule(&self) -> Option<riichienv_core::rule_3p::SanmaRule> {
+        match &self.variant {
+            GameStateVariant::ThreePlayer(s) => Some(s.sanma.clone()),
+            _ => None,
+        }
+    }
+
+    /// 最後のエラー（ザンルールの対局で、選べない行動・渡し忘れ・決まっていないルールのとき）。
+    #[getter]
+    pub fn get_last_error(&self) -> Option<String> {
+        with_variant!(self, |s| s.last_error.clone())
+    }
+
     /// Points: (score - return score) / 1,000 + rank points of the rule.
-    /// 3-player games use RiichiEnv's "basic" values (the chips of a SanmaRule with `Results::Chips` are not wired here yet).
+    /// 3-player games use RiichiEnv's "basic" values; a ZAN game (SanmaRule) returns its chips.
     pub fn points(&self) -> Vec<f64> {
         match &self.variant {
             GameStateVariant::FourPlayer(s) => s.points(),
+            // ザンルールの成績は、チップの増減（ルール表10章）。
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => {
+                s.zan.chips.iter().map(|&c| c as f64).collect()
+            }
             GameStateVariant::ThreePlayer(s) => {
                 let scores: Vec<i32> = s.players.iter().map(|p| p.score).collect();
                 riichienv_core::ranking::points_3p(&scores)
@@ -1057,6 +1124,7 @@ impl RiichiEnv {
         // (25000 for 4-player, 35000 for 3-player).
         let default_scores = match &self.variant {
             GameStateVariant::FourPlayer(s) => vec![s.rule.starting_score; 4],
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => vec![s.sanma.starting_score; 3],
             GameStateVariant::ThreePlayer(_) => {
                 vec![riichienv_core::state_3p::game_mode::starting_score(); 3]
             }
@@ -1093,6 +1161,14 @@ impl RiichiEnv {
     ) -> PyResult<Py<PyAny>> {
         let actions: HashMap<u8, Action> = actions.into_iter().map(|(k, v)| (k, v.0)).collect();
         with_variant_mut!(self, |s| s.step(&actions));
+        // ザンルールの対局：選べない行動・渡し忘れ・決まっていないルールは、例外（状態は変わっていない。
+        // 決まっていないルールのときは、対局が止まっている）。
+        if let GameStateVariant::ThreePlayer(s) = &self.variant
+            && s.is_zan()
+            && let Some(e) = &s.last_error
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(e.clone()));
+        }
         let has_error = with_variant!(self, |s| s.last_error.is_some());
         if has_error {
             let dict = pyo3::types::PyDict::new(py);

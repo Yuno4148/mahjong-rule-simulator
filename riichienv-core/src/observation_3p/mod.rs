@@ -47,6 +47,24 @@ pub struct Observation3P {
     /// the drawn tile. Keep drawn_tile available for winning and hand features.
     #[serde(default)]
     pub forced_tedashi: bool,
+    /// ザンルールの進行の観測か（行動の番号の表は `ACTION_SPACE_3P_RULES` の大きさ）。
+    #[serde(default)]
+    pub zan: bool,
+    /// ザンルール：半荘のチップの増減（席ごと）。
+    #[serde(default)]
+    pub chips: [i32; 3],
+    /// ザンルール：抜いた華牌（席ごと）。
+    #[serde(default)]
+    pub flowers: [Vec<u32>; 3],
+    /// ザンルール：オープンリーチで見せている手牌（見せていない席は空）。
+    #[serde(default)]
+    pub open_hands: [Vec<u32>; 3],
+    /// ザンルール：流局時のテンパイの宣言（宣言した席だけ。1 テンパイ、0 ノーテン、-1 まだ）。
+    #[serde(default)]
+    pub declared: [i8; 3],
+    /// ザンルール：局の中の場面（"play"・"pocchi"・"declare"・"all_last"）。
+    #[serde(default)]
+    pub zan_stage: String,
 }
 
 /// Pure Rust methods (no PyO3 dependency).
@@ -104,6 +122,21 @@ impl Observation3P {
             last_discard,
             drawn_tile,
             forced_tedashi: false,
+            zan: false,
+            chips: [0; 3],
+            flowers: Default::default(),
+            open_hands: Default::default(),
+            declared: [-1; 3],
+            zan_stage: String::new(),
+        }
+    }
+
+    /// 行動の番号の表の大きさ（ザンルールは、足した行動の分だけ広い）。
+    pub fn action_space(&self) -> usize {
+        if self.zan {
+            crate::action::ACTION_SPACE_3P_RULES
+        } else {
+            crate::action::ACTION_SPACE_3P
         }
     }
 

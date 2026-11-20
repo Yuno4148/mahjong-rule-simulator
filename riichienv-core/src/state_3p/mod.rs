@@ -127,7 +127,7 @@ impl GameState3P {
         let sub_mode = GameSubMode3P::from_game_mode(game_mode);
         let players = [(); NP].map(|_| PlayerState3P::new(game_mode::starting_score()));
 
-        let wall = WallState3P::new(seed);
+        let wall = WallState3P::with_kind(seed, sanma.wall);
 
         let mut state = Self {
             wall,
@@ -1778,8 +1778,8 @@ impl GameState3P {
             p.hand.sort();
         }
 
-        // 14: matches MjSoul left_tile_count (= total - 14 - dealt).
-        self.wall.drawable_count = (self.wall.tiles.len() as u8) - 14;
+        // 14: matches MjSoul left_tile_count (= total - 14 - dealt). ザンルールの山は10。
+        self.wall.drawable_count = (self.wall.tiles.len() as u8) - self.wall.dead_wall_size();
 
         if !self.skip_mjai_logging {
             let wind_str = match round_wind % 4 {

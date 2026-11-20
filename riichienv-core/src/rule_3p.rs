@@ -584,6 +584,29 @@ impl SanmaRule {
     }
 }
 
+/// 赤の牌か（三人打ちの設定の「赤の牌」で決まる）。三人打ちには萬子の5がない。
+pub fn is_red(tile: u8, red: RedFives) -> bool {
+    match red {
+        RedFives::OnePerSuit => matches!(tile, 52 | 88),
+        RedFives::All => matches!(tile, 52..=55 | 88..=91),
+    }
+}
+
+/// 牌を記録（mjai）の文字にする。華牌は `"8z"`、白ポッチは `"Pp"`（設定に白ポッチがあるとき）、赤は `"5pr"`・`"5sr"`。
+pub fn tile_to_mjai(tile: u8, rule: &SanmaRule) -> String {
+    use crate::state_3p::wall::{SHIRO_POCCHI, is_flower};
+    if is_flower(tile) {
+        return "8z".to_string();
+    }
+    if rule.shiro_pocchi && tile == SHIRO_POCCHI {
+        return "Pp".to_string();
+    }
+    if is_red(tile, rule.red_fives) {
+        return if tile < 72 { "5pr" } else { "5sr" }.to_string();
+    }
+    crate::parser::tid_to_mjai(tile, false)
+}
+
 #[cfg(feature = "python")]
 fn sanma_rule_err(e: impl std::fmt::Display) -> PyErr {
     pyo3::exceptions::PyValueError::new_err(format!("invalid SanmaRule: {}", e))
@@ -754,6 +777,32 @@ mod tests {
         assert_eq!(partial.starting_score, 40000);
         assert_eq!(partial.wall, WallKind::Current);
         assert!(SanmaRule::from_json(r#"{"no_such_field": 1}"#).is_err());
+    }
+
+    #[test]
+    fn red_tiles_pocchi_and_flowers_in_the_record() {
+        let zan = SanmaRule::default_zan();
+        let now = SanmaRule::default();
+        // ザンルールは5筒・5索の8枚すべてが赤。いまの動きは各1枚（52・88）。
+        let red: Vec<u8> = (0..140u8).filter(|&t| is_red(t, zan.red_fives)).collect();
+        assert_eq!(red, vec![52, 53, 54, 55, 88, 89, 90, 91]);
+        let red_now: Vec<u8> = (0..140u8).filter(|&t| is_red(t, now.red_fives)).collect();
+        assert_eq!(red_now, vec![52, 88]);
+        assert_eq!(tile_to_mjai(55, &zan), "5pr");
+        assert_eq!(tile_to_mjai(55, &now), "5p");
+        assert_eq!(tile_to_mjai(89, &zan), "5sr");
+        // 白ポッチ（127）は "Pp"、ほかの白は "P"。白ポッチのない設定では、ただの白。
+        assert_eq!(tile_to_mjai(127, &zan), "Pp");
+        assert_eq!(tile_to_mjai(124, &zan), "P");
+        assert_eq!(tile_to_mjai(127, &now), "P");
+        // 華牌は4枚とも "8z"。
+        for t in 136..140 {
+            assert_eq!(tile_to_mjai(t, &zan), "8z");
+        }
+        // 読み戻し：白ポッチは127、華牌は136、"P" は白ポッチでない白（124）。
+        assert_eq!(crate::parser::mjai_to_tid("Pp"), Some(127));
+        assert_eq!(crate::parser::mjai_to_tid("8z"), Some(136));
+        assert_eq!(crate::parser::mjai_to_tid("P"), Some(124));
     }
 
     #[test]

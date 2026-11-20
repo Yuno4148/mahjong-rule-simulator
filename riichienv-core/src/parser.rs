@@ -329,6 +329,10 @@ pub fn tid_to_mjai(tid: u8, red_fives: bool) -> String {
 }
 
 pub fn mjai_to_tid(mjai: &str) -> Option<u8> {
+    // 白ポッチ（三人打ちのザンルール。白の4枚のうちの1枚。docs/sanma_zan_design.md 4章）。
+    if mjai == "Pp" {
+        return Some(127);
+    }
     // Honors
     let honors = ["E", "S", "W", "N", "P", "F", "C"];
     if let Some(pos) = honors.iter().position(|&h| h == mjai) {

@@ -107,3 +107,38 @@ def test_game_length_counts_from_the_starting_dealer_and_wind(mode, oya, wind, r
     distinct = {(e["bakaze"], e["oya"]) for e in starts}
     assert len(distinct) <= rounds
     assert starts[0]["oya"] == oya
+
+
+def test_winds_are_east_and_south_only():
+    # 監査の指摘：ザンルールの場風は東と南だけ（西入はない）。南場から始める半荘や、西場は受け付けない。
+    env = RiichiEnv(game_mode="3p-red-half", seed=1, rule=zan_rule())
+    for wind in (1, 2, 3):
+        with pytest.raises(ValueError):
+            env.reset(round_wind=wind)
+    with pytest.raises(ValueError):
+        RiichiEnv(game_mode="3p-red-half", seed=1, round_wind=1, rule=zan_rule())
+
+
+def test_restart_a_round_in_the_middle_of_a_half_game():
+    # 監査の指摘：半荘の途中の局（南3局）から始め直すには、起親・最初の場風・それまでのチップも渡す。
+    env = RiichiEnv(game_mode="3p-red-half", seed=7, rule=zan_rule())
+    obs = env.reset(
+        oya=2,
+        round_wind=1,
+        scores=[40_000, 60_000, 50_000],
+        honba=0,
+        kyotaku=0,
+        start_oya=0,
+        start_round_wind=0,
+        chips=[3, -1, -2],
+    )
+    assert env.chips() == [3, -1, -2]
+    play_env(env, obs, 7)
+    starts = [e for e in env.mjai_log if e["type"] == "start_kyoku"]
+    # 南3局がオーラス：親の連荘のほかは、次の局に進まない。
+    assert all(e["bakaze"] == "S" and e["oya"] == 2 for e in starts)
+    assert sum(env.chips()) == 0
+    with pytest.raises(ValueError):
+        env.reset(chips=[1, 0, 0])
+    with pytest.raises(ValueError):
+        RiichiEnv(game_mode="3p-red-half", seed=1).reset(start_oya=1)

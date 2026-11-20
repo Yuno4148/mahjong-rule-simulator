@@ -595,6 +595,12 @@ impl GameState3P {
         if hand.iter().all(|&t| is_flower(t)) {
             return true;
         }
+        // 食い換えの牌しか残らないときは、ポンの直後の候補（after_pon_candidates）と同じく、それを切る候補にする。
+        let cands: Vec<u8> = if cands.is_empty() {
+            hand.iter().copied().filter(|&t| !is_flower(t)).collect()
+        } else {
+            cands
+        };
         !ow.is_empty() && !cands.is_empty() && cands.iter().all(|&t| ow.contains(&kind_of(t)))
     }
 
@@ -1579,6 +1585,38 @@ impl GameState3P {
         }
     }
 
+    /// ザンルールの半荘の始め方の確かめ。場風は東と南だけ（西入はない）：最初の場風 `start_wind` から、
+    /// 半荘の長さの場が、南場までに収まること。局の場風 `round_wind` は、その範囲。親と起親は席0〜2。
+    pub fn zan_check_start(
+        &self,
+        start_oya: u8,
+        start_wind: u8,
+        oya: u8,
+        round_wind: u8,
+    ) -> Result<(), String> {
+        if start_oya as usize >= NP || oya as usize >= NP {
+            return Err("親と起親は、席0〜2".into());
+        }
+        let winds = if self.sub_mode == super::game_mode::GameSubMode3P::Single {
+            1
+        } else {
+            self.total_winds()
+        };
+        if start_wind + winds > 2 {
+            return Err(format!(
+                "ザンルールの場風は東と南だけ：最初の場風 {} から {} 場は、南場に収まらない",
+                start_wind, winds
+            ));
+        }
+        if round_wind < start_wind || round_wind >= start_wind + winds {
+            return Err(format!(
+                "局の場風 {} は、最初の場風 {} から {} 場の範囲にない",
+                round_wind, start_wind, winds
+            ));
+        }
+        Ok(())
+    }
+
     /// 起親に近い人が上の順位（席の並び。1着から）。
     pub fn zan_ranks(&self) -> [u8; NP] {
         let start = self.zan.start.map_or(0, |(o, _)| o);
@@ -1777,7 +1815,7 @@ impl GameState3P {
                 ("type", Value::String("start_kyoku".into())),
                 (
                     "bakaze",
-                    Value::String(if round_wind == 0 { "E" } else { "S" }.into()),
+                    Value::String(["E", "S", "W", "N"][(round_wind % 4) as usize].into()),
                 ),
                 ("kyoku", Value::Number((oya + 1).into())),
                 ("honba", Value::Number(honba.into())),

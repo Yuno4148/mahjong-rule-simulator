@@ -122,14 +122,11 @@ impl GameState3P {
     ) -> Result<Self, String> {
         sanma.validate()?;
         let rule = sanma.to_game_rule();
-        Ok(Self::with_rules(
-            game_mode,
-            skip_mjai_logging,
-            seed,
-            round_wind,
-            rule,
-            sanma,
-        ))
+        let state = Self::with_rules(game_mode, skip_mjai_logging, seed, round_wind, rule, sanma);
+        if state.is_zan() {
+            state.zan_check_start(0, round_wind, 0, round_wind)?;
+        }
+        Ok(state)
     }
 
     fn with_rules(

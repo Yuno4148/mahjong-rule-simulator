@@ -1094,7 +1094,13 @@ impl RiichiEnv {
     ///
     /// To re-initialize a single round within an ongoing game (e.g. for
     /// replay validation), pass explicit values for every parameter.
-    #[pyo3(signature = (oya=None, wall=None, round_wind=None, scores=None, honba=None, kyotaku=None, seed=None))]
+    ///
+    /// ZAN games (SanmaRule): `oya` and `round_wind` start the half-game, and the
+    /// length and the tie-break count from them. To restart a round in the middle of
+    /// a half-game, also pass the half-game's starting dealer and wind
+    /// (`start_oya`, `start_round_wind`) and the chips so far (`chips`). Winds are
+    /// East and South only.
+    #[pyo3(signature = (oya=None, wall=None, round_wind=None, scores=None, honba=None, kyotaku=None, seed=None, start_oya=None, start_round_wind=None, chips=None))]
     #[allow(clippy::too_many_arguments)]
     pub fn reset<'py>(
         &mut self,
@@ -1106,8 +1112,35 @@ impl RiichiEnv {
         honba: Option<u8>,
         kyotaku: Option<u32>,
         seed: Option<u64>,
+        start_oya: Option<u8>,
+        start_round_wind: Option<u8>,
+        chips: Option<Vec<i32>>,
     ) -> PyResult<Py<PyAny>> {
         let np = self.variant.num_players() as usize;
+        let zan = matches!(&self.variant, GameStateVariant::ThreePlayer(s) if s.is_zan());
+        if !zan && (start_oya.is_some() || start_round_wind.is_some() || chips.is_some()) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "start_oya, start_round_wind and chips are for ZAN games only",
+            ));
+        }
+        let (oya_v, wind_v) = (oya.unwrap_or(0), round_wind.unwrap_or(0));
+        let start = (
+            start_oya.unwrap_or(oya_v),
+            start_round_wind.unwrap_or(wind_v),
+        );
+        if let GameStateVariant::ThreePlayer(s) = &self.variant
+            && s.is_zan()
+        {
+            s.zan_check_start(start.0, start.1, oya_v, wind_v)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?;
+            if let Some(c) = &chips
+                && (c.len() != 3 || c.iter().sum::<i32>() != 0)
+            {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "chips must be 3 values that sum to 0",
+                ));
+            }
+        }
 
         // Validate scores length when explicitly provided.
         if let Some(ref sc) = scores
@@ -1135,6 +1168,16 @@ impl RiichiEnv {
                 s.seed = Some(sd);
             }
             s.reset();
+        });
+        if let GameStateVariant::ThreePlayer(s) = &mut self.variant
+            && s.is_zan()
+        {
+            s.zan.start = Some(start);
+            if let Some(c) = &chips {
+                s.zan.chips = [c[0], c[1], c[2]];
+            }
+        }
+        with_variant_mut!(self, |s| {
             s._initialize_round(
                 oya.unwrap_or(0),
                 round_wind.unwrap_or(0),

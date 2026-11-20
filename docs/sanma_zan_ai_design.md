@@ -70,3 +70,45 @@ Python との橋渡しが関数11個、Python のAIのパッケージが約120�
   対局が止まる（乱数の打ち手の試験では、数百半荘に数回起きた）。そのため、流しの5項目に値が入るまで、ザンルールの
   学習は最後まで回せない。7-1〜7-4 は、この値がなくても作れる（試験は値を渡して動かす）。
 - 1局ごとの報酬の尺度（3章の6）は、測ってから決める。
+
+## 6. 区切り7-1 の詳細設計
+
+### 6.1 いまの入口（調べた結果）
+
+Rust のAIの中身（`riichienv-core/src/ai/`、14ファイル・約7,100行）は、四人打ちの観測 `Observation` の次の項目を読む：
+`player_id`・`oya`・`round_wind`・`melds`・`discards`・`scores`・`riichi_discard_counts`・`riichi_declared`・
+`legal_actions`・`wall_remaining`・`last_discard_counts`・`river`・`riichi_sticks`・`dora_indicators`・
+`current_player`・`honba`・`ippatsu`・`tsumogiri_flags`・`hands`・`forced_tedashi`。
+
+三人打ちの観測 `Observation3P` には、このうち `riichi_discard_counts`・`last_discard_counts`・`wall_remaining`・
+`current_player`・`ippatsu`・`river`（と赤の設定 `red_fives`）がない。
+
+### 6.2 作るもの
+
+1. **三人打ちの観測に、足りない項目を足す**（`Observation3P`）：上の6項目と赤の判定。四人打ちの観測と同じ意味・
+   同じ作り方（state_3p の `get_observation` で埋める）。席の数の長さ（`[_; 3]`）にする。
+2. **AIが読む観測の入れ物 `AiView`**（`riichienv-core/src/ai/view.rs`、新しく作る）：
+   - 席の数 `n`（3か4）と、牌の種類の数（34、ザンルールは35）を持つ。
+   - 席ごとの項目は長さ `n` の `Vec`。
+   - `AiView::from_4p(&Observation)` と `AiView::from_3p(&Observation3P)` で作る。ザンルールの項目（チップ、
+     抜いた華牌、見せた手、宣言、局の中の場面）は、三人打ちのときだけ入る。
+   - AIの中身の関数は、`&Observation` の代わりに `&AiView` を受け取る。
+3. **席の数**：AIの中身の `[_; 4]`・`% 4`・`0..4` を、`AiView` の `n` で決まる長さと剰余にする。席の数で長さが
+   変わる入力（各者のトークンの数、相手ごとの並び）は、`n` で決まる長さにする。
+4. **入力の次元**：席の数で変わる次元（例：各者の項目、相手ごとの危険度の並び）は、`n` を受け取る関数で出す。
+   四人打ちの値は、今の定数と同じ（`ROUND_DIM` などの定数は、四人打ちの値として残す）。
+5. **状態を読む関数**（`truth.rs`、Python の `ai_truth`）：`GameState` と `GameState3P` の両方から、同じ形の
+   「本当の手牌など」を作る入口を足す。
+6. **Python との橋渡し**（`ai_tokens`・`ai_river`・`ai_inputs`・`ai_shape`・`ai_conditions_now`・`ai_truth`・
+   `zentsuppa_action`）：三人打ちの観測を受け取れるようにする。ザンルールでない三人打ちも受け付ける。
+7. **華牌**：7-1 では、華牌が手・河・行動にあっても落ちないことだけを保証する（種類34を、今の34種の配列に入れずに
+   飛ばす）。入力に入れるのは 7-2。
+
+### 6.3 確かめ方
+
+- **四人打ちが変わらないこと**：決まった種で四人打ちの対局を打ち、すべての場面で、7-1 の前と後の入力（トークン・
+  入力・川・形・状況・本当の手牌・全ツッパの行動）が、1つも違わないことを確かめる試験を、7-1 の作業の前に作る
+  （区切り0の三人打ちの記録と同じやり方）。
+- **三人打ち**：ザンルールとザンルールでない三人打ちの対局を、乱数の打ち手で打ち、すべての場面で入口の関数が
+  落ちずに、決まった長さの入力を返すことを確かめる。
+- 区切りの終わりに監査を受ける。

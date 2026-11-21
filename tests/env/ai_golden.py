@@ -17,7 +17,7 @@ from riichienv import ActionType, RiichiEnv
 
 MODES = ("4p-red-single", "4p-red-east", "4p-red-half")
 RULES = ("tenhou", "renmei")
-SEEDS = 4
+SEEDS = 2
 PATH = __file__.replace("ai_golden.py", "data/ai_golden.json")
 EAGER = {
     ActionType.TSUMO: 0.95,

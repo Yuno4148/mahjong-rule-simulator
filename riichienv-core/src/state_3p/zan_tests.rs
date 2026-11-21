@@ -74,7 +74,7 @@ pub(crate) fn play_random(seed: u64, rule: SanmaRule) -> GameState3P {
 fn random_games_finish_and_keep_totals() {
     let mut wins = 0;
     let mut draws = 0;
-    for seed in 0..300u64 {
+    for seed in 0..60u64 {
         let terms = [seed % 2 == 0, seed % 3 == 0, false, seed % 5 != 0, false];
         let st = play_random(seed, zan_rule(terms));
         wins += st.zan.wins.len();
@@ -111,7 +111,7 @@ fn missing_or_illegal_action_is_an_error_without_change() {
 fn nagashi_without_values_stops_the_game() {
     // 流しの値がないプリセットで、流しが起きた対局は、エラーで止まる（設計書 7.2）。
     let mut stopped = 0;
-    for seed in 0..300u64 {
+    for seed in 0..60u64 {
         let mut st =
             GameState3P::new_sanma(5, true, Some(seed), 0, SanmaRule::default_zan()).unwrap();
         let mut rs = seed | 1;

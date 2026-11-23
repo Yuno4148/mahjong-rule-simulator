@@ -7,20 +7,18 @@
 <style>
   :root {
     --bg: #f6f7f5; --panel: #ffffff; --text: #1c2321; --muted: #5f6b67; --line: #d9dedb;
-    --accent: #1f6f54; --accent-weak: #e2f1ea;
-    --sure: #1f6f54; --sure-bg: #dff2e8;
-    --cond: #8a5a00; --cond-bg: #fdf0cf;
-    --tie: #2c5aa0; --tie-bg: #e1ebfa;
-    --out: #9b2c2c; --out-bg: #fbe3e3;
+    --accent: #1f6f54;
+    --pass: #1f6f54; --pass-bg: #dff2e8;
+    --tie: #8a5a00; --tie-bg: #fdf0cf;
+    --fail: #9b2c2c; --fail-bg: #fbe3e3;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #141917; --panel: #1d2421; --text: #e6ebe8; --muted: #9aa7a2; --line: #33403b;
-      --accent: #6fcfa8; --accent-weak: #22382f;
-      --sure: #7fdcb4; --sure-bg: #1d3a2e;
-      --cond: #f0c765; --cond-bg: #3d3113;
-      --tie: #9dbcf2; --tie-bg: #1f2f4a;
-      --out: #f29a9a; --out-bg: #452020;
+      --accent: #6fcfa8;
+      --pass: #7fdcb4; --pass-bg: #1d3a2e;
+      --tie: #f0c765; --tie-bg: #3d3113;
+      --fail: #f29a9a; --fail-bg: #452020;
     }
   }
   * { box-sizing: border-box; }
@@ -29,267 +27,123 @@
     font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif;
     font-size: 15px; line-height: 1.6;
   }
-  main { max-width: 960px; margin: 0 auto; }
+  main { max-width: 640px; margin: 0 auto; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   h2 { font-size: 16px; margin: 0 0 10px; }
-  h3 { font-size: 14px; margin: 16px 0 6px; }
   p.lead { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
-  .scroll { overflow-x: auto; }
-  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; white-space: nowrap; }
-  th { font-size: 12px; color: var(--muted); font-weight: 600; }
-  td.num, th.num { text-align: right; }
-  input[type=text], input[type=number], select {
+  input, select {
     font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
     border-radius: 6px; padding: 6px 8px; width: 100%; min-width: 0;
   }
   input[type=number] { text-align: right; }
-  .players { display: grid; grid-template-columns: 1.2fr 1fr 5em; gap: 6px 8px; align-items: center; }
-  .players .head { font-size: 12px; color: var(--muted); font-weight: 600; }
-  .settings { display: grid; grid-template-columns: 7em repeat(4, 1fr); gap: 6px 8px; align-items: center; margin-top: 10px; }
-  .settings .head { font-size: 12px; color: var(--muted); text-align: center; }
-  label.check { display: inline-flex; gap: 6px; align-items: center; margin-top: 10px; font-size: 13px; }
-  .msg { margin-top: 10px; padding: 8px 10px; border-radius: 6px; font-size: 13px; background: var(--out-bg); color: var(--out); }
-  .msg:empty { display: none; }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-  .sure { background: var(--sure-bg); color: var(--sure); }
-  .cond { background: var(--cond-bg); color: var(--cond); }
-  .tie { background: var(--tie-bg); color: var(--tie); }
-  .out { background: var(--out-bg); color: var(--out); }
-  td.pass { background: var(--sure-bg); color: var(--sure); font-weight: 700; }
-  td.tiecell { background: var(--tie-bg); color: var(--tie); font-weight: 700; }
-  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .players { display: grid; grid-template-columns: 1fr 6em 5em; gap: 6px 8px; align-items: center; }
+  .settings { display: grid; grid-template-columns: 6em repeat(4, 1fr); gap: 6px 8px; align-items: center; margin-top: 10px; }
+  .head { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .settings .head, .settings .total { text-align: center; }
+  .pt { text-align: right; font-variant-numeric: tabular-nums; }
+  details { margin-top: 12px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   .tabs button {
-    font: inherit; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line);
+    font: inherit; padding: 6px 16px; border-radius: 999px; border: 1px solid var(--line);
     background: var(--bg); color: var(--text); cursor: pointer;
   }
   .tabs button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 700; }
-  .sub { display: block; font-size: 11px; color: var(--muted); }
-  .me { color: var(--accent); font-weight: 700; }
-  .note { font-size: 12px; color: var(--muted); margin: 8px 0 0; padding-left: 1.2em; }
-  .note li { margin: 2px 0; }
-  details summary { cursor: pointer; font-weight: 600; }
-  .ok { color: var(--sure); } .ng { color: var(--out); }
+  .block { border-top: 1px solid var(--line); padding: 10px 0; }
+  .block:first-child { border-top: 0; padding-top: 0; }
+  .block h3 { font-size: 15px; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .badge { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; }
+  .pass { background: var(--pass-bg); color: var(--pass); }
+  .tie { background: var(--tie-bg); color: var(--tie); }
+  .fail { background: var(--fail-bg); color: var(--fail); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: center; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.res { font-weight: 700; }
+  .note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
 </style>
 </head>
 <body>
 <main>
   <h1>麻雀 条件計算ツール</h1>
-  <p class="lead">2戦合計の上位2名が勝ち上がり。1戦目の素点を入力すると、2戦目の通過条件を表示します。</p>
+  <p class="lead">2戦合計の上位2名が通過。自分の2戦目の着順ごとに、他家が何着なら通過できるかを表示します。</p>
 
   <section>
-    <h2>1戦目の結果</h2>
+    <h2>1戦目の着順</h2>
     <div class="players" id="players"></div>
-    <label class="check"><input type="checkbox" id="manualRank"> 着順を手動で指定する（素点が同点のときなど）</label>
-    <div class="msg" id="msg"></div>
-    <details style="margin-top:12px">
-      <summary>ルール設定</summary>
+    <details>
+      <summary>ポイント設定</summary>
       <div class="settings" id="settings"></div>
     </details>
   </section>
 
   <section>
-    <h2>1戦目終了時点</h2>
-    <div class="scroll"><table id="standing"></table></div>
-  </section>
-
-  <section>
-    <h2>条件表（選手別）</h2>
+    <h2>2戦目の通過条件</h2>
     <div class="tabs" id="tabs"></div>
-    <div id="conditions"></div>
-    <ul class="note">
-      <li>各行は2戦目の着順の並びです。相手ごとの欄は、その並びで相手を合計で上回るために必要な「2戦目の素点差」です。3人のうち2人以上を上回れば通過です。</li>
-      <li>判定は、素点合計と着順の整合を考慮して、2人分の条件を同時に満たせるかまで確認しています。</li>
-      <li>合計が同点の場合の扱いは規定未確認のため、必要差は「上回る」条件で出し、同点で決まる場合は「同点次第」と表示します。</li>
-      <li>2戦目の素点が同点の場合、どちらが上の着順になるか（席順）は問わず、どちらの並びも起こり得るものとして計算しています。</li>
-      <li>箱下（マイナス素点）はあり、トビ終了は考慮していません。</li>
-    </ul>
-  </section>
-
-  <section>
-    <h2>目安表（2戦目の素点を仮値と置いた場合）</h2>
-    <div class="scroll"><table id="overview"></table></div>
-    <ul class="note">
-      <li>2戦目の素点を「仮の素点分」（ルール設定）と置いたときの2戦合計です。緑が通過、青は通過ライン上の同点です。</li>
-    </ul>
+    <div id="result"></div>
+    <p class="note">○ 通過　△ 通過ライン上の同点（同点時の規定は未確認）　× 敗退</p>
   </section>
 </main>
 
 <script id="calc">
-/* 計算部分（表示から独立。Node からも検証できるようにしている）
-   点数はすべて「点」の整数で扱う。順位点・仮の素点分は千点単位の設定値を ×1000 して使う。 */
+/* 計算部分（表示から独立）。1戦のポイントは着順だけで決まる固定値。 */
 var Calc = (function () {
-  var UNIT = 100;
-
-  function permutations() {
-    var out = [];
-    (function rec(cur, rest) {
-      if (!rest.length) { out.push(cur); return; }
-      for (var i = 0; i < rest.length; i++) {
-        rec(cur.concat(rest[i]), rest.slice(0, i).concat(rest.slice(i + 1)));
-      }
-    })([], [0, 1, 2, 3]);
-    return out; // out[k][着順] = 選手番号
+  // 着順ごとの1戦のポイント（順位点＋素点分）
+  function pointsPerRank(cfg) {
+    return cfg.rankPts.map(function (v, r) { return v + cfg.prov[r]; });
   }
 
-  // 素点から着順を決める（同点は入力順＝上家優先）。戻り値 ranks[選手] = 0..3
-  function autoRanks(scores) {
-    var idx = [0, 1, 2, 3].sort(function (a, b) { return scores[b] - scores[a] || a - b; });
-    var ranks = [];
-    idx.forEach(function (p, r) { ranks[p] = r; });
-    return ranks;
-  }
-
-  function isPermutation(ranks) {
-    return ranks.slice().sort().join() === '0,1,2,3';
-  }
-
-  // 1戦のポイント（点単位）
-  function gamePoints(scores, ranks, cfg) {
-    return scores.map(function (s, i) {
-      return Math.round(s - cfg.base + cfg.rankPts[ranks[i]] * 1000);
+  // pass=通過 / tie=通過ライン（2位と3位の境目）上の同点 / fail=敗退
+  function outcome(totals, a) {
+    var above = 0, equal = 0;
+    totals.forEach(function (t, i) {
+      if (i === a) return;
+      if (t > totals[a]) above++; else if (t === totals[a]) equal++;
     });
-  }
-
-  // 2戦目の素点を仮値と置いた場合の合計
-  function provisionalTotals(p1, order, cfg) {
-    var t = [];
-    order.forEach(function (p, r) {
-      t[p] = p1[p] + Math.round((cfg.prov[r] + cfg.rankPts[r]) * 1000);
-    });
-    return t;
-  }
-
-  // 合計から各選手の結果を判定する。pass=通過 / tie=通過ライン上の同点 / fail=敗退
-  function outcomeOf(above, equal) {
     if (above >= 2) return 'fail';
     if (above + equal <= 1) return 'pass';
     return 'tie';
   }
-  function judge(totals) {
-    return totals.map(function (t, i) {
-      var above = 0, equal = 0;
-      totals.forEach(function (u, j) {
-        if (j === i) return;
-        if (u > t) above++; else if (u === t) equal++;
-      });
-      return outcomeOf(above, equal);
+
+  /* 選手 a が2戦目 myRank 着のとき、他家3人の着順の並び6通りとその結果。
+     ranks1[選手] = 1戦目の着順(0..3)。戻り値の各要素 { ranks2: [選手ごとの2戦目着順], result } */
+  function conditions(ranks1, a, myRank, cfg) {
+    var pts = pointsPerRank(cfg);
+    var others = [0, 1, 2, 3].filter(function (p) { return p !== a; });
+    var rest = [0, 1, 2, 3].filter(function (r) { return r !== myRank; });
+    var orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    return orders.map(function (o) {
+      var ranks2 = [];
+      ranks2[a] = myRank;
+      others.forEach(function (p, k) { ranks2[p] = rest[o[k]]; });
+      var totals = ranks2.map(function (r, p) { return Math.round((pts[ranks1[p]] + pts[r]) * 1000) / 1000; }); // 小数設定でも同点を正しく判定する
+      return { ranks2: ranks2, totals: totals, result: outcome(totals, a) };
     });
   }
 
-  /* 相手1人に対する条件。
-     D = 素点差を除いた時点での相手のリード。自分が上回る条件は (自分の素点 − 相手の素点) > D。
-     aAbove = 2戦目の着順で自分が相手より上か。 */
-  function pairCondition(D, aAbove) {
-    var need = Math.floor(D / UNIT) * UNIT + UNIT; // D を超える最小の100点刻み
-    var onGrid = D % UNIT === 0;
-    if (aAbove) {
-      if (need <= 0) return { type: 'free', tieAt: null };
-      return { type: 'lead', value: need, tieAt: onGrid ? D : null };
-    }
-    if (need > 0) return { type: 'impossible', tieAt: D === 0 ? 0 : null };
-    return { type: 'within', value: need === 0 ? 0 : -need, tieAt: onGrid ? -D : null };
-  }
-
-  /* 2戦目の並び order における選手 a の分析。
-     相手ごとの条件と、行全体の判定（sure/cond/tie/out）を返す。
-     行判定は、着順と整合し素点合計が一定になる素点の組をすべて考えたときに
-     起こり得る結果（通過・同点・敗退）の集合から決める。 */
-  function analyzeRow(p1, order, a, cfg) {
-    var pos = order.indexOf(a);
-    var rp = cfg.rankPts.map(function (v) { return Math.round(v * 1000); });
-    var opps = [];
-    order.forEach(function (b, r) {
-      if (b === a) return;
-      var D = (p1[b] + rp[r]) - (p1[a] + rp[pos]);
-      var cond = pairCondition(D, pos < r);
-      // 1着と4着の素点差がちょうど100点になる組は、素点合計の制約上存在しない
-      if (Math.abs(pos - r) === 3) {
-        if (cond.tieAt === UNIT) cond.tieAt = null;
-        if (cond.type === 'lead' && cond.value === UNIT) cond.value = 2 * UNIT;
-        if (cond.type === 'within' && cond.value === UNIT) cond.value = 0;
-      }
-      opps.push({ player: b, pos: r, D: D, cond: cond });
-    });
-    var flags = possibleOutcomes(pos, opps);
-    var status = flags.pass ? (flags.tie || flags.fail ? 'cond' : 'sure')
-      : (flags.tie ? 'tie' : 'out');
-    return { opps: opps, status: status, flags: flags };
-  }
-
-  /* 着順間の素点差 g[0..2]（1-2着, 2-3着, 3-4着の差、0以上の100点刻み）を、
-     しきい値の近傍だけに絞って全探索する。
-     素点合計が一定で各素点が100点刻みであるためには g0 + 2*g1 + 3*g2 が400の倍数である必要がある。 */
-  function possibleOutcomes(pos, opps) {
-    var th = opps.map(function (o) { return o.pos > pos ? o.D : -o.D; });
-    var bases = [0];
-    th.forEach(function (t) { bases.push(t); });
-    for (var i = 0; i < th.length; i++) {
-      for (var j = i + 1; j < th.length; j++) bases.push(Math.abs(th[i] - th[j]));
-    }
-    var set = {};
-    bases.forEach(function (b) {
-      var c = Math.floor(b / UNIT) * UNIT;
-      for (var k = -5; k <= 5; k++) {
-        var v = c + k * UNIT;
-        if (v >= 0) set[v] = true;
-      }
-    });
-    var cand = Object.keys(set).map(Number);
-    var flags = { pass: false, tie: false, fail: false };
-    var g = [0, 0, 0];
-    for (var x = 0; x < cand.length; x++) {
-      g[0] = cand[x];
-      for (var y = 0; y < cand.length; y++) {
-        g[1] = cand[y];
-        for (var z = 0; z < cand.length; z++) {
-          g[2] = cand[z];
-          if ((g[0] + 2 * g[1] + 3 * g[2]) % (4 * UNIT) !== 0) continue;
-          flags[outcomeForGaps(pos, opps, g)] = true;
-          if (flags.pass && flags.tie && flags.fail) return flags;
-        }
-      }
-    }
-    return flags;
-  }
-
-  function outcomeForGaps(pos, opps, g) {
-    var above = 0, equal = 0;
-    for (var i = 0; i < opps.length; i++) {
-      var o = opps[i], diff = 0, r;
-      if (o.pos > pos) { for (r = pos; r < o.pos; r++) diff += g[r]; }
-      else { for (r = o.pos; r < pos; r++) diff -= g[r]; }
-      if (diff < o.D) above++; else if (diff === o.D) equal++;
-    }
-    return outcomeOf(above, equal);
-  }
-
-  return {
-    UNIT: UNIT, permutations: permutations, autoRanks: autoRanks, isPermutation: isPermutation,
-    gamePoints: gamePoints, provisionalTotals: provisionalTotals, judge: judge, outcomeOf: outcomeOf,
-    pairCondition: pairCondition, analyzeRow: analyzeRow, outcomeForGaps: outcomeForGaps
-  };
+  return { pointsPerRank: pointsPerRank, outcome: outcome, conditions: conditions };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;
 </script>
 
 <script>
 (function () {
-  var STORE = 'mahjong-condition-v1';
-  var RANK_LABEL = ['1着', '2着', '3着', '4着'];
-  var STATUS = { sure: '通過確定', cond: '条件付き', tie: '同点次第', out: '敗退確定' };
+  var STORE = 'mahjong-condition-v2';
+  var RANK = ['1着', '2着', '3着', '4着'];
+  var MARK = { pass: '○', tie: '△', fail: '×' };
+  var ALL = { pass: '他家の着順に関係なく通過', tie: '他家の着順に関係なく同点', fail: '通過不可' };
   var state = {
     names: ['A', 'B', 'C', 'D'],
-    scores: [40000, 35000, 25000, 20000],
-    manual: false,
     ranks: [0, 1, 2, 3],
-    cfg: { base: 30000, rankPts: [30, 10, -10, -30], prov: [10, 5, -5, -10] },
+    cfg: { rankPts: [30, 10, -10, -30], prov: [10, 5, -5, -10] },
     selected: 0
   };
   try {
     var saved = JSON.parse(localStorage.getItem(STORE));
-    if (saved && saved.cfg && saved.scores) state = saved;
+    var ok = function (v, n) { return Array.isArray(v) && v.length === 4 && v.every(function (x) { return typeof x === n; }); };
+    if (saved && saved.cfg && ok(saved.names, 'string') && ok(saved.cfg.rankPts, 'number') && ok(saved.cfg.prov, 'number') &&
+        ok(saved.ranks, 'number') && saved.ranks.slice().sort().join() === '0,1,2,3' && saved.selected >= 0 && saved.selected <= 3) state = saved;
   } catch (e) { /* 保存がなくても動く */ }
   function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {} }
 
@@ -300,155 +154,78 @@ if (typeof module !== 'undefined') module.exports = Calc;
     });
   }
   function name(i) { return esc(state.names[i] || '選手' + (i + 1)); }
-  function fmtPt(p) { return (p > 0 ? '+' : p < 0 ? '−' : '±') + (Math.abs(p) / 1000).toFixed(1); }
-  function fmtScore(v) { return v.toLocaleString('ja-JP') + '点'; }
+  function fmt(p) { return (p > 0 ? '+' : p < 0 ? '−' : '±') + Math.abs(p); }
   function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
 
   function buildInputs() {
-    var h = '<div class="head">名前</div><div class="head">素点</div><div class="head">着順</div>';
+    var h = '<div class="head">名前</div><div class="head">1戦目</div><div class="head pt">ポイント</div>';
     for (var i = 0; i < 4; i++) {
       h += '<input type="text" data-k="name" data-i="' + i + '" value="' + esc(state.names[i]) + '" aria-label="名前' + (i + 1) + '">' +
-        '<input type="number" step="100" inputmode="numeric" data-k="score" data-i="' + i + '" value="' + state.scores[i] + '" aria-label="素点' + (i + 1) + '">' +
-        '<select data-k="rank" data-i="' + i + '" aria-label="着順' + (i + 1) + '">' +
-        RANK_LABEL.map(function (l, r) { return '<option value="' + r + '">' + l + '</option>'; }).join('') + '</select>';
+        '<select data-k="rank" data-i="' + i + '" aria-label="1戦目の着順' + (i + 1) + '">' +
+        RANK.map(function (l, r) { return '<option value="' + r + '">' + l + '</option>'; }).join('') + '</select>' +
+        '<div class="pt" id="pt' + i + '"></div>';
     }
     $('players').innerHTML = h;
-    $('manualRank').checked = state.manual;
 
-    var s = '<div></div>' + RANK_LABEL.map(function (l) { return '<div class="head">' + l + '</div>'; }).join('');
-    s += '<div>順位点</div>' + state.cfg.rankPts.map(function (v, r) {
-      return '<input type="number" step="1" data-k="rp" data-i="' + r + '" value="' + v + '" aria-label="順位点' + RANK_LABEL[r] + '">';
-    }).join('');
-    s += '<div>仮の素点分</div>' + state.cfg.prov.map(function (v, r) {
-      return '<input type="number" step="1" data-k="prov" data-i="' + r + '" value="' + v + '" aria-label="仮の素点分' + RANK_LABEL[r] + '">';
-    }).join('');
-    s += '<div>持ち点</div><input type="number" step="1000" data-k="base" value="' + state.cfg.base + '" aria-label="持ち点">';
+    var s = '<div></div>' + RANK.map(function (l) { return '<div class="head">' + l + '</div>'; }).join('');
+    [['rankPts', '順位点'], ['prov', '素点分']].forEach(function (row) {
+      s += '<div>' + row[1] + '</div>' + state.cfg[row[0]].map(function (v, r) {
+        return '<input type="number" step="1" data-k="' + row[0] + '" data-i="' + r + '" value="' + v + '" aria-label="' + row[1] + RANK[r] + '">';
+      }).join('');
+    });
+    s += '<div>1戦の合計</div>' + RANK.map(function (l, r) { return '<div class="total pt" id="tot' + r + '"></div>'; }).join('');
     $('settings').innerHTML = s;
   }
 
   function onInput(e) {
     var t = e.target, k = t.dataset.k, i = Number(t.dataset.i);
+    // 入力欄は input、選択欄は change だけで処理する（フォーカスが外れた時の再描画でボタンのクリックが失われるのを防ぐ）
+    if ((t.tagName === 'SELECT') !== (e.type === 'change')) return;
     if (k === 'name') state.names[i] = t.value;
-    else if (k === 'score') state.scores[i] = num(t.value);
-    else if (k === 'rank') state.ranks[i] = Number(t.value);
-    else if (k === 'rp') state.cfg.rankPts[i] = num(t.value);
-    else if (k === 'prov') state.cfg.prov[i] = num(t.value);
-    else if (k === 'base') state.cfg.base = num(t.value);
-    else if (t.id === 'manualRank') {
-      state.manual = t.checked;
-      if (state.manual) state.ranks = Calc.autoRanks(state.scores);
-    } else return;
+    else if (k === 'rank') {
+      // 着順は重複させず、選んだ着順を持っていた選手と入れ替える
+      var r = Number(t.value), j = state.ranks.indexOf(r);
+      if (j !== i) { state.ranks[j] = state.ranks[i]; state.ranks[i] = r; }
+    }
+    else if (k === 'rankPts' || k === 'prov') state.cfg[k][i] = num(t.value);
+    else return;
     save();
     render();
   }
 
   function render() {
-    var msgs = [];
-    var ranks = state.manual ? state.ranks : Calc.autoRanks(state.scores);
+    var pts = Calc.pointsPerRank(state.cfg);
     var selects = document.querySelectorAll('select[data-k=rank]');
-    for (var i = 0; i < 4; i++) { selects[i].value = ranks[i]; selects[i].disabled = !state.manual; }
-
-    var sum = state.scores.reduce(function (a, b) { return a + b; }, 0);
-    if (sum !== state.cfg.base * 4) {
-      msgs.push('素点の合計が ' + fmtScore(sum) + ' です（' + fmtScore(state.cfg.base * 4) + ' になるはずです。差 ' + fmtScore(sum - state.cfg.base * 4) + '）。');
-    }
-    if (state.scores.some(function (s) { return s % 100 !== 0; })) msgs.push('素点は100点単位で入力してください。');
-    var okRanks = Calc.isPermutation(ranks);
-    if (!okRanks) msgs.push('着順が重複しています。1着〜4着を1人ずつ指定してください。');
-    else if (state.manual) {
-      for (var a = 0; a < 4; a++) for (var b = 0; b < 4; b++) {
-        if (ranks[a] < ranks[b] && state.scores[a] < state.scores[b]) {
-          msgs.push('着順と素点の大小が逆になっている箇所があります。'); a = b = 4;
-        }
-      }
-    }
-    $('msg').innerHTML = msgs.map(esc).join('<br>');
-    if (!okRanks) {
-      $('standing').innerHTML = $('overview').innerHTML = $('conditions').innerHTML = $('tabs').innerHTML = '';
-      return;
-    }
-
-    var p1 = Calc.gamePoints(state.scores, ranks, state.cfg);
-    renderStanding(ranks, p1);
-    renderTabs();
-    renderConditions(p1);
-    renderOverview(p1);
-  }
-
-  function renderStanding(ranks, p1) {
-    var order = [0, 1, 2, 3].sort(function (a, b) { return p1[b] - p1[a] || a - b; });
-    var h = '<tr><th>順位</th><th>名前</th><th>1戦目</th><th class="num">素点</th><th class="num">ポイント</th></tr>';
-    order.forEach(function (p, k) {
-      var place = order.filter(function (q) { return p1[q] > p1[p]; }).length + 1;
-      h += '<tr><td>' + place + '</td><td>' + name(p) + '</td><td>' + RANK_LABEL[ranks[p]] + '</td><td class="num">' +
-        fmtScore(state.scores[p]) + '</td><td class="num">' + fmtPt(p1[p]) + '</td></tr>';
-    });
-    $('standing').innerHTML = h;
-  }
-
-  function renderTabs() {
-    var h = '';
     for (var i = 0; i < 4; i++) {
-      h += '<button type="button" data-p="' + i + '" aria-pressed="' + (state.selected === i) + '">' + name(i) + '</button>';
+      selects[i].value = state.ranks[i];
+      $('pt' + i).textContent = fmt(pts[state.ranks[i]]);
+      $('tot' + i).textContent = fmt(pts[i]);
     }
-    $('tabs').innerHTML = h;
-  }
 
-  function condText(c) {
-    var sub = '';
-    if (c.type === 'free') return '<span class="ok">無条件</span>';
-    if (c.type === 'impossible') {
-      return '<span class="ng">不可能</span>' + (c.tieAt === 0 ? '<span class="sub">素点同点なら合計同点</span>' : '');
+    var a = state.selected, tabs = '';
+    for (i = 0; i < 4; i++) {
+      tabs += '<button type="button" data-p="' + i + '" aria-pressed="' + (a === i) + '">' + name(i) + '</button>';
     }
-    if (c.tieAt !== null) sub = '<span class="sub">ちょうど' + fmtScore(c.tieAt) + '差で同点</span>';
-    if (c.type === 'lead') return fmtScore(c.value) + '差以上つけて上' + sub;
-    return (c.value === 0 ? '素点同点のみ' : fmtScore(c.value) + '差以内の下') + sub;
-  }
+    $('tabs').innerHTML = tabs;
 
-  function renderConditions(p1) {
-    var a = state.selected, perms = Calc.permutations(), h = '';
-    for (var pos = 0; pos < 4; pos++) {
-      var rows = perms.filter(function (o) { return o[pos] === a; });
-      var analyses = rows.map(function (o) { return Calc.analyzeRow(p1, o, a, state.cfg); });
-      var kinds = {};
-      analyses.forEach(function (r) { kinds[r.status] = true; });
-      var summary = Object.keys(STATUS).filter(function (k) { return kinds[k]; })
-        .map(function (k) { return '<span class="badge ' + k + '">' + STATUS[k] + '</span>'; }).join(' ');
-      h += '<h3>' + name(a) + ' が2戦目 ' + RANK_LABEL[pos] + ' の場合　' + summary + '</h3>';
-      h += '<div class="scroll"><table><tr><th>2戦目の並び（1着→4着）</th>';
-      var others = [0, 1, 2, 3].filter(function (p) { return p !== a; });
-      others.forEach(function (p) { h += '<th>対 ' + name(p) + '</th>'; });
-      h += '<th>判定</th></tr>';
-      rows.forEach(function (o, k) {
-        var r = analyses[k];
-        h += '<tr><td>' + o.map(function (p) {
-          return p === a ? '<span class="me">' + name(p) + '</span>' : name(p);
-        }).join(' → ') + '</td>';
-        others.forEach(function (p) {
-          var opp = r.opps.filter(function (x) { return x.player === p; })[0];
-          h += '<td>' + condText(opp.cond) + '</td>';
-        });
-        h += '<td><span class="badge ' + r.status + '">' + STATUS[r.status] + '</span></td></tr>';
+    var others = [0, 1, 2, 3].filter(function (p) { return p !== a; });
+    var h = '';
+    for (var r = 0; r < 4; r++) {
+      var rows = Calc.conditions(state.ranks, a, r, state.cfg);
+      var same = rows.every(function (x) { return x.result === rows[0].result; });
+      h += '<div class="block"><h3>' + name(a) + ' が2戦目 ' + RANK[r];
+      if (same) {
+        h += ' <span class="badge ' + rows[0].result + '">' + ALL[rows[0].result] + '</span></h3></div>';
+        continue;
+      }
+      h += '</h3><table><tr>' + others.map(function (p) { return '<th>' + name(p) + '</th>'; }).join('') + '<th>結果</th></tr>';
+      rows.forEach(function (x) {
+        h += '<tr>' + others.map(function (p) { return '<td>' + RANK[x.ranks2[p]] + '</td>'; }).join('') +
+          '<td class="res ' + x.result + '">' + MARK[x.result] + '</td></tr>';
       });
       h += '</table></div>';
     }
-    $('conditions').innerHTML = h;
-  }
-
-  function renderOverview(p1) {
-    var h = '<tr>' + RANK_LABEL.map(function (l) { return '<th>2戦目' + l + '</th>'; }).join('');
-    for (var i = 0; i < 4; i++) h += '<th class="num">' + name(i) + ' 合計</th>';
-    h += '</tr>';
-    Calc.permutations().forEach(function (o) {
-      var t = Calc.provisionalTotals(p1, o, state.cfg), res = Calc.judge(t);
-      h += '<tr>' + o.map(function (p) { return '<td>' + name(p) + '</td>'; }).join('');
-      for (var i = 0; i < 4; i++) {
-        var cls = res[i] === 'pass' ? ' pass' : res[i] === 'tie' ? ' tiecell' : '';
-        h += '<td class="num' + cls + '">' + fmtPt(t[i]) + '</td>';
-      }
-      h += '</tr>';
-    });
-    $('overview').innerHTML = h;
+    $('result').innerHTML = h;
   }
 
   buildInputs();

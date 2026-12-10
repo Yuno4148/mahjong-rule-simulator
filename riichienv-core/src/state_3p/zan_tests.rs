@@ -109,11 +109,18 @@ fn missing_or_illegal_action_is_an_error_without_change() {
 
 #[test]
 fn nagashi_without_values_stops_the_game() {
-    // 流しの値がないプリセットで、流しが起きた対局は、エラーで止まる（設計書 7.2）。
+    // 流しの項目に値がない設定で、流しが起きた対局は、エラーで止まる（設計書 7.2）。
     let mut stopped = 0;
+    let undecided = SanmaRule {
+        nagashi_dealer_renchan: None,
+        nagashi_honba_increases: None,
+        nagashi_takes_sticks: None,
+        nagashi_tenpai_payments: None,
+        nagashi_adds_honba: None,
+        ..SanmaRule::default_zan()
+    };
     for seed in 0..60u64 {
-        let mut st =
-            GameState3P::new_sanma(5, true, Some(seed), 0, SanmaRule::default_zan()).unwrap();
+        let mut st = GameState3P::new_sanma(5, true, Some(seed), 0, undecided.clone()).unwrap();
         let mut rs = seed | 1;
         let mut n = 0;
         while !st.is_done && n < 100_000 {
@@ -989,4 +996,13 @@ fn pon_leaving_only_kuikae_tiles_in_open_waits_is_not_offered() {
     );
     let st = kuikae_only_scene(true);
     assert!(!has(&st, 1, ActionType::Pon));
+}
+
+#[test]
+fn zan_preset_plays_through_nagashi() {
+    // 流しの扱いはプリセットの値（いまの本体の流し満貫と同じ扱い。利用者の指示「ほかのルールに準拠で一旦」）。
+    // 流しが起きても、対局は止まらない。
+    for seed in 0..30u64 {
+        play_random(seed, SanmaRule::default_zan());
+    }
 }

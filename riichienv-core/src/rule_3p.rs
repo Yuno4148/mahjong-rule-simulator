@@ -465,11 +465,14 @@ impl SanmaRule {
             declare_tenpai: true,
             tenpai_shape: TenpaiShape::ExcludeSelfUsed,
             nagashi: Nagashi::Yakuman,
-            nagashi_dealer_renchan: None,
-            nagashi_honba_increases: None,
-            nagashi_takes_sticks: None,
-            nagashi_tenpai_payments: None,
-            nagashi_adds_honba: None,
+            // 流しのアガリとしての扱いは、利用者の指示（2026-12-10「ほかのルールに準拠で一旦」）で、いまの本体
+            // （天鳳・雀魂の設定）の流し満貫と同じ扱いにする：アガリとしない（連荘は親のテンパイだけで決まる）、
+            // 流局として積み棒が増える、供託は場に残る、テンパイ料の受け渡しはしない、点数に積み棒の分を足さない。
+            nagashi_dealer_renchan: Some(false),
+            nagashi_honba_increases: Some(true),
+            nagashi_takes_sticks: Some(false),
+            nagashi_tenpai_payments: Some(false),
+            nagashi_adds_honba: Some(false),
             bust: Bust::ZeroOrBelow,
             west_round: false,
             all_last_dealer: AllLastDealer::Choose,
@@ -1008,8 +1011,13 @@ mod tests {
         for (i, &r) in han_to_row.iter().enumerate() {
             assert_eq!(table[i], rows[r], "{} 翻", i + 1);
         }
-        // 流しのアガリとしての扱いは、決まっていない。値を入れれば使える。
-        assert!(z.nagashi_terms().is_err());
+        // 流しのアガリとしての扱いは、いまの本体の流し満貫と同じ（利用者の指示「ほかのルールに準拠で一旦」）。
+        assert_eq!(z.nagashi_terms(), Ok([false, true, false, false, false]));
+        let undecided = SanmaRule {
+            nagashi_dealer_renchan: None,
+            ..z.clone()
+        };
+        assert!(undecided.nagashi_terms().is_err());
         let decided = SanmaRule {
             nagashi_dealer_renchan: Some(true),
             nagashi_honba_increases: Some(true),

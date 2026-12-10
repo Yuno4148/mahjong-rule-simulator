@@ -9,7 +9,10 @@ def test_presets_and_game_rule():
     zan = SanmaRule.preset("zan")
     assert SanmaRule.preset_names() == ["zan"]
     assert zan.starting_score == 50000 and zan.wall == WallKind.Zan
-    assert zan.nagashi_dealer_renchan is None  # 流しの扱いは決まっていない
+    # 流しの扱いは、いまの本体の流し満貫と同じ（利用者の指示「ほかのルールに準拠で一旦」）
+    assert zan.nagashi_dealer_renchan is False and zan.nagashi_honba_increases is True
+    assert zan.nagashi_takes_sticks is False and zan.nagashi_tenpai_payments is False
+    assert zan.nagashi_adds_honba is False
     assert zan.chip_end_third[7] is None  # ルール表の空欄
     now = SanmaRule.from_game_rule(GameRule.preset("mjsoul"))
     assert now.wall == WallKind.Current and now.is_kokushi_musou_13machi_double

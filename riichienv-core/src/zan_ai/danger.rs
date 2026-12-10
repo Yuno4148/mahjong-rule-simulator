@@ -104,7 +104,8 @@ pub fn open_riichi_combos(
                             shapes[1] = true;
                         } else if w == s || w == s + 2 {
                             // 端の牌で待つ：12で3、89で7を待つ形は辺張、それ以外は両面。
-                            let penchan = (w == s + 2 && s.is_multiple_of(9)) || (w == s && s % 9 == 6);
+                            let penchan =
+                                (w == s + 2 && s.is_multiple_of(9)) || (w == s && s % 9 == 6);
                             if penchan {
                                 shapes[2] = true;
                             } else {
@@ -132,6 +133,59 @@ pub fn open_riichi_combos(
 /// トークンに入れる値（待ちの種類ごとに最大の値で割る）。
 pub fn normalized(c: &Combos) -> [f32; SHAPES] {
     std::array::from_fn(|i| c[i] as f32 / MAX[i] as f32)
+}
+
+/// 観測からの、いまの危険度（席の番号順。自分の所は0）。オープンリーチの相手は、見えている待ちによる値。
+pub fn current(
+    obs: &crate::observation_3p::Observation3P,
+    rule: &crate::rule_3p::SanmaRule,
+) -> [[Combos; TILE_MAX]; 3] {
+    let me = obs.player_id as usize;
+    let seen = crate::zan_ai::view::seen_counts(obs);
+    let mut s34 = [0u8; TILE_MAX];
+    s34.copy_from_slice(&seen[..TILE_MAX]);
+    let n = unseen(&s34);
+    let mut out = [[[0u8; SHAPES]; TILE_MAX]; 3];
+    for (t, o) in out.iter_mut().enumerate() {
+        if t == me {
+            continue;
+        }
+        let g = genbutsu_of(obs, t);
+        *o = if !obs.open_hands[t].is_empty() {
+            let hand: Vec<u8> = obs.open_hands[t].iter().map(|&x| x as u8).collect();
+            let waits = crate::zan_eval::waits(&hand, &obs.melds[t], rule);
+            open_riichi_combos(&hand, &obs.melds[t], &waits, &g)
+        } else {
+            combo_counts(&n, &g)
+        };
+    }
+    out
+}
+
+/// 観測の、席 `t` に対する現物。
+pub fn genbutsu_of(obs: &crate::observation_3p::Observation3P, t: usize) -> [bool; TILE_MAX] {
+    let mut g = [false; TILE_MAX];
+    if let Some(row) = obs.genbutsu.get(t) {
+        for (k, &v) in row.iter().enumerate().take(TILE_MAX) {
+            g[k] = v;
+        }
+    }
+    g
+}
+
+/// 自分の待ちの見え方：全員に見えている牌だけで n を数え、自分に対する現物で数えたコンボ数。
+pub fn own_visibility(obs: &crate::observation_3p::Observation3P) -> [Combos; TILE_MAX] {
+    let me = obs.player_id as usize;
+    let mut seen = crate::zan_ai::view::seen_counts(obs);
+    for &t in &obs.hands[me] {
+        let k = (t / 4) as usize;
+        if k < seen.len() {
+            seen[k] = seen[k].saturating_sub(1);
+        }
+    }
+    let mut s34 = [0u8; TILE_MAX];
+    s34.copy_from_slice(&seen[..TILE_MAX]);
+    combo_counts(&unseen(&s34), &genbutsu_of(obs, me))
 }
 
 #[cfg(test)]

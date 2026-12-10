@@ -67,6 +67,15 @@ pub(crate) fn play_random(seed: u64, rule: SanmaRule) -> GameState3P {
         }
     }
     assert_eq!(st.zan.chips.iter().sum::<i32>(), 0, "seed {} chips", seed);
+    // チップの内訳の和が、合計と同じ。
+    for q in 0..3 {
+        assert_eq!(
+            st.zan.chips[q],
+            st.zan.chips_bonus[q] + st.zan.chips_tobi[q] + st.zan.chips_settle[q],
+            "seed {} chips breakdown",
+            seed
+        );
+    }
     st
 }
 
@@ -1048,4 +1057,28 @@ fn preset_nagashi_is_settled_like_the_engines_nagashi_mangan() {
     assert_eq!(w.chips, [-5, 10, -5]);
     assert_eq!(scores(&st), vec![30_000, 82_000, 37_000]);
     assert_eq!((st.oya, st.honba, st.riichi_sticks), (0, 2, 1));
+}
+
+#[test]
+fn discard_records_danger_and_genbutsu() {
+    // 対局AIの入力（設計書 3.3・6.1）：捨て牌ごとに、切られた時点の危険度を記録する。現物は、その席が捨てた牌、
+    // リーチの後に通った牌、最後の打牌の後に通った牌（次にツモるまで）。
+    let mut a = Alloc::new();
+    let mut h0 = a.take("1m9m1p9p1s9s1z2z3z4z5z6z2p");
+    let x = a.kind(13); // 5筒
+    h0.push(x);
+    let (h1, h2) = idle_hands(&mut a);
+    let draws = a.take("6z3z3z");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], draws, dead);
+    discard(&mut st, 0, x);
+    pass_all(&mut st);
+    let d = &st.zan.river[0];
+    assert_eq!((d.seat, d.tile, d.order), (0, x, 0));
+    assert_eq!(d.danger[0], [0; 5], "切った本人の所は0");
+    assert!(d.danger[1][0] > 0, "5筒は、席1に両面で当たりうる");
+    // 5筒は、席0の現物（捨てた）で、席1・2にとっては通った牌（席1はツモしたので消え、席2はまだ残る）。
+    assert!(st.zan_genbutsu(0)[13]);
+    assert!(!st.zan_genbutsu(1)[13]);
+    assert!(st.zan_genbutsu(2)[13]);
 }

@@ -13,7 +13,7 @@ use super::{GameState3P, NP};
 use crate::action::{Action, ActionType, Phase};
 use crate::rule_3p::{Bust, DoubleRonRenchan, YakuTable, tile_to_mjai};
 use crate::state_3p::wall::{SHIRO_POCCHI, is_flower};
-use crate::types::{Meld, MeldType, WinResult};
+use crate::types::{Meld, MeldType, TILE_MAX, WinResult};
 use crate::yaku::{ID_IPPATSU, ID_KOKUSHI};
 use crate::zan_eval::{self, ID_NAGASHI_YAKUMAN, ID_TEZUMARI, ZanContext, ZanWin};
 
@@ -52,6 +52,23 @@ pub struct ZanWinRecord {
     pub points: [i32; NP],
     /// このアガリでのチップの増減（席ごと）。
     pub chips: [i32; NP],
+}
+
+/// 捨て牌1枚の記録（対局AIの入力。docs/sanma_zan_ai_design.md 3.3・6.1）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ZanDiscard {
+    pub seat: u8,
+    pub tile: u8,
+    /// 局の中で何枚目の捨て牌か（0から）。
+    pub order: u16,
+    pub tsumogiri: bool,
+    /// リーチの宣言牌か。
+    pub riichi_declaration: bool,
+    /// 他家にポン・カンされたか。
+    pub called: bool,
+    /// 切られた時点で全員に見えていた牌と、その時点の現物・スジで数えた、各席（席の番号順）に当たりえたコンボ数
+    /// （両面・嵌張・辺張・シャンポン・単騎）。切った本人の所は0。
+    pub danger: [[u8; 5]; NP],
 }
 
 /// ザンルールの局と半荘の状態。
@@ -96,6 +113,18 @@ pub struct ZanRound {
     pub final_ranks: Option<[u8; NP]>,
     /// 起親の席と、最初の場風（半荘の最初の局で決まる）。
     pub start: Option<(u8, u8)>,
+    /// この局の捨て牌の記録。
+    pub river: Vec<ZanDiscard>,
+    /// 各席に対する現物のうち、局の終わりまで続くもの（その席が捨てた牌、その席のリーチの後に通った牌）。牌の種類のビット。
+    pub genbutsu_keep: [u64; NP],
+    /// 各席に対する現物のうち、その席の最後の打牌の後に通った牌（その席が次にツモるか、ポン・カンするまで）。
+    pub genbutsu_temp: [u64; NP],
+    /// 半荘のチップの内訳：祝儀（アガリと流し）、飛び賞、精算。合計は `chips`。
+    pub chips_bonus: [i32; NP],
+    pub chips_tobi: [i32; NP],
+    pub chips_settle: [i32; NP],
+    /// 白ポッチのアガリ牌を選ぶ場面で、見せた裏ドラ表示牌。
+    pub ura_shown: Vec<u8>,
 }
 
 impl ZanRound {
@@ -116,6 +145,10 @@ impl ZanRound {
         self.nagashi.clear();
         self.gainers = [false; NP];
         self.pending_honba = 0;
+        self.river.clear();
+        self.genbutsu_keep = [0; NP];
+        self.genbutsu_temp = [0; NP];
+        self.ura_shown.clear();
     }
 }
 
@@ -405,7 +438,7 @@ impl GameState3P {
 
     /// リーチの宣言牌として選べる牌。ふつうの打牌が手詰まりでなければ、オープンリーチの人の待ちの牌は
     /// 宣言牌にできない（リーチを選ぶことで手詰まりに入れない。監査の指摘）。
-    fn allowed_riichi_discards(&self, pid: u8, open: bool) -> Vec<u8> {
+    pub fn allowed_riichi_discards(&self, pid: u8, open: bool) -> Vec<u8> {
         let cands = self.riichi_discards(pid, open);
         let (_, normal_tezumari) =
             self.restrict_open_waits(pid, self.discard_candidates(pid, None));
@@ -420,7 +453,7 @@ impl GameState3P {
     }
 
     /// ポンの直後の打牌の候補（食い換えを禁じる設定なら、ポンした種類を除く。除くと何も残らなければ、除かない）。
-    fn after_pon_candidates(&self, pid: u8) -> Vec<u8> {
+    pub fn after_pon_candidates(&self, pid: u8) -> Vec<u8> {
         let k = self.zan.after_pon.filter(|_| self.sanma.kuikae_forbidden);
         let cands = self.discard_candidates(pid, k);
         if cands.is_empty() {
@@ -789,6 +822,7 @@ impl GameState3P {
         self.zan.after_pon = None;
         self.zan.same_turn_furiten[pid as usize] = false;
         self.zan.has_drawn[pid as usize] = true;
+        self.zan.genbutsu_temp[pid as usize] = 0;
         self.needs_tsumo = false;
         self.phase = Phase::WaitAct;
         self.active_players = vec![pid];
@@ -858,6 +892,7 @@ impl GameState3P {
             if waits.len() == 1 {
                 return self.zan_pocchi_win(pid, waits[0] * 4);
             }
+            self.zan.ura_shown = self.ura_indicators();
             self.zan.stage = ZanStage::Pocchi { waits };
             return;
         }
@@ -868,6 +903,7 @@ impl GameState3P {
 
     fn zan_pocchi_win(&mut self, pid: u8, tile: u8) {
         self.zan.stage = ZanStage::Play;
+        self.zan.ura_shown.clear();
         let h = self.hand_without(pid, SHIRO_POCCHI);
         let r = self.tsumo_eval(pid, tile, &h);
         if !r.is_win {
@@ -916,6 +952,7 @@ impl GameState3P {
         if !tsumogiri {
             self.last_tedashis[pid as usize] = Some(tile);
         }
+        self.zan_record_discard(pid, tile, tsumogiri, declaring);
         self.zan.tezumari_discard = tezumari;
         self.zan.houtei_discard = self.wall.drawable_count == 0;
         self.zan.after_pon = None;
@@ -931,6 +968,79 @@ impl GameState3P {
             ("tsumogiri", Value::Bool(tsumogiri)),
         ]);
         self.zan_open_responses(pid, tile, RonKind::Discard);
+    }
+
+    /// 全員に見えている牌の枚数（34種類）：捨て牌（鳴かれた牌は副露の側で数える）、副露、ドラ表示牌、
+    /// オープンリーチで見せている手牌。
+    pub fn zan_visible_all(&self) -> [u8; TILE_MAX] {
+        let mut seen = [0u8; TILE_MAX];
+        let mut add = |t: u8| {
+            if (t as usize) < TILE_MAX * 4 {
+                seen[(t / 4) as usize] += 1;
+            }
+        };
+        for d in &self.zan.river {
+            if !d.called {
+                add(d.tile);
+            }
+        }
+        for p in &self.players {
+            for m in &p.melds {
+                for &t in &m.tiles {
+                    add(t);
+                }
+            }
+        }
+        for &t in &self.wall.dora_indicators {
+            add(t);
+        }
+        for (i, p) in self.players.iter().enumerate() {
+            if self.zan.open_riichi[i] {
+                for &t in &p.hand {
+                    add(t);
+                }
+            }
+        }
+        seen
+    }
+
+    /// 席 `seat` に対する現物（34種類）。
+    pub fn zan_genbutsu(&self, seat: usize) -> [bool; TILE_MAX] {
+        let bits = self.zan.genbutsu_keep[seat] | self.zan.genbutsu_temp[seat];
+        std::array::from_fn(|k| bits >> k & 1 == 1)
+    }
+
+    /// 打牌を記録する。危険度は、切られる直前に全員に見えていた牌と、その時点の現物で数える。そのあと、現物を更新する。
+    fn zan_record_discard(&mut self, pid: u8, tile: u8, tsumogiri: bool, declaring: bool) {
+        let n = crate::zan_ai::danger::unseen(&self.zan_visible_all());
+        let k = (tile / 4) as usize;
+        let mut danger = [[0u8; 5]; NP];
+        for (t, d) in danger.iter_mut().enumerate() {
+            if t != pid as usize && k < TILE_MAX {
+                *d = crate::zan_ai::danger::combo_counts(&n, &self.zan_genbutsu(t))[k];
+            }
+        }
+        self.zan.river.push(ZanDiscard {
+            seat: pid,
+            tile,
+            order: self.zan.river.len() as u16,
+            tsumogiri,
+            riichi_declaration: declaring,
+            called: false,
+            danger,
+        });
+        if k < TILE_MAX {
+            self.zan.genbutsu_keep[pid as usize] |= 1 << k;
+            for t in 0..NP {
+                if t == pid as usize {
+                    continue;
+                }
+                if self.players[t].riichi_declared {
+                    self.zan.genbutsu_keep[t] |= 1 << k;
+                }
+                self.zan.genbutsu_temp[t] |= 1 << k;
+            }
+        }
     }
 
     /// 他家の応える場面に入る。誰も応えられなければ、そのまま進む。
@@ -1096,6 +1206,10 @@ impl GameState3P {
         self.players[from as usize].nagashi_eligible = false;
         self.zan.calls_happened = true;
         self.zan.same_turn_furiten[q as usize] = false; // 取牌（読み：ポンも取牌）
+        self.zan.genbutsu_temp[q as usize] = 0;
+        if let Some(last) = self.zan.river.last_mut() {
+            last.called = true;
+        }
         self.zan_clear_ippatsu();
         let cons: Vec<Value> = a
             .consume_tiles
@@ -1328,6 +1442,7 @@ impl GameState3P {
                 self.players[q].score += pts[q];
                 self.players[q].score_delta += pts[q];
                 self.zan.chips[q] += chips[q];
+                self.zan.chips_bonus[q] += chips[q];
             }
             self.zan.gainers[w as usize] = true;
             let mut yaku = r.yaku.clone();
@@ -1504,6 +1619,7 @@ impl GameState3P {
                 for q in 0..NP {
                     deltas[q] += pts[q];
                     self.zan.chips[q] += chips[q];
+                    self.zan.chips_bonus[q] += chips[q];
                 }
                 self.zan.gainers[w as usize] = true;
                 self.zan.wins.push(ZanWinRecord {
@@ -1649,7 +1765,9 @@ impl GameState3P {
                 for &b in &busted {
                     for &r in &receivers {
                         self.zan.chips[b] -= each;
+                        self.zan.chips_tobi[b] -= each;
                         self.zan.chips[r] += each;
+                        self.zan.chips_tobi[r] += each;
                     }
                 }
             }
@@ -1720,8 +1838,11 @@ impl GameState3P {
         match (second, third) {
             (Ok(s), Ok(t)) => {
                 self.zan.chips[ranks[1] as usize] += s;
+                self.zan.chips_settle[ranks[1] as usize] += s;
                 self.zan.chips[ranks[2] as usize] += t;
+                self.zan.chips_settle[ranks[2] as usize] += t;
                 self.zan.chips[ranks[0] as usize] -= s + t;
+                self.zan.chips_settle[ranks[0] as usize] -= s + t;
             }
             (Err(e), _) | (_, Err(e)) => {
                 self.last_error = Some(e);

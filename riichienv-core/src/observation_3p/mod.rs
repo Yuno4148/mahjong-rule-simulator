@@ -65,6 +65,41 @@ pub struct Observation3P {
     /// ザンルール：局の中の場面（"play"・"pocchi"・"declare"・"all_last"）。
     #[serde(default)]
     pub zan_stage: String,
+    /// ザンルール：起親の席。
+    #[serde(default)]
+    pub start_oya: u8,
+    /// ザンルール：ツモれる山の残り枚数。
+    #[serde(default)]
+    pub wall_remaining: u8,
+    /// ザンルール：この局のカンの回数。
+    #[serde(default)]
+    pub kan_count: u8,
+    /// ザンルール：補充の牌の残り（8枚から、華牌とカンで引いた分を引く）。
+    #[serde(default)]
+    pub replacement_left: u8,
+    /// ザンルール：各席の一発の権利。
+    #[serde(default)]
+    pub ippatsu: [bool; 3],
+    /// ザンルール：各席がダブル立直か。
+    #[serde(default)]
+    pub double_riichi: [bool; 3],
+    /// ザンルール：捨て牌の並び。1枚ごとに21個の値：席、牌の番号、局の中の何枚目か、ツモ切りか、リーチ宣言牌か、
+    /// 鳴かれたか、切られた時点で各席（席の番号順）に当たりえたコンボ数（両面・嵌張・辺張・シャンポン・単騎 × 3席）。
+    #[serde(default)]
+    pub river_zan: Vec<Vec<i32>>,
+    /// ザンルール：各席（席の番号順）に対する、いまの現物（34種類）。
+    #[serde(default)]
+    pub genbutsu: Vec<Vec<bool>>,
+    /// ザンルール：半荘のチップの内訳（祝儀、飛び賞、精算）。
+    #[serde(default)]
+    pub chips_bonus: [i32; 3],
+    #[serde(default)]
+    pub chips_tobi: [i32; 3],
+    #[serde(default)]
+    pub chips_settle: [i32; 3],
+    /// ザンルール：白ポッチのアガリ牌を選ぶ場面で、見せた裏ドラ表示牌（それ以外の場面は空）。
+    #[serde(default)]
+    pub ura_shown: Vec<u32>,
 }
 
 fn undeclared() -> [i8; 3] {
@@ -132,6 +167,18 @@ impl Observation3P {
             open_hands: Default::default(),
             declared: [-1; 3],
             zan_stage: String::new(),
+            start_oya: 0,
+            wall_remaining: 0,
+            kan_count: 0,
+            replacement_left: 0,
+            ippatsu: [false; 3],
+            double_riichi: [false; 3],
+            river_zan: Vec::new(),
+            genbutsu: Vec::new(),
+            chips_bonus: [0; 3],
+            chips_tobi: [0; 3],
+            chips_settle: [0; 3],
+            ura_shown: Vec::new(),
         }
     }
 

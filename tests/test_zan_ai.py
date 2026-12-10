@@ -6,7 +6,6 @@ from collections import Counter
 import numpy as np
 
 from riichienv import SanmaRule
-
 from riichienv.zan_ai.play import Decision, gae
 from riichienv.zan_ai.stats import _wins
 from riichienv.zan_ai.train import main

@@ -813,6 +813,7 @@ impl RiichiEnv {
         let out = pyo3::types::PyList::empty(py);
         for w in &s.zan.wins {
             let d = pyo3::types::PyDict::new(py);
+            d.set_item("round", w.round)?;
             d.set_item("winner", w.winner)?;
             d.set_item("loser", w.loser)?;
             d.set_item(

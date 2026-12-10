@@ -182,6 +182,13 @@ fn round_token(st: &GameState3P, obs: &Observation3P, scene: usize) -> Vec<f32> 
     t.push(obs.honba as f32 / 5.0);
     t.push(obs.riichi_sticks as f32 / 4.0);
     t.push((total - idx) as f32 / 6.0);
+    // 各者の残りの親番（いまの局を含む。連荘は数えない）。
+    let so = st.zan.start.map_or(0, |(o, _)| o) as usize;
+    for k in 0..3 {
+        let s = (me + k) % 3;
+        let turns = (idx..total).filter(|r| (so + r) % 3 == s).count();
+        t.push(turns as f32 / 2.0);
+    }
     flag(&mut t, obs.renchan);
     flag(&mut t, idx + 1 == total);
     let (draws, haitei) = remaining_draws(st);
@@ -453,14 +460,16 @@ fn hand_values(
                 Some(v) => {
                     flag(&mut t, v.tsumo.win);
                     t.push(v.tsumo.han as f32 / 13.0);
-                    t.push(v.tsumo.from.iter().sum::<i32>() as f32 / WIN_UNIT);
+                    // ツモの払い：下家から、上家から。
+                    t.push(v.tsumo.from[(me + 1) % 3] as f32 / WIN_UNIT);
+                    t.push(v.tsumo.from[(me + 2) % 3] as f32 / WIN_UNIT);
                     flag(&mut t, v.tsumo.yakuman);
                     flag(&mut t, v.ron.win);
                     t.push(v.ron.han as f32 / 13.0);
                     t.push(v.ron.from.iter().copied().max().unwrap_or(0) as f32 / WIN_UNIT);
                     flag(&mut t, v.ron.yakuman);
                 }
-                None => t.extend([0.0; 8]),
+                None => t.extend([0.0; 9]),
             }
         }
         match pos {
@@ -514,6 +523,14 @@ fn hand_token(
             / 8.0,
     );
     flag(&mut t, tiles.contains(&SHIRO_POCCHI));
+    // 白ポッチ：まだ見えていないか、リーチ中なら1回引くごとに白ポッチを引く確率（1 ÷ N）。
+    let pocchi_unseen = !crate::zan_ai::view::pocchi_seen(obs);
+    flag(&mut t, pocchi_unseen);
+    t.push(if pocchi_unseen && obs.riichi_declared[me] && total > 0 {
+        1.0 / total as f32
+    } else {
+        0.0
+    });
     t.push(hand::flowers_in_hand(&tiles) as f32 / 4.0);
     t.push((hand::shanten(&tiles) as f32 + 1.0) / 7.0);
     flag(
@@ -549,13 +566,20 @@ fn hand_token(
     if scene == 0 {
         t.extend(std::iter::repeat_n(0.0, values_len));
     } else {
-        t.extend(hand_values(st, obs, &tiles, &obs.melds[me], n, total));
+        // 白ポッチの場面は、白ポッチを除いた手（テンパイの手）の値。
+        let mut h = tiles.clone();
+        if scene == 3
+            && let Some(i) = h.iter().position(|&x| x == SHIRO_POCCHI)
+        {
+            h.remove(i);
+        }
+        t.extend(hand_values(st, obs, &h, &obs.melds[me], n, total));
     }
     t
 }
 
 fn hand_values_len() -> usize {
-    1 + KINDS + 1 + 1 + KINDS + 1 + 1 + 1 + 1 + 1 + KINDS * (1 + 24 + 5) + 1
+    1 + KINDS + 1 + 1 + KINDS + 1 + 1 + 1 + 1 + 1 + KINDS * (1 + 27 + 5) + 1
 }
 
 fn remove_tiles(hand: &[u8], tiles: &[u8]) -> Vec<u8> {
@@ -709,13 +733,30 @@ fn cand_token(
             t.push(w.han as f32 / 13.0);
             let dealer = me == obs.oya as usize;
             let (ron, ko, oya_pay) = crate::zan_eval::table_points(&st.sanma, w.han, dealer);
-            let pts = if c.kind == CandKind::Ron {
-                ron + obs.honba as i32 * st.sanma.honba_ron
+            // 払い：下家から、上家から。ロンは放銃者の所だけ。
+            let mut from = [0i32; 3];
+            if c.kind == CandKind::Ron {
+                let discarder = match &st.pending_kan {
+                    Some((d, _)) => Some(*d),
+                    None => st.last_discard.map(|(d, _)| d),
+                };
+                if let Some(d) = discarder {
+                    from[d as usize] = ron + obs.honba as i32 * st.sanma.honba_ron;
+                }
             } else {
-                let other_dealer_pay = if dealer { ko } else { oya_pay };
-                ko + other_dealer_pay + 2 * obs.honba as i32 * st.sanma.honba_tsumo_each
-            };
-            t.push(pts as f32 / WIN_UNIT);
+                for (q, f) in from.iter_mut().enumerate() {
+                    if q != me {
+                        let base = if !dealer && q == obs.oya as usize {
+                            oya_pay
+                        } else {
+                            ko
+                        };
+                        *f = base + obs.honba as i32 * st.sanma.honba_tsumo_each;
+                    }
+                }
+            }
+            t.push(from[(me + 1) % 3] as f32 / WIN_UNIT);
+            t.push(from[(me + 2) % 3] as f32 / WIN_UNIT);
             flag(&mut t, w.yakuman);
             let win_kind = match c.kind {
                 CandKind::Tsumo => obs.drawn_tile.map(|d| d / 4),
@@ -736,13 +777,11 @@ fn cand_token(
                 0.0
             };
             t.push(ura / 4.0);
-            flag(
-                &mut t,
-                w.yaku.iter().any(|&(id, _)| id == crate::yaku::ID_IPPATSU),
-            );
+            // 一発の祝儀は、一発の巡目なら役満でも付く（本体の精算と同じ）。
+            flag(&mut t, obs.ippatsu[me]);
             flag(&mut t, c.kind == CandKind::PocchiWin);
         }
-        _ => t.extend([0.0; 7]),
+        _ => t.extend([0.0; 8]),
     }
     // 切る牌の危険度（相手2人）、切る牌がない印、切った後の手に残る安牌の枚数（相手ごと）。
     match cut {
@@ -815,11 +854,12 @@ pub fn dims() -> [usize; 7] {
     // 持ち点、着順3、チップ、親か、自風3、リーチ、オープン、ダブル、一発、門前、副露数、捨て牌数、残りツモ、華牌、宣言3、
     // 見せた手、点差12、精算の帯13。
     let player = 1 + 3 + 1 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + KINDS + 12 + 13;
-    let round = 3 * 5 + 3 + 1 + 3 + 2 + 6 + 3 + 2 + 1 + 1 + 1 + 1 + 3 + 3 + 1 + 1 + 1 + 1 + 1 + 6;
+    let round =
+        3 * 5 + 3 + 1 + 3 + 2 + 6 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 3 + 1 + 1 + 1 + 1 + 1 + 6;
     let discard = 3 + KINDS + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 * SHAPES;
     let meld = 3 + 4 + KINDS + KINDS + 3 + 1;
     let kind = KINDS + 3 + 1 + 1 + 2 * SHAPES + SHAPES + 4;
-    let hand = KINDS + KINDS + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + hand_values_len();
-    let cand = CAND_KINDS + KINDS + KINDS + hand_values_len() + 7 + 2 * SHAPES + 1 + 2;
+    let hand = KINDS + KINDS + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + hand_values_len();
+    let cand = CAND_KINDS + KINDS + KINDS + hand_values_len() + 8 + 2 * SHAPES + 1 + 2;
     [round, player, discard, meld, kind, hand, cand]
 }

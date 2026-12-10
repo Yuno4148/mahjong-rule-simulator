@@ -41,11 +41,14 @@ NAMES = {
 }
 
 
+NAGASHI = 60  # 流し（役の番号）
+
+
 def _wins(s: Counter, wins: list[dict], pid: int, rule: SanmaRule) -> None:
+    deal_in_rounds = {w["round"] for w in wins if w["loser"] == pid}
+    s["deal_in"] += len(deal_in_rounds)  # ダブロンでも、1局に1回
     for w in wins:
-        if w["loser"] == pid:
-            s["deal_in"] += 1
-        if w["winner"] != pid:
+        if w["winner"] != pid or NAGASHI in w["yaku"]:
             continue
         s["win"] += 1
         payers = 1 if w["loser"] is not None else 2

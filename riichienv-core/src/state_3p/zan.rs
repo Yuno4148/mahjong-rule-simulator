@@ -34,6 +34,8 @@ pub enum ZanStage {
 /// 1つのアガリ（流しを含む）の記録。チップと成績に使う。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ZanWinRecord {
+    /// 半荘の何局目か（0から）。
+    pub round: u32,
     pub winner: u8,
     /// 放銃者（ツモと流しは None）。
     pub loser: Option<u8>,
@@ -131,6 +133,8 @@ pub struct ZanRound {
     pub hide_ura: bool,
     /// 応答を待っている打牌（席、牌の種類）。通ったら、ほかの席の現物に加える。
     pub pending_pass: Option<(u8, u8)>,
+    /// 半荘で始めた局の数。
+    pub rounds_started: u32,
     /// 半荘の流局ごとの、実際の形のテンパイ（リーチを含む。席の番号順）。宣言したテンパイは `draw_log`。
     pub tenpai_actual_log: Vec<Vec<bool>>,
 }
@@ -259,9 +263,17 @@ impl GameState3P {
 
     /// フリテンでないオープンリーチの人のアガリ牌の種類（席 `pid` から見た他家の分）。
     fn open_riichi_waits_against(&self, pid: u8) -> Vec<u8> {
+        self.open_riichi_waits_with(pid, false)
+    }
+
+    /// `with_pending` なら、宣言中のオープンリーチ（宣言牌が鳴かれれば成立する）も、成立したものとして数える。
+    fn open_riichi_waits_with(&self, pid: u8, with_pending: bool) -> Vec<u8> {
         let mut out = Vec::new();
         for q in 0..NP as u8 {
-            if q == pid || !self.zan.open_riichi[q as usize] {
+            let pending = with_pending
+                && self.zan.declaring_open
+                && self.riichi_pending_acceptance == Some(q);
+            if q == pid || !(self.zan.open_riichi[q as usize] || pending) {
                 continue;
             }
             let w = self.waits_of(q);
@@ -676,14 +688,21 @@ impl GameState3P {
         if cands.is_empty() {
             cands = pick(None);
         }
-        self.restrict_open_waits(q, cands).0
+        // ポンが成立すると、宣言中のオープンリーチも同時に成立するので、その待ちも数える。
+        let ow = self.open_riichi_waits_with(q, true);
+        let kept: Vec<u8> = cands
+            .iter()
+            .copied()
+            .filter(|&t| !ow.contains(&kind_of(t)))
+            .collect();
+        if kept.is_empty() { cands } else { kept }
     }
 
     /// ポンすると、直後の打牌が手詰まり（切れる牌がすべてオープンリーチの人の待ちの牌）になるか。そのポンは
     /// 選べない（自分から手詰まりに入れない。監査の指摘。ルール表11章・13章の手詰まりの読み）。
     /// ポンの後に華牌でない牌が1枚も残らないときも、切れる牌がないので、そのポンは選べない（監査の指摘）。
     fn pon_forces_tezumari(&self, q: u8, consumed: &[u8], kind: u8) -> bool {
-        let ow = self.open_riichi_waits_against(q);
+        let ow = self.open_riichi_waits_with(q, true);
         let mut hand = self.players[q as usize].hand.clone();
         for c in consumed {
             if let Some(i) = hand.iter().position(|x| x == c) {
@@ -1539,6 +1558,7 @@ impl GameState3P {
                 yaku.push((ID_TEZUMARI, 13));
             }
             let rec = ZanWinRecord {
+                round: self.zan.rounds_started.saturating_sub(1),
                 winner: w,
                 loser,
                 yaku: yaku.clone(),
@@ -1712,6 +1732,7 @@ impl GameState3P {
                 }
                 self.zan.gainers[w as usize] = true;
                 self.zan.wins.push(ZanWinRecord {
+                    round: self.zan.rounds_started.saturating_sub(1),
                     winner: w,
                     loser: None,
                     yaku: vec![(ID_NAGASHI_YAKUMAN, 13)],
@@ -1975,6 +1996,7 @@ impl GameState3P {
             p.reset_round();
         }
         self.zan.reset_round();
+        self.zan.rounds_started += 1;
         if self.zan.start.is_none() {
             self.zan.start = Some((oya, round_wind));
         }

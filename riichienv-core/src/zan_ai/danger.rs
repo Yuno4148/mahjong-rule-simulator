@@ -77,6 +77,13 @@ pub fn open_riichi_combos(
     genbutsu: &[bool; TILE_MAX],
 ) -> [Combos; TILE_MAX] {
     let mut out = [[0u8; SHAPES]; TILE_MAX];
+    // 待ちの牌のどれかが現物（自分で捨てた牌を含む）なら、フリテンで、待ちのどの牌でもロンされない。
+    if waits
+        .iter()
+        .any(|&w| (w as usize) < TILE_MAX && genbutsu[w as usize])
+    {
+        return out;
+    }
     let need = 4 - melds.len();
     let base: Vec<u8> = hand.iter().filter(|&&t| t < 136).map(|&t| t / 4).collect();
     for &w in waits {
@@ -243,6 +250,8 @@ mod tests {
         let mut g = [false; TILE_MAX];
         g[12] = true;
         let c = open_riichi_combos(&h2, &[], &[9, 12, 15], &g);
+        // 4筒が現物ならフリテンで、1・7筒も含めて、どの待ちの牌でもロンされない。
         assert_eq!(c[12], [0; SHAPES]);
+        assert_eq!(c[9], [0; SHAPES]);
     }
 }

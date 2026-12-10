@@ -48,8 +48,9 @@ zan() {  # zan <フォルダの名前> <この回の更新の回数> [設定 --�
   return "$CODE"
 }
 
-# MJ_JOB=zan のときは、ザンルールの対局AIを回す（既定は、四人打ちの redesign2）。
-if [ "${MJ_JOB:-}" = "zan" ]; then
+# MJ_ZAN=1 のときは、ザンルールの対局AIを回す（既定は、四人打ちの redesign2）。
+# （ノートブックは MJ_JOB を「走らせるスクリプトの道筋」に使うので、別の名前にする。）
+if [ "${MJ_ZAN:-}" = "1" ]; then
   zan zan1 1000000
   exit $?
 fi

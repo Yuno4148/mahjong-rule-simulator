@@ -71,8 +71,8 @@ class Runner:
             self.update = data["update"]
             self.games = data["games"]
             self.rng.setstate(data["rng"])
-        else:
-            (run / "config.json").write_text(cfg.to_json())
+        # コマンドで変えた設定も含めて、いま使う設定を書き残す。
+        (run / "config.json").write_text(cfg.to_json())
 
     def _new_net(self) -> ZanNet:
         c = self.cfg

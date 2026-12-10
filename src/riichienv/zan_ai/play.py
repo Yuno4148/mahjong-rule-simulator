@@ -146,6 +146,8 @@ def _act(t: Table, chosen: dict) -> None:
         return
     key = _key(t.env)
     if key != t.kyoku_key:
+        # 局が変わったら、2段の行動の予約（ポンがロンに負けた場合など）を捨てる。
+        t.pending.clear()
         t.kyoku_end_bonus.append(_bonus(t.env))
         t.kyoku += 1
         t.kyoku_key = key

@@ -27,7 +27,7 @@ class ZanConfig:
     # --- PPO ---
     seed: int = 0
     lr: float = 1e-4
-    batch_decisions: int = 16384  # この回に集める、最新の重みの席の判断の数
+    batch_decisions: int = 8192  # この回に集める、最新の重みの席の判断の数（入力は1判断あたり約65KB）
     epochs: int = 2
     minibatch: int = 1024
     clip: float = 0.2
@@ -48,7 +48,7 @@ class ZanConfig:
     eval_seed: int = 1_000_000_000_000
 
     # --- 保存 ---
-    save_every: int = 10
+    save_every: int = 1  # 毎回保存する（途中で止まっても、記録の行と重みの更新の番号がずれない）
     device: str = "auto"  # auto・cpu・cuda・mps
 
     def to_json(self) -> str:

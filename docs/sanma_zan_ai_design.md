@@ -263,7 +263,7 @@
 | 入力の計算（3章） | `riichienv-core/src/zan_ai/`（danger・view・hand・points・bonus・standing・tokens） |
 | Python との橋渡し | `RiichiEnv.zan_inputs(obs)`、`zan_chips()`、`zan_wins()`、`zan_tenpai_log()` |
 | モデル・学習・評価・記録 | `src/riichienv/zan_ai/`（config・model・play・train・stats・report） |
-| 回し方 | `python -m riichienv.zan_ai.train --run RUN --updates N`、`python -m riichienv.zan_ai.report --run RUN`。Colab は `MJ_JOB=zan` で `colab/job.sh` が回す |
+| 回し方 | `python -m riichienv.zan_ai.train --run RUN --updates N`、`python -m riichienv.zan_ai.report --run RUN`。Colab は `MJ_ZAN=1` で `colab/job.sh` が回す |
 
 実装の中で、作り手が決めたこと（4章・5章で「モデルを作る段で決める」としたもの）：
 - **半荘の進み具合と、精算の重み**：進み具合は、半荘の最初の局から数えた局の番号（場風と親から。連荘では変わらない）を、
@@ -273,3 +273,8 @@
 - **相手の混ぜ方**：各席は、確率 0.5 で最新の重み、それ以外は残した世代から1つ（1卓に1席は必ず最新）。世代は10回の
   更新ごとに残し、新しい20個を持つ。最初の世代は、学習を始める前の重み。
 - **評価**：10回の更新ごとに、いちばん新しい世代と、64の山で打ち比べる。打ち比べは、最も値の高い候補を選んで打つ。
+- **1回の更新**：最新の重みの席の判断を8,192集める（入力は1判断あたり約65KB）。毎回保存する。
+- **記録の数え方**：アガリ率に流しは含めない。放銃は、ダブロンでも1局に1回と数える。流局時のテンパイ率の「実際の形」は、
+  リーチしているか、待ちがある手。
+- **入力に入れないもの**：自分の手のフリテンの印は、自分の捨て牌によるフリテンだけ（同巡のフリテンは、ロンが選べなく
+  なることで表れる）。

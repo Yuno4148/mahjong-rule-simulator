@@ -1,0 +1,52 @@
+"""ザンルールの対局AI（docs/sanma_zan_ai_design.md）の試験。短時間で済む範囲だけ。"""
+
+import json
+
+import numpy as np
+
+from riichienv.zan_ai.play import Decision, gae
+from riichienv.zan_ai.train import main
+
+
+def _d(kyoku: int, vb: float, vs: float) -> Decision:
+    return Decision(inputs={}, choice=0, logp=0.0, values=(vb, vs), progress=0.0, kyoku=kyoku, bonus_before=0)
+
+
+def test_gae_cuts_the_bonus_stream_at_the_end_of_each_round():
+    # 局0に2つ、局1に1つの判断。祝儀の報酬は局0の2つ目に+1、精算は最後に+2。lam=1・価値0なら、
+    # 祝儀の有利さは局0の2つが1、局1は0（次の局の報酬を含めない）。精算の有利さは、どれも2。
+    ds = [_d(0, 0, 0), _d(0, 0, 0), _d(1, 0, 0)]
+    rr = [(0.0, 0.0, True, False), (1.0, 0.0, False, False), (0.0, 2.0, False, True)]
+    adv_b, adv_s, tb, ts = gae(ds, rr, 1.0)
+    assert np.allclose(adv_b, [1, 1, 0])
+    assert np.allclose(adv_s, [2, 2, 2])
+
+
+def test_a_tiny_run_trains_evaluates_and_resumes(tmp_path):
+    args = [
+        "--run",
+        str(tmp_path),
+        "--updates",
+        "1",
+        "--n_envs",
+        "1",
+        "--batch_decisions",
+        "30",
+        "--minibatch",
+        "32",
+        "--eval_every",
+        "1",
+        "--gen_every",
+        "1",
+        "--eval_walls",
+        "1",
+        "--device",
+        "cpu",
+    ]
+    main(args)
+    main(["--run", str(tmp_path), "--updates", "1", "--device", "cpu"])
+    rows = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text().splitlines()]
+    assert [r["update"] for r in rows] == [1, 2]
+    assert "chips" in rows[0] and "win" in rows[0]
+    ev = [json.loads(x) for x in (tmp_path / "eval.jsonl").read_text().splitlines()]
+    assert ev and "chips_per_new_seat" in ev[0]

@@ -33,9 +33,11 @@ pub fn flowers_in_hand(hand: &[u8]) -> u8 {
 /// 受け入れ：引けば向聴数が減る牌の種類（華牌は含めない）。
 pub fn ukeire(hand: &[u8]) -> Vec<u8> {
     let base = shanten(hand);
+    let own = counts(hand);
     let mut out = Vec::new();
-    for k in 0..TILE_MAX {
-        if is_absent_kind(k) {
+    for (k, &held) in own.iter().enumerate() {
+        // すでに4枚持っている種類は、引けない。
+        if is_absent_kind(k) || held >= 4 {
             continue;
         }
         let mut h = hand.to_vec();
@@ -155,6 +157,14 @@ mod tests {
         let h = tiles("23p567p234s555s99s");
         let w = waits(&h, &[], &r);
         assert!(is_good_shape(&h, &[], &w));
+    }
+
+    #[test]
+    fn ukeire_skips_kinds_held_four_times() {
+        // 4枚持っている種類を足すと5枚目になり、向聴数の計算が落ちていた（監査の指摘）。
+        let h = tiles("5555p123s456s789s1z");
+        let u = ukeire(&h);
+        assert!(!u.contains(&13));
     }
 
     #[test]

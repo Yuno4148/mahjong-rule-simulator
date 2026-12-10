@@ -177,7 +177,13 @@ pub fn genbutsu_of(obs: &crate::observation_3p::Observation3P, t: usize) -> [boo
 pub fn own_visibility(obs: &crate::observation_3p::Observation3P) -> [Combos; TILE_MAX] {
     let me = obs.player_id as usize;
     let mut seen = crate::zan_ai::view::seen_counts(obs);
-    for &t in &obs.hands[me] {
+    // 自分がオープンリーチなら、手牌は全員に見えているので引かない。
+    let own_hidden: &[u32] = if obs.open_hands[me].is_empty() {
+        &obs.hands[me]
+    } else {
+        &[]
+    };
+    for &t in own_hidden {
         let k = (t / 4) as usize;
         if k < seen.len() {
             seen[k] = seen[k].saturating_sub(1);

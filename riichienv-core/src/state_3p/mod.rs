@@ -353,6 +353,7 @@ impl GameState3P {
             obs.chips_tobi = self.zan.chips_tobi;
             obs.chips_settle = self.zan.chips_settle;
             obs.ura_shown = self.zan.ura_shown.iter().map(|&t| t as u32).collect();
+            obs.renchan = self.zan.renchan;
             obs.zan_stage = match self.zan.stage {
                 zan::ZanStage::Play => "play",
                 zan::ZanStage::Pocchi { .. } => "pocchi",

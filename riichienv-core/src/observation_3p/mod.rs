@@ -100,6 +100,9 @@ pub struct Observation3P {
     /// ザンルール：白ポッチのアガリ牌を選ぶ場面で、見せた裏ドラ表示牌（それ以外の場面は空）。
     #[serde(default)]
     pub ura_shown: Vec<u32>,
+    /// ザンルール：この局が連荘の局か。
+    #[serde(default)]
+    pub renchan: bool,
 }
 
 fn undeclared() -> [i8; 3] {
@@ -179,6 +182,7 @@ impl Observation3P {
             chips_tobi: [0; 3],
             chips_settle: [0; 3],
             ura_shown: Vec::new(),
+            renchan: false,
         }
     }
 

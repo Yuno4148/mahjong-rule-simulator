@@ -137,3 +137,49 @@ fn current_danger_uses_open_riichi_waits() {
     assert_eq!(d[1][13], [0; 5]);
     assert!(d[2][13][0] > 0, "席2は、コンボ数");
 }
+
+#[test]
+fn tokens_have_the_declared_dimensions_in_random_games() {
+    use crate::zan_ai::tokens::{build, dims};
+    use std::collections::HashMap;
+    let mut r = SanmaRule::default_zan();
+    r.nagashi_dealer_renchan = Some(false);
+    let d = dims();
+    let mut rs: u64 = 99;
+    let mut next = || {
+        rs ^= rs << 13;
+        rs ^= rs >> 7;
+        rs ^= rs << 17;
+        rs
+    };
+    for seed in 0..3u64 {
+        let mut st = GameState3P::new_sanma(5, true, Some(seed), 0, r.clone()).unwrap();
+        let mut steps = 0;
+        while !st.is_done && steps < 3000 {
+            steps += 1;
+            let mut acts = HashMap::new();
+            for pid in 0..3u8 {
+                let legal = st.zan_legal_actions(pid);
+                if legal.is_empty() {
+                    continue;
+                }
+                let o = st.get_observation(pid);
+                let inp = build(&st, &o, &legal);
+                assert_eq!(inp.round.len(), d[0]);
+                assert_eq!(inp.players.len(), 3 * d[1]);
+                assert_eq!(inp.discards.len(), inp.n_discards * d[2]);
+                assert_eq!(inp.melds.len(), inp.n_melds * d[3]);
+                assert_eq!(inp.kinds.len(), 35 * d[4]);
+                assert_eq!(inp.hand.len(), d[5]);
+                assert_eq!(inp.cands.len(), inp.candidates.len() * d[6]);
+                assert!(!inp.candidates.is_empty());
+                assert!(inp.round.iter().chain(&inp.cands).all(|v| v.is_finite()));
+                let c = &inp.candidates[(next() % inp.candidates.len() as u64) as usize];
+                acts.insert(pid, c.first.clone());
+            }
+            st.step(&acts);
+            assert_eq!(st.last_error, None);
+            // 2段の行動の2つ目は、同じ席が続けて打牌する（乱数の打ち手は、選べる打牌から選ぶ）。
+        }
+    }
+}

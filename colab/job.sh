@@ -37,6 +37,23 @@ cycle() {  # cycle <フォルダの名前> <更新の回数（合計）> [設定
   return "$CODE"
 }
 
+zan() {  # zan <フォルダの名前> <この回の更新の回数> [設定 --名前 値 ...]
+  # ザンルール（三人打ち）の対局AI（docs/sanma_zan_ai_design.md。riichienv/zan_ai）。続きから回る。
+  local NAME="$1" UPDATES="$2"
+  shift 2
+  python -m riichienv.zan_ai.train --run "$MJ_BASE/runs/$NAME" --updates "$UPDATES" "$@" \
+    2>&1 | tee -a "$MJ_BASE/status/zan_$NAME.log"
+  local CODE="${PIPESTATUS[0]}"
+  echo "$NAME の終了コード：$CODE"
+  return "$CODE"
+}
+
+# MJ_JOB=zan のときは、ザンルールの対局AIを回す（既定は、四人打ちの redesign2）。
+if [ "${MJ_JOB:-}" = "zan" ]; then
+  zan zan1 1000000
+  exit $?
+fi
+
 # 更新の回数は「合計がこの数になるまで」。上限を置かないので、届かない大きな数を渡す。
 cycle redesign2 1000000 --boot-east 200 --boot-half 200 --max-memory-gb 0 --learn-eval-every 100
 exit $?

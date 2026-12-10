@@ -79,6 +79,9 @@ macro_rules! apply_and_log {
     };
 }
 
+/// 流局ごとの、宣言したテンパイと実際の形のテンパイ。
+type TenpaiLogs = (Vec<Vec<bool>>, Vec<Vec<bool>>);
+
 #[pyclass(module = "riichienv._riichienv", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct RiichiEnv {
@@ -788,6 +791,56 @@ impl RiichiEnv {
         }
     }
 
+    /// ザンルールの半荘のチップの内訳：{"total", "bonus", "tobi", "settle"}（席の番号順）。
+    pub fn zan_chips<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err("ZAN games only"));
+        };
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("total", s.zan.chips.to_vec())?;
+        d.set_item("bonus", s.zan.chips_bonus.to_vec())?;
+        d.set_item("tobi", s.zan.chips_tobi.to_vec())?;
+        d.set_item("settle", s.zan.chips_settle.to_vec())?;
+        Ok(d.unbind().into())
+    }
+
+    /// ザンルールの半荘のアガリ（流しを含む）の記録。1つごとに dict：winner、loser（ツモ・流しは None）、yaku
+    /// （役の番号の並び）、han、yakuman、tezumari、ippatsu、ura、pocchi、flowers、points、chips。
+    pub fn zan_wins<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err("ZAN games only"));
+        };
+        let out = pyo3::types::PyList::empty(py);
+        for w in &s.zan.wins {
+            let d = pyo3::types::PyDict::new(py);
+            d.set_item("winner", w.winner)?;
+            d.set_item("loser", w.loser)?;
+            d.set_item(
+                "yaku",
+                w.yaku.iter().map(|&(id, _)| id).collect::<Vec<u32>>(),
+            )?;
+            d.set_item("han", w.han)?;
+            d.set_item("yakuman", w.yakuman)?;
+            d.set_item("tezumari", w.tezumari)?;
+            d.set_item("ippatsu", w.ippatsu)?;
+            d.set_item("ura", w.ura)?;
+            d.set_item("pocchi", w.pocchi)?;
+            d.set_item("flowers", w.flowers)?;
+            d.set_item("points", w.points.to_vec())?;
+            d.set_item("chips", w.chips.to_vec())?;
+            out.append(d)?;
+        }
+        Ok(out.unbind().into())
+    }
+
+    /// ザンルールの半荘の流局ごとの、宣言したテンパイと実際の形のテンパイ（席の番号順）。
+    pub fn zan_tenpai_log(&self) -> PyResult<TenpaiLogs> {
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err("ZAN games only"));
+        };
+        Ok((s.draw_log.clone(), s.zan.tenpai_actual_log.clone()))
+    }
+
     /// 三人打ちの設定（三人打ちの対局だけ）。
     #[getter]
     pub fn get_sanma_rule(&self) -> Option<riichienv_core::rule_3p::SanmaRule> {
@@ -881,6 +934,58 @@ impl RiichiEnv {
                 .into_pyobject(py)
                 .map(|o| o.unbind().into()),
         }
+    }
+
+    /// ザンルールの対局AIの入力（docs/sanma_zan_ai_design.md 3章）。`obs` はこの対局が `player_id` の席に出した、
+    /// いまの観測。トークンは little-endian の float32 の bytes：`round`（1つ）、`players`（3つ）、`discards`
+    /// （`n_discards` 個）、`melds`（`n_melds` 個）、`kinds`（35個）、`hand`（1つ）、`cands`（`n_cands` 個）。
+    /// `candidates` は（種類、本体に渡す行動、そのあとに切る牌か None）の並び。`progress` は半荘の進み具合（0〜1）、
+    /// `scene` は場面、`dims` は各トークンの幅。
+    pub fn zan_inputs<'py>(
+        &self,
+        py: Python<'py>,
+        obs: riichienv_core::observation_3p::Observation3P,
+    ) -> PyResult<Py<PyAny>> {
+        use riichienv_core::zan_ai::tokens;
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "zan_inputs supports ZAN three-player games only",
+            ));
+        };
+        if !s.is_zan() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "zan_inputs supports ZAN three-player games only",
+            ));
+        }
+        let legal = s.zan_legal_actions(obs.player_id);
+        let inp = tokens::build(s, &obs, &legal);
+        let bytes = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("round", pyo3::types::PyBytes::new(py, &bytes(&inp.round)))?;
+        d.set_item(
+            "players",
+            pyo3::types::PyBytes::new(py, &bytes(&inp.players)),
+        )?;
+        d.set_item(
+            "discards",
+            pyo3::types::PyBytes::new(py, &bytes(&inp.discards)),
+        )?;
+        d.set_item("n_discards", inp.n_discards)?;
+        d.set_item("melds", pyo3::types::PyBytes::new(py, &bytes(&inp.melds)))?;
+        d.set_item("n_melds", inp.n_melds)?;
+        d.set_item("kinds", pyo3::types::PyBytes::new(py, &bytes(&inp.kinds)))?;
+        d.set_item("hand", pyo3::types::PyBytes::new(py, &bytes(&inp.hand)))?;
+        d.set_item("cands", pyo3::types::PyBytes::new(py, &bytes(&inp.cands)))?;
+        d.set_item("n_cands", inp.candidates.len())?;
+        let cands = pyo3::types::PyList::empty(py);
+        for c in &inp.candidates {
+            cands.append((c.kind as u8, c.first.clone(), c.second))?;
+        }
+        d.set_item("candidates", cands)?;
+        d.set_item("progress", inp.progress)?;
+        d.set_item("scene", inp.scene)?;
+        d.set_item("dims", tokens::dims().to_vec())?;
+        Ok(d.unbind().into())
     }
 
     /// Phase-1 AI tokens for an observation this game gave to a player.

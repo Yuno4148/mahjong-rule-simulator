@@ -420,7 +420,7 @@ impl SanmaRule {
         }
     }
 
-    /// ザンルール（docs/sanma_zan_rules.md）。流しの5つの項目は、値を持たない（ルール表15章で保留）。
+    /// ザンルール（docs/sanma_zan_rules.md）。流しの5つの項目は、仮の値（いまの本体の流し満貫と同じ扱い。ルール表15章）。
     pub fn default_zan() -> Self {
         Self {
             kuikae_forbidden: true,

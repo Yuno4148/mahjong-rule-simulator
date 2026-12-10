@@ -6,7 +6,7 @@ use super::GameState3P;
 use crate::action::{Action, ActionType};
 use crate::rule_3p::SanmaRule;
 
-/// 流しの5項目に値を渡したザンルール（流しは保留のため、試験が値を渡す。設計書 7.2）。
+/// 流しの5項目に、プリセットと違う値も渡せるザンルール（どの値の組み合わせでも動くことを確かめる。設計書 7.2）。
 pub(crate) fn zan_rule(nagashi: [bool; 5]) -> SanmaRule {
     let mut r = SanmaRule::default_zan();
     r.nagashi_dealer_renchan = Some(nagashi[0]);
@@ -1005,4 +1005,47 @@ fn zan_preset_plays_through_nagashi() {
     for seed in 0..30u64 {
         play_random(seed, SanmaRule::default_zan());
     }
+}
+
+#[test]
+fn preset_nagashi_is_settled_like_the_engines_nagashi_mangan() {
+    // プリセットの流しの扱い（ルール表15章の当面の扱い）：子の流しはツモアガリの役満の点数（親20,000・子12,000）と
+    // 役満祝儀5枚オール。積み棒の分は足さず、供託は場に残り、テンパイ料はない。連荘は親のテンパイの宣言で決まり、
+    // 積み棒は増える。
+    let mut a = Alloc::new();
+    let h0 = a.take("123p456p789p11s23s9m");
+    let h1 = a.take("99m234p567p345s68s");
+    let h2 = a.take(OTHER1);
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], vec![], dead);
+    st.sanma = SanmaRule::default_zan();
+    st.honba = 1;
+    st.riichi_sticks = 1;
+    st.players[2].score -= 1000;
+    st.players[1].discards = a.take("1z");
+    st.players[1].nagashi_eligible = true;
+    let nine_m = st.players[0]
+        .hand
+        .iter()
+        .copied()
+        .find(|t| t / 4 == 8)
+        .unwrap();
+    discard(&mut st, 0, nine_m);
+    assert_eq!(st.zan.stage, ZanStage::Declare);
+    act(
+        &mut st,
+        0,
+        Action::new(ActionType::DeclareTenpai, None, vec![], Some(0)),
+    );
+    act(
+        &mut st,
+        1,
+        Action::new(ActionType::DeclareNoten, None, vec![], Some(1)),
+    );
+    let w = st.zan.wins.last().unwrap();
+    assert_eq!(w.winner, 1);
+    assert_eq!(w.points, [-20_000, 32_000, -12_000]);
+    assert_eq!(w.chips, [-5, 10, -5]);
+    assert_eq!(scores(&st), vec![30_000, 82_000, 37_000]);
+    assert_eq!((st.oya, st.honba, st.riichi_sticks), (0, 2, 1));
 }

@@ -8,7 +8,7 @@ from riichienv import ActionType, RiichiEnv, SanmaRule, WallKind
 
 
 def zan_rule() -> SanmaRule:
-    # 流しの扱いは決まっていない（ルール表15章）。試験が値を渡す（設計書 7.2）。
+    # 流しの項目に、プリセットと違う値を渡す（どの値の組み合わせでも動くことを確かめる。設計書 7.2）。
     return SanmaRule(
         preset="zan",
         nagashi_dealer_renchan=False,

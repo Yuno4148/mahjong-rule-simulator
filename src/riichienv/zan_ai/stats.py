@@ -48,9 +48,11 @@ def _wins(s: Counter, wins: list[dict], pid: int, rule: SanmaRule) -> None:
     deal_in_rounds = {w["round"] for w in wins if w["loser"] == pid}
     s["deal_in"] += len(deal_in_rounds)  # ダブロンでも、1局に1回
     for w in wins:
-        if w["winner"] != pid or NAGASHI in w["yaku"]:
+        if w["winner"] != pid:
             continue
-        s["win"] += 1
+        nagashi = NAGASHI in w["yaku"]
+        if not nagashi:  # 流しはアガリ率に入れない（役満祝儀は数える）
+            s["win"] += 1
         payers = 1 if w["loser"] is not None else 2
         if w["ippatsu"]:
             s["ippatsu_n"] += 1
@@ -63,7 +65,7 @@ def _wins(s: Counter, wins: list[dict], pid: int, rule: SanmaRule) -> None:
         if w["yakuman"]:
             s["yakuman_n"] += 1
             s["yakuman_chips"] += rule.chip_yakuman_ron if payers == 1 else rule.chip_yakuman_tsumo_each * 2
-        if w["flowers"] == 4:
+        if w["flowers"] == 4 and not nagashi:  # 流しには華牌4枚の祝儀は付かない
             s["flowers4_n"] += 1
             s["flowers4_chips"] += rule.chip_four_flowers_ron if payers == 1 else rule.chip_four_flowers_tsumo_each * 2
 

@@ -1,10 +1,14 @@
 """ザンルールの対局AI（docs/sanma_zan_ai_design.md）の試験。短時間で済む範囲だけ。"""
 
 import json
+from collections import Counter
 
 import numpy as np
 
+from riichienv import SanmaRule
+
 from riichienv.zan_ai.play import Decision, gae
+from riichienv.zan_ai.stats import _wins
 from riichienv.zan_ai.train import main
 
 
@@ -50,3 +54,47 @@ def test_a_tiny_run_trains_evaluates_and_resumes(tmp_path):
     assert "chips" in rows[0] and "win" in rows[0]
     ev = [json.loads(x) for x in (tmp_path / "eval.jsonl").read_text().splitlines()]
     assert ev and "chips_per_new_seat" in ev[0]
+
+
+def test_stats_count_nagashi_yakuman_but_not_as_a_win():
+
+    s = Counter()
+    rule = SanmaRule.preset("zan")
+    nagashi = {
+        "round": 0,
+        "winner": 0,
+        "loser": None,
+        "yaku": [60],
+        "yakuman": True,
+        "ippatsu": False,
+        "ura": 0,
+        "pocchi": False,
+        "flowers": 4,
+    }
+    double_ron = [
+        {
+            "round": 1,
+            "winner": 1,
+            "loser": 0,
+            "yaku": [1],
+            "yakuman": False,
+            "ippatsu": False,
+            "ura": 0,
+            "pocchi": False,
+            "flowers": 0,
+        },
+        {
+            "round": 1,
+            "winner": 2,
+            "loser": 0,
+            "yaku": [1],
+            "yakuman": False,
+            "ippatsu": False,
+            "ura": 0,
+            "pocchi": False,
+            "flowers": 0,
+        },
+    ]
+    _wins(s, [nagashi, *double_ron], 0, rule)
+    assert s["win"] == 0 and s["yakuman_n"] == 1 and s["flowers4_n"] == 0
+    assert s["deal_in"] == 1

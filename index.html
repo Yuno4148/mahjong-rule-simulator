@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>麻雀 条件計算ツール</title>
+<style>
+  :root {
+    --bg: #f6f7f5; --panel: #ffffff; --text: #1c2321; --muted: #5f6b67; --line: #d9dedb;
+    --accent: #1f6f54;
+    --pass: #1f6f54; --pass-bg: #dff2e8;
+    --tie: #8a5a00; --tie-bg: #fdf0cf;
+    --fail: #9b2c2c; --fail-bg: #fbe3e3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141917; --panel: #1d2421; --text: #e6ebe8; --muted: #9aa7a2; --line: #33403b;
+      --accent: #6fcfa8;
+      --pass: #7fdcb4; --pass-bg: #1d3a2e;
+      --tie: #f0c765; --tie-bg: #3d3113;
+      --fail: #f29a9a; --fail-bg: #452020;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif;
+    font-size: 15px; line-height: 1.6;
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  p.lead { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+  input, select {
+    font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 8px; width: 100%; min-width: 0;
+  }
+  input[type=number] { text-align: right; }
+  .players { display: grid; grid-template-columns: 1fr 6em 5em; gap: 6px 8px; align-items: center; }
+  .settings { display: grid; grid-template-columns: 6em repeat(4, 1fr); gap: 6px 8px; align-items: center; margin-top: 10px; }
+  .head { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .settings .head, .settings .total { text-align: center; }
+  .pt { text-align: right; font-variant-numeric: tabular-nums; }
+  details { margin-top: 12px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .tabs button {
+    font: inherit; padding: 6px 16px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); cursor: pointer;
+  }
+  .tabs button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 700; }
+  .block { border-top: 1px solid var(--line); padding: 10px 0; }
+  .block:first-child { border-top: 0; padding-top: 0; }
+  .block h3 { font-size: 15px; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .badge { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; }
+  .pass { background: var(--pass-bg); color: var(--pass); }
+  .tie { background: var(--tie-bg); color: var(--tie); }
+  .fail { background: var(--fail-bg); color: var(--fail); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: center; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.res { font-weight: 700; }
+  .note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>麻雀 条件計算ツール</h1>
+  <p class="lead">2戦合計の上位2名が通過。自分の2戦目の着順ごとに、他家が何着なら通過できるかを表示します。</p>
+
+  <section>
+    <h2>1戦目の着順</h2>
+    <div class="players" id="players"></div>
+    <details>
+      <summary>ポイント設定</summary>
+      <div class="settings" id="settings"></div>
+    </details>
+  </section>
+
+  <section>
+    <h2>2戦目の通過条件</h2>
+    <div class="tabs" id="tabs"></div>
+    <div id="result"></div>
+    <p class="note">○ 通過　△ 通過ライン上の同点（同点時の規定は未確認）　× 敗退</p>
+  </section>
+</main>
+
+<script id="calc">
+/* 計算部分（表示から独立）。1戦のポイントは着順だけで決まる固定値。 */
+var Calc = (function () {
+  // 着順ごとの1戦のポイント（順位点＋素点分）
+  function pointsPerRank(cfg) {
+    return cfg.rankPts.map(function (v, r) { return v + cfg.prov[r]; });
+  }
+
+  // pass=通過 / tie=通過ライン（2位と3位の境目）上の同点 / fail=敗退
+  function outcome(totals, a) {
+    var above = 0, equal = 0;
+    totals.forEach(function (t, i) {
+      if (i === a) return;
+      if (t > totals[a]) above++; else if (t === totals[a]) equal++;
+    });
+    if (above >= 2) return 'fail';
+    if (above + equal <= 1) return 'pass';
+    return 'tie';
+  }
+
+  /* 選手 a が2戦目 myRank 着のとき、他家3人の着順の並び6通りとその結果。
+     ranks1[選手] = 1戦目の着順(0..3)。戻り値の各要素 { ranks2: [選手ごとの2戦目着順], result } */
+  function conditions(ranks1, a, myRank, cfg) {
+    var pts = pointsPerRank(cfg);
+    var others = [0, 1, 2, 3].filter(function (p) { return p !== a; });
+    var rest = [0, 1, 2, 3].filter(function (r) { return r !== myRank; });
+    var orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    return orders.map(function (o) {
+      var ranks2 = [];
+      ranks2[a] = myRank;
+      others.forEach(function (p, k) { ranks2[p] = rest[o[k]]; });
+      var totals = ranks2.map(function (r, p) { return Math.round((pts[ranks1[p]] + pts[r]) * 1000) / 1000; }); // 小数設定でも同点を正しく判定する
+      return { ranks2: ranks2, totals: totals, result: outcome(totals, a) };
+    });
+  }
+
+  return { pointsPerRank: pointsPerRank, outcome: outcome, conditions: conditions };
+})();
+if (typeof module !== 'undefined') module.exports = Calc;
+</script>
+
+<script>
+(function () {
+  var STORE = 'mahjong-condition-v2';
+  var RANK = ['1着', '2着', '3着', '4着'];
+  var MARK = { pass: '○', tie: '△', fail: '×' };
+  var ALL = { pass: '他家の着順に関係なく通過', tie: '他家の着順に関係なく同点', fail: '通過不可' };
+  var state = {
+    names: ['A', 'B', 'C', 'D'],
+    ranks: [0, 1, 2, 3],
+    cfg: { rankPts: [30, 10, -10, -30], prov: [10, 5, -5, -10] },
+    selected: 0
+  };
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE));
+    var ok = function (v, n) { return Array.isArray(v) && v.length === 4 && v.every(function (x) { return typeof x === n; }); };
+    if (saved && saved.cfg && ok(saved.names, 'string') && ok(saved.cfg.rankPts, 'number') && ok(saved.cfg.prov, 'number') &&
+        ok(saved.ranks, 'number') && saved.ranks.slice().sort().join() === '0,1,2,3' && saved.selected >= 0 && saved.selected <= 3) state = saved;
+  } catch (e) { /* 保存がなくても動く */ }
+  function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {} }
+
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function name(i) { return esc(state.names[i] || '選手' + (i + 1)); }
+  function fmt(p) { return (p > 0 ? '+' : p < 0 ? '−' : '±') + Math.abs(p); }
+  function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+
+  function buildInputs() {
+    var h = '<div class="head">名前</div><div class="head">1戦目</div><div class="head pt">ポイント</div>';
+    for (var i = 0; i < 4; i++) {
+      h += '<input type="text" data-k="name" data-i="' + i + '" value="' + esc(state.names[i]) + '" aria-label="名前' + (i + 1) + '">' +
+        '<select data-k="rank" data-i="' + i + '" aria-label="1戦目の着順' + (i + 1) + '">' +
+        RANK.map(function (l, r) { return '<option value="' + r + '">' + l + '</option>'; }).join('') + '</select>' +
+        '<div class="pt" id="pt' + i + '"></div>';
+    }
+    $('players').innerHTML = h;
+
+    var s = '<div></div>' + RANK.map(function (l) { return '<div class="head">' + l + '</div>'; }).join('');
+    [['rankPts', '順位点'], ['prov', '素点分']].forEach(function (row) {
+      s += '<div>' + row[1] + '</div>' + state.cfg[row[0]].map(function (v, r) {
+        return '<input type="number" step="1" data-k="' + row[0] + '" data-i="' + r + '" value="' + v + '" aria-label="' + row[1] + RANK[r] + '">';
+      }).join('');
+    });
+    s += '<div>1戦の合計</div>' + RANK.map(function (l, r) { return '<div class="total pt" id="tot' + r + '"></div>'; }).join('');
+    $('settings').innerHTML = s;
+  }
+
+  function onInput(e) {
+    var t = e.target, k = t.dataset.k, i = Number(t.dataset.i);
+    // 入力欄は input、選択欄は change だけで処理する（フォーカスが外れた時の再描画でボタンのクリックが失われるのを防ぐ）
+    if ((t.tagName === 'SELECT') !== (e.type === 'change')) return;
+    if (k === 'name') state.names[i] = t.value;
+    else if (k === 'rank') {
+      // 着順は重複させず、選んだ着順を持っていた選手と入れ替える
+      var r = Number(t.value), j = state.ranks.indexOf(r);
+      if (j !== i) { state.ranks[j] = state.ranks[i]; state.ranks[i] = r; }
+    }
+    else if (k === 'rankPts' || k === 'prov') state.cfg[k][i] = num(t.value);
+    else return;
+    save();
+    render();
+  }
+
+  function render() {
+    var pts = Calc.pointsPerRank(state.cfg);
+    var selects = document.querySelectorAll('select[data-k=rank]');
+    for (var i = 0; i < 4; i++) {
+      selects[i].value = state.ranks[i];
+      $('pt' + i).textContent = fmt(pts[state.ranks[i]]);
+      $('tot' + i).textContent = fmt(pts[i]);
+    }
+
+    var a = state.selected, tabs = '';
+    for (i = 0; i < 4; i++) {
+      tabs += '<button type="button" data-p="' + i + '" aria-pressed="' + (a === i) + '">' + name(i) + '</button>';
+    }
+    $('tabs').innerHTML = tabs;
+
+    var others = [0, 1, 2, 3].filter(function (p) { return p !== a; });
+    var h = '';
+    for (var r = 0; r < 4; r++) {
+      var rows = Calc.conditions(state.ranks, a, r, state.cfg);
+      var same = rows.every(function (x) { return x.result === rows[0].result; });
+      h += '<div class="block"><h3>' + name(a) + ' が2戦目 ' + RANK[r];
+      if (same) {
+        h += ' <span class="badge ' + rows[0].result + '">' + ALL[rows[0].result] + '</span></h3></div>';
+        continue;
+      }
+      h += '</h3><table><tr>' + others.map(function (p) { return '<th>' + name(p) + '</th>'; }).join('') + '<th>結果</th></tr>';
+      rows.forEach(function (x) {
+        h += '<tr>' + others.map(function (p) { return '<td>' + RANK[x.ranks2[p]] + '</td>'; }).join('') +
+          '<td class="res ' + x.result + '">' + MARK[x.result] + '</td></tr>';
+      });
+      h += '</table></div>';
+    }
+    $('result').innerHTML = h;
+  }
+
+  buildInputs();
+  document.addEventListener('input', onInput);
+  document.addEventListener('change', onInput);
+  $('tabs').addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    state.selected = Number(b.dataset.p);
+    save();
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

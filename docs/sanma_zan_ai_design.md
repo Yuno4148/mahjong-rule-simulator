@@ -263,7 +263,7 @@
 | 入力の計算（3章） | `riichienv-core/src/zan_ai/`（danger・view・hand・points・bonus・standing・tokens） |
 | Python との橋渡し | `RiichiEnv.zan_inputs(obs)`、`zan_chips()`、`zan_wins()`、`zan_tenpai_log()` |
 | モデル・学習・評価・記録 | `src/riichienv/zan_ai/`（config・model・play・train・stats・report） |
-| 回し方 | `python -m riichienv.zan_ai.train --run RUN --updates N`、`python -m riichienv.zan_ai.report --run RUN`。Colab は `MJ_ZAN=1` で `colab/job.sh` が回す |
+| 回し方 | `python -m riichienv.zan_ai.train --run RUN --updates N`、`python -m riichienv.zan_ai.report --run RUN`。Colab は、ノートブックをそのまま実行すれば `colab/job.sh` がザンルールの学習（RUN は `runs/zan1`）を回す（四人打ちの学習は `MJ_FOURP=1` のときだけ） |
 
 実装の中で、作り手が決めたこと（4章・5章で「モデルを作る段で決める」としたもの）：
 - **半荘の進み具合と、精算の重み**：進み具合は、半荘の最初の局から数えた局の番号（場風と親から。連荘では変わらない）を、

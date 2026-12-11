@@ -1,41 +1,76 @@
-"""本番のモデルの学習：押し引き・行動・価値の網を、局の成績から PPO で学ばせる（読みの網は固定）。
+"""打牌選択モデルの学習：このAI1人と、相手3人（全ツッパの機械と、残した世代）が打つ対局から、打牌選択モデルを
+学ばせる（設計書9章「本番のモデルの再設計・第2版」の「打牌選択だけを学ばせる段階」）。このファイルは、学習の処理（`Trainer`）とコマンドだけを
+持つ。押し引きのお題と報酬関数は reward.py、記録と画面の数字は learn_numbers.py。
+
+- 押し引き：押しの度合い（自分の手を和了に向けてどれくらい押し進めるか）と、相手ごとの引く度合い。この段階では、
+  押し引きのモデルを使わず、学習させる側がお題として仮に決めて渡す（reward.py の `PushOrders`）。
+- 局情報：卓の局の始まりの点数状況から、局の分析モデル（`--analysis`）で作るお題（play.py の `task_for`）。
+- 学習の卓：`learn_game_mode` の対局（既定は半荘戦。RiichiLab の東南戦に合わせる）の1局勝負。`learn_games` 本の
+  続きものの対局として打つ：卓 i の局が終わったときの点数・親・場風・本場・供託（`Result.next_start`）を、次の
+  更新の卓 i の始まりにする。対局が終われば、東1局の全員25000点から始める。
+- 学ばせるもの：打牌選択モデル（全部の候補の点数 S(c) から。reward.py の `candidate_scores`）と、相手の読みの
+  モデルの局の結末の見込みの出力（局の実際の結果から。reward.py の `end_labels`）。ほかの読みのモデル（手牌価値
+  モデル、相手の読みのモデルのほかの出力、局の分析モデル）と、押し引きのモデルは、固定で使う。
 
 1回の更新：
-1. 学習の対局（東風戦の割合 `learn_east_ratio`、残りは半荘戦。1局で打ち切らず、最後まで打つ）を `learn_games`
-   卓打つ。学ぶ側の席（対局の番号を4で割った余り）は最新の重み。ほかの席は、局ごとに、確率 `learn_machine_prob`
-   で全ツッパの機械（既定は0）、残りは確率 `learn_gen_prob` で過去の世代（その更新で選んだ `learn_gen_per_update`
-   個のどれか）、そうでなければ最新の重み。最新の重みの席の判断の場面を、すべて学習に使う。
-   割合 `learn_high_ratio` の卓は、牌譜から集めた、高い手が要る局の始まり（reads.py の `high_starts`。その席が
-   アガって順位を上げるのに満貫以上が要る）から、その席を学ぶ側にして始める（世代の比べと目標の判定には使わない）。
-   過去の世代は、新しいもの `learn_gen_recent` 個と、`learn_gen_old_every` 回ごとの古いもの最大 `learn_gen_old` 個を
-   残す。
-2. 局の成績（局の前後の成績の見込みの差。最後の局は確定の値）を `learn_reward_scale` で割り、局の終わりに返す。
-   局の中は γ＝1、λ＝`learn_gae_lambda` で有利さを出す。有利さは、集めた場面すべてでならす。
-3. PPO：押し引きの決定（相手ごとの放銃の許容・高打点の下限）と行動は、確率の比を別々に持ち、
-   場面の有利さを共有する。価値の見積もりは1つ（別の網）。エントロピーの項は、決定と行動で重みを分ける。
-   押し引きの決定に、こちらが決めた正解は与えない（規則の正解の損失は、2026-11-14 に外した。利用者の指摘：
-   こちらが正解を作ると、その正解を目指してしまい、試行錯誤にならない）。
-   方策の動き（確率の比 r について (r − 1) − log r の平均。負にならない。決定の分と行動の分を足す）は、
-   各ミニバッチの重みを動かす前に測る。
-   `learn_target_kl` を超えたら、その更新の残りは価値だけを学ぶ（押し引き・行動の網には勾配を作らないので、
-   Adam の勢いでも動かない）。
+1. 1局勝負を `learn_games` 局打つ（学ぶ席1つに最新の重み、ほかの3席に相手。学ぶ席は卓ごとに回す。相手は下の
+   「学習の卓の相手」）。
+   リーチ棒が出たら、席ごとに `learn_task_redraw` の確率で、そのときの点数状況から局情報を作り直す。同じ局の
+   始まりから `learn_repeats` 回打つ（学ぶ側の席の配牌はそのまま、ほかの3席の手牌と山を配り直す）。打牌は、
+   打牌選択の網の確率で選び、わざと選ぶ決まり（`Explore`）でわざと選ぶ。
+2. 学ばせるものを、`learn_epochs` 回なぞる。
+3. 判断の場面の材料と、学ぶ席の局ごとの結果を記録する（learn_numbers.py の `record_steps`）。
 
-評価（`evaluate`）は、学ぶ側1人と全ツッパの機械3人で、東風戦と半荘戦を打ち、成績の式の平均と順位の分布を出す。
-いちばん確率の高いものを選ぶ評価と、確率どおりに選ぶ評価の両方を出す。
+条件（どれも設定の項目で、起動の引数で変える。ソースは書き換えない。config.py の `AiConfig` の learn_ の項目）：
 
-    python -m riichienv.ai.learn --run RUN --updates N [--resume] [設定 --名前 値]
+- 学習の卓の相手（`learn_opponents`）：gens（過去の世代と全ツッパの機械を混ぜる。下の「学習の卓の相手」）か
+  machines（全ツッパの機械3人）。
+- 評価の相手（`learn_eval_against`）：newest（いちばん新しい世代。まだなければ全ツッパの機械）か machines。
+- 評価で有意に勝ったとき（`learn_on_win`）：promote（世代を残して続ける）か stop（止める）。
+- 押し引きのお題：押しの度合いの決め方（`learn_push_rule`・`learn_eval_push_rule`）と、足し引きの量
+  （`learn_order_scale`・`learn_order_turn`・`learn_order_reverse`）（reward.py の `PushOrders`）。
+- 局の途中でお題を作り直す確率（`learn_task_redraw`）、対局の長さ（`learn_game_mode`）、わざと選ぶ決まり
+  （`learn_explore_action`・`learn_call_chances`・`learn_no_call_share`。agent.py の `Explore`）。
 
-RUN には、局の分析モデル（analysis.pt）と、読みの網を学ばせた重み（brain.pt）が要る。
+2026-12-04 までのやり方（全ツッパの機械だけを相手に学び、勝てば止める）は、`--learn-opponents machines
+--learn-eval-against machines --learn-on-win stop`。
+
+世代：上手くなったかを測る目安の相手。最新の重みが目安の相手に勝ったら、その重みを凍らせて次の世代として残し
+（RUN/gens/世代の番号.pt と RUN/gens.jsonl）、次からの目安の相手にする。目安の相手は、いちばん新しい世代（世代が
+まだなければ、全ツッパの機械）。
+
+- 評価（`evaluate`）：`learn_eval_every` 回の更新ごとに、このAI1人と評価の相手3人で、`learn_eval_games` 回打つ
+  （いちばん選びやすい候補を選ぶ。押し引きのお題は評価の決め方）。結果を記録し（learn_numbers.py の `record_eval`）、
+  平均着順が 2.5 より有意に良ければ（片側の水準 `learn_promote_p`）、`learn_on_win` のとおりにする。
+- 頭打ちでは止めない（2026-12-06。利用者の指示）。止めるかどうかは利用者が決める。
+- 学習の卓の相手：卓ごとに、ほかの3席それぞれに、`learn_newest_share` の割合で目安の相手を、残りで「古い相手」を
+  座らせる。古い相手は、更新ごとに、全ツッパの機械と目安の相手より古い世代から1つ引く（1回の更新で網に通す打ち手の種類を
+  3つまでに抑える）。いちばん新しい相手だけと打つと、その相手の癖に強いだけの打ち方になるので、古い相手を混ぜる。
+  世代がまだなければ、3席とも全ツッパの機械。
+
+進み具合の画面は、学習の中では上げない。学習とは別に動かしている上げ役（publish.py の `--watch`）が、学習のフォルダの
+記録を見て上げる。
+
+    python -m riichienv.ai.learn --updates N --fresh     # 始め直す
+    python -m riichienv.ai.learn --updates N --resume    # 続きから（前の回の設定を土台に、渡した引数だけ変える）
+    python -m riichienv.ai.learn --updates N --resume --learn-eval-against machines   # 評価の相手を機械にする
+
+設定の項目（config.py の `AiConfig`）は、どれも `--項目の名前`（_ を - にする）で変えられる。
+
+RUN（`--run`）は、渡さなければ ~/mahjong-runs/discard（runs.py）。`--fresh` は、前の中身を ~/mahjong-runs/archive
+に移して始め直し、次のものを引き継ぐ（引数で渡せば、そちらを使う）：
+
+- 手牌価値モデル（`--evals`）：~/mahjong-runs/solo/solo.pt（手牌価値モデルの学習の今の網）。
+- 局の分析モデル（`--analysis`）：前の中身の analysis.pt。お題を作るのに要る。
+- 相手の読みのモデル（`--opp`）：前の中身の learn.pt の、相手の読みのモデルの重み。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
-import re
-import subprocess
+import shutil
 import time
 from dataclasses import asdict
 
@@ -43,482 +78,25 @@ import numpy as np
 import torch
 from torch import nn
 
-from . import memory, nets
+from . import agent as ag
+from . import learn_numbers as nb
+from . import memory, nets, reward, runs
 from . import play as pl
-from .agent import Brain, to_batch
 from .analysis import load_analysis
 from .checkpoint import resolve_device, save_cpu
 from .config import AiConfig, add_config_arguments, config_from_args
 from .inputs import fill
-from .reads import _full, _half, high_starts_path, load_brain, load_weights, save_brain
-from .seating import LATEST, MACHINE
+from .solo_nets import load_brain as load_evals
 
-LEARN_SEED = 7_000_000_000_000  # 学習の対局の卓の番号の始まり（山は、対局ごとにその場で引いた乱数で決まる）
-EVAL_SEED = 8_000_000_000_000  # 学習中の評価の卓の番号（山は、対局ごとにその場で引いた乱数で決まる）
-POLICY_PARTS = ("push", "action", "value")
-
-
-def resource_usage(device) -> dict:
-    """メモリ（プロセス・GPU の確保量と、この更新の間の最大）と、GPU の使用率（その時点。nvidia-smi）。"""
-    out = memory.usage(device)
-    if device.type == "cuda":
-        out["gpu_peak_gb"] = round(torch.cuda.max_memory_allocated(device) / 1e9, 3)
-        try:
-            q = subprocess.run(
-                ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            ).stdout.split(",")
-            out["gpu_util_pct"], out["gpu_used_mb"], out["gpu_total_mb"] = (float(x) for x in q[:3])
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
-    out["cpus"] = os.cpu_count()
-    return out
-
-
-class Trainer:
-    def __init__(self, run: str, cfg: AiConfig, resume: bool):
-        self.run, self.cfg = run, cfg
-        self.device = resolve_device(cfg.device)
-        self.analysis, _ = load_analysis(os.path.join(run, "analysis.pt"), self.device)
-        state_path = os.path.join(run, "learn.pt")
-        self.brain = load_brain(os.path.join(run, "brain.pt"), self.device)
-        params = [p for k in POLICY_PARTS for p in getattr(self.brain, k).parameters()]
-        self.opt = torch.optim.Adam(params, lr=cfg.learn_lr)
-        self.updates = 0
-        self.gens: list[int] = []
-        self.rebuilt_at = 0  # 最後に読みのモデルを作り直し終えた更新の番号
-        self.last_ev = 0.0  # 直近の更新の、価値の当たり具合
-        if resume and os.path.exists(state_path):
-            d = torch.load(state_path, map_location=self.device, weights_only=False)
-            load_weights(self.brain, d["brain"], state_path)
-            self.opt.load_state_dict(d["opt"])
-            self.updates = d["updates"]
-            # 世代のファイルが消えていたら（保存の前に止まったなど）、残っているものだけを使う
-            self.gens = [g for g in d["gens"] if os.path.exists(self._gen_path(g))]
-            self.rebuilt_at, self.last_ev = d.get("rebuilt_at", 0), d.get("last_ev", 0.0)
-        self._gen_cache: dict[int, Brain] = {}
-        self.last_gens: list[int] = []
-
-    # ---- 卓 ----
-
-    def _gen_path(self, g: int) -> str:
-        return os.path.join(self.run, "gens", f"gen_{g:05d}.pt")
-
-    def _gen_brain(self, g: int) -> Brain:
-        if g not in self._gen_cache:
-            self._gen_cache[g] = load_brain(self._gen_path(g), self.device)
-        return self._gen_cache[g]
-
-    def chosen_gens(self, salt: int = 0) -> list[int]:
-        """この更新で使う過去の世代（残している世代から `learn_gen_per_update` 個）。"""
-        if not self.gens:
-            return []
-        rng = np.random.default_rng([self.cfg.seed, self.updates, salt, 2])
-        k = min(self.cfg.learn_gen_per_update, len(self.gens))
-        return sorted(int(g) for g in rng.choice(self.gens, size=k, replace=False))
-
-    def high_starts(self) -> list[dict]:
-        """牌譜から集めた、高い手が要る局の始まり（読みのデータを作るときに書かれる）。"""
-        path = high_starts_path(self.run)
-        if not os.path.exists(path):
-            return []
-        with open(path) as f:
-            return json.load(f)
-
-    def specs(self, salt: int = 0) -> list[pl.TableSpec]:
-        """学習の対局の卓。`salt` を変えると、同じ更新の番号でも、卓の番号と、席・対局の長さの決め方が別になる
-        （価値の合わせ直しで使う）。山は、卓の番号とは関係なく、対局ごとにその場で引いた乱数で決まる。"""
-        cfg = self.cfg
-        u = self.updates
-        pool = self.chosen_gens(salt)
-        highs = self.high_starts()
-        rng = np.random.default_rng([cfg.seed, u, salt])
-        out = []
-        for i in range(cfg.learn_games):
-            learner = i % 4
-            mode = "4p-east" if rng.random() < cfg.learn_east_ratio else "4p-half"
-            start = None
-            if highs and rng.random() < cfg.learn_high_ratio:
-                h = highs[int(rng.integers(len(highs)))]
-                learner, mode, start = int(h["seat"]), h["game_mode"], dict(h["start"])
-            seed = LEARN_SEED + u * 10_000 + salt * 100 + i
-            table_rng = np.random.default_rng([cfg.seed, u, salt, i])
-
-            def seats(k: int, learner=learner, table_rng=table_rng):
-                r = np.random.default_rng([int(table_rng.integers(1 << 30)), k])
-                kinds = []
-                for s in range(4):
-                    if s == learner:
-                        kinds.append(LATEST)
-                    elif r.random() < cfg.learn_machine_prob:
-                        kinds.append(MACHINE)
-                    elif pool and r.random() < cfg.learn_gen_prob:
-                        kinds.append(pool[int(r.integers(len(pool)))])
-                    else:
-                        kinds.append(LATEST)
-                return tuple(kinds)
-
-            out.append(pl.TableSpec(seed, mode, learner, seats, start))
-        return out
-
-    # ---- 1回の更新 ----
-
-    def draw_max_shanten(self) -> int | None:
-        return None if self.cfg.learn_draw_max_shanten < 0 else self.cfg.learn_draw_max_shanten
-
-    def collect(self, salt: int = 0) -> tuple[list[pl.Segment], list[pl.Result], pl.Timing]:
-        """学習の対局を打つ（今の重みで。山は、対局ごとにその場で引いた乱数で決まる）。"""
-        u = self.updates
-        timing = pl.Timing()
-        segs: list[pl.Segment] = []
-
-        def keep(seg: pl.Segment):
-            for st in seg.steps:
-                st.scene = _half(st.scene)
-            segs.append(seg)
-
-        brains = {LATEST: self.brain}
-        chosen = self.chosen_gens(salt)
-        self.last_gens = chosen  # 記録用：この対局で使った世代
-        self._gen_cache = {g: b for g, b in self._gen_cache.items() if g in chosen}
-        for g in chosen:
-            brains[g] = self._gen_brain(g)
-        results = pl.play(
-            self.specs(salt),
-            brains,
-            self.analysis,
-            self.cfg.rule,
-            self.device,
-            self.cfg.n_envs,
-            on_segment=keep,
-            seed_rng=u * 100 + salt,
-            draw_max_shanten=self.draw_max_shanten(),
-            timing=timing,
-            threads=self.cfg.learn_threads or None,
-        )
-        return segs, results, timing
-
-    def advantages(self, segs: list[pl.Segment]):
-        lam = self.cfg.learn_gae_lambda
-        steps, adv, ret = [], [], []
-        for seg in segs:
-            v = np.array([st.choice.value for st in seg.steps], np.float64)
-            r = seg.reward / self.cfg.learn_reward_scale
-            nxt = np.append(v[1:], r)
-            delta = nxt - v
-            a = np.zeros_like(v)
-            acc = 0.0
-            for t in range(len(v) - 1, -1, -1):
-                acc = delta[t] + lam * acc
-                a[t] = acc
-            steps += seg.steps
-            adv += a.tolist()
-            ret += (a + v).tolist()
-        adv = np.array(adv, np.float32)
-        ret = np.array(ret, np.float32)
-        adv_n = (adv - adv.mean()) / (adv.std() + 1e-8)
-        return steps, adv_n, ret, adv
-
-    def ppo(self, steps, adv, ret) -> dict:  # noqa: PLR0915  PPO の1回の流れを1か所で読めるようにする
-        cfg = self.cfg
-        self.brain.train()
-        self.brain.opp.eval()
-        self.brain.progress.eval()
-        rng = np.random.default_rng([cfg.seed, self.updates, 1])
-        stats: dict[str, list[float]] = {}
-        stop_policy = False  # 方策の動きが learn_target_kl を超えたら、残りは価値だけを学ぶ
-        policy_steps = 0
-        parts = {k: list(getattr(self.brain, k).parameters()) for k in POLICY_PARTS}
-        for _ in range(cfg.learn_epochs):
-            order = rng.permutation(len(steps))
-            for i in range(0, len(order), cfg.learn_minibatch):
-                idx = order[i : i + cfg.learn_minibatch]
-                n = len(idx)
-                # ミニバッチを小分け（learn_chunk 場面ずつ）に通し、勾配を足し合わせてから重みを1回動かす。
-                # 損失は小分けごとに「ミニバッチ全体の平均」への寄与にして足すので、勾配は1回で通すときと同じ
-                chunk = chunk_size(cfg)
-                sums: dict[str, float] = {}
-                stopped_before = stop_policy
-                self.opt.zero_grad(set_to_none=True)
-                for c in range(0, n, chunk):
-                    part = _ppo_chunk(self, steps, idx[c : c + chunk], adv, ret, n, stopped_before, chunk)
-                    for k, v in part.items():
-                        sums[k] = sums.get(k, 0.0) + v
-                # 方策の動き：このミニバッチで重みを動かす前に測る（それまでの歩で動いた分）
-                kl_a, kl_d = sums["kl_action"], sums["kl_decide"]
-                kl = kl_a + kl_d
-                if "kl0_action" not in stats:  # 最初の重みの更新の前：対局のときの確率との差（0 に近いはず）
-                    stats["kl0_action"] = [sums["kl_abs_action"]]
-                    stats["kl0_decide"] = [sums["kl_abs_decide"]]
-                if kl > cfg.learn_target_kl and not stop_policy:
-                    stop_policy = True
-                    stats["stopped_at"] = [float(policy_steps)]
-                    stats["kl_stop_action"] = [kl_a]
-                    stats["kl_stop_decide"] = [kl_d]
-                if stop_policy:
-                    # 価値だけ：押し引き・行動の網の勾配を捨てる（Adam は勾配のない重みを動かさない）。押し引き・行動の
-                    # 損失は、押し引き・行動の網だけに勾配を作り、価値の損失は価値の網だけに作る（読みは勾配を流さない）
-                    for k in ("push", "action"):
-                        for p in parts[k]:
-                            p.grad = None
-                else:
-                    policy_steps += 1
-                for (
-                    k,
-                    ps,
-                ) in parts.items():  # 網ごとの勾配の大きさ（切り詰める前。打ち切った後の押し引き・行動は数えない）
-                    if stop_policy and k != "value":
-                        continue
-                    g = [p.grad.detach().norm() for p in ps if p.grad is not None]
-                    stats.setdefault(f"grad_{k}", []).append(float(torch.stack(g).norm()) if g else 0.0)
-                nn.utils.clip_grad_norm_([p for ps in parts.values() for p in ps], 1.0)
-                self.opt.step()
-                for k in ("loss_pi", "loss_v", "ent_decide", "ent_tol", "ent_floor", "ent_action"):
-                    stats.setdefault(k, []).append(sums[k])
-                stats.setdefault("kl", []).append(kl)
-        out = {k: float(np.mean(v)) for k, v in stats.items()}
-        out["policy_steps"] = float(policy_steps)
-        out["kl_end"] = stats["kl"][-1] if stats.get("kl") else 0.0
-        return out
-
-    @staticmethod
-    def value_ev(steps, ret) -> float:
-        """価値の当たり具合：1 − Var(局の成績の目標 − 価値) ÷ Var(目標)。"""
-        if not steps:
-            return 0.0
-        v = np.array([st.choice.value for st in steps])
-        return float(1.0 - np.var(ret - v) / max(np.var(ret), 1e-8))
-
-    def update(self) -> dict:
-        t0 = time.time()
-        if self.device.type == "cuda":
-            torch.cuda.reset_peak_memory_stats(self.device)
-        segs, results, timing = self.collect()
-        t1 = time.time()
-        # 対局が終わり、PPO の前（ほかのスレッドが GPU を使っていない所）で、1回だけ GPU の置き場を捨てる
-        memory.empty_gpu_cache(memory.gpu_in_use(self.device))
-        steps, adv, ret, raw = self.advantages(segs)
-        ev = self.value_ev(steps, ret)
-        stats = self.ppo(steps, adv, ret) if steps else {}
-        self.updates += 1
-        self.last_ev = ev
-        kyokus = max(sum(r.kyokus for r in results), 1)
-        plain = [r for r in results if not r.high_start]
-        tols = [st.choice.tol for st in steps]
-        row = {
-            "update": self.updates,
-            "games": len(results),
-            "steps": len(steps),
-            "seconds": round(time.time() - t0, 1),
-            "seconds_collect": round(t1 - t0, 1),
-            "reward_rms": float(np.sqrt(np.mean([s.reward**2 for s in segs]))) if segs else 0.0,
-            "adv_raw_std": float(raw.std()) if len(raw) else 0.0,
-            "ev": ev,
-            "learner_payoff": float(np.mean([r.payoff[r.learner] for r in plain])) if plain else 0.0,
-            "win": sum(r.win for r in results) / kyokus,
-            "deal_in": sum(r.deal_in for r in results) / kyokus,
-            "riichi": sum(r.riichi for r in results) / kyokus,
-            "calls": sum(r.calls for r in results) / kyokus,
-            "call_rate": sum(r.called for r in results) / kyokus,  # 副露率（1回でも鳴いた局の割合）
-            "draw": sum(r.draws for r in results) / kyokus,
-            **tol0_rates(results),
-            **vs_gen_row(results),
-            "gens_used": self.last_gens,
-            "high_tables": sum(1 for r in results if r.high_start),
-            "tol_mean": float(np.mean(tols)) if tols else 0.0,
-            "floor_mean": float(np.mean([st.choice.floor for st in steps])) if steps else 0.0,
-            **stats,
-            **(probe(self.brain, steps, self.device, self.cfg, seed=self.updates)),
-            **timing.row(),
-            **resource_usage(self.device),
-        }
-        if self.updates % self.cfg.learn_gen_every == 0:
-            self.save_generation()
-        self.save()
-        self.prune_generations()  # learn.pt に残す世代を書いた後で、残さないファイルを消す
-        return row
-
-    def value_warmup(self, max_updates: int) -> list[float]:
-        """読みの網を作り直した直後：方策を動かさず、価値だけを学ばせる。価値の当たり具合が、作り直しの前の値
-        （`last_ev`）の9割に戻るまで（上限 `max_updates` 回）。対局は、そのつど新しく打つ（山は対局ごとの乱数）。"""
-        out = []
-        opt = torch.optim.Adam(self.brain.value.parameters(), lr=self.cfg.learn_lr)
-        for k in range(max_updates):
-            segs, _, _ = self.collect(salt=50 + k)
-            steps, _, ret, _ = self.advantages(segs)
-            out.append(self.value_ev(steps, ret))
-            if out[-1] >= 0.9 * self.last_ev:
-                break
-            size = self.cfg.learn_minibatch
-            chunk = chunk_size(self.cfg)
-            for i in range(0, len(steps), size):
-                n = min(size, len(steps) - i)
-                opt.zero_grad()
-                for c in range(i, i + n, chunk):  # 小分けに通して勾配を足す（PPO と同じ）
-                    mb = steps[c : min(c + chunk, i + n)]
-                    full = fill(mb, self.device, chunk)
-                    x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], self.device)
-                    x2, _, _ = self.brain.reads(x)
-                    target = torch.from_numpy(ret[c : c + len(mb)]).to(self.device)
-                    loss = ((self.brain.value_of(x2)[: len(mb)] - target) ** 2).sum() / n
-                    loss.backward()
-                opt.step()
-        return out
-
-    # ---- 保存 ----
-
-    def save(self) -> None:
-        save_cpu(
-            {
-                "brain": self.brain.state_dict(),
-                "opt": self.opt.state_dict(),
-                "updates": self.updates,
-                "gens": self.gens,
-                "rebuilt_at": self.rebuilt_at,
-                "last_ev": self.last_ev,
-            },
-            os.path.join(self.run, "learn.pt"),
-        )
-        save_brain(os.path.join(self.run, "brain.pt"), self.brain, {"updates": self.updates})
-
-    def save_generation(self) -> None:
-        """世代を残し、残す数を超えたものを消す：新しいもの `learn_gen_recent` 個と、`learn_gen_old_every` 回ごとの
-        古いもの最大 `learn_gen_old` 個。"""
-        cfg = self.cfg
-        os.makedirs(os.path.join(self.run, "gens"), exist_ok=True)
-        save_brain(self._gen_path(self.updates), self.brain)
-        self.gens = keep_generations(
-            self.gens + [self.updates], cfg.learn_gen_recent, cfg.learn_gen_old, cfg.learn_gen_old_every
-        )
-
-    def prune_generations(self) -> None:
-        """残さない世代のファイルを消す（learn.pt を保存した後に呼ぶ）。"""
-        folder = os.path.join(self.run, "gens")
-        if not os.path.isdir(folder):
-            return
-        for name in os.listdir(folder):
-            m = re.fullmatch(r"gen_(\d+)\.pt", name)
-            if m and int(m.group(1)) not in self.gens:
-                os.remove(os.path.join(folder, name))
-
-
-def _ppo_chunk(self, steps, idx, adv, ret, n: int, value_only: bool, chunk: int) -> dict:
-    """ミニバッチの小分け1つ：順に通して損失の勾配を足し（`backward`）、記録の値の寄与を返す。
-
-    どの値も「ミニバッチ全体（n 場面）の平均」への寄与（小分けの和 ÷ n）。`value_only` なら、価値の損失だけの
-    勾配を作る（打ち切った後）。"""
-    cfg = self.cfg
-    dev = self.device
-    mb = [steps[j] for j in idx]
-    m = len(mb)  # MPS では端数を写しで埋め（形を1種類にする）、網の出力を m 行に切る
-    full = fill(mb, dev, chunk)
-    x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], dev)
-    x2, opp, progress = self.brain.reads(x)
-    tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(dev)
-    floor = torch.tensor([s.choice.floor for s in full], device=dev)
-    action = torch.tensor([s.choice.action for s in mb], device=dev)
-    old_d = torch.tensor([s.choice.logp_decide for s in mb], device=dev)
-    old_a = torch.tensor([s.choice.logp_action for s in mb], device=dev)
-    a = torch.from_numpy(adv[idx]).to(dev)
-    rt = torch.from_numpy(ret[idx]).to(dev)
-    with torch.set_grad_enabled(not value_only):  # 価値だけの歩では、方策の網は動きを測るためだけに通す
-        la = self.brain.action_logits(x2, opp, progress, tol, floor)[:m]
-        d = {k: v[:m] for k, v in self.brain.decide_logits(x2).items()}
-    tol, floor = tol[:m], floor[:m]
-    new_d = d["tol"].gather(-1, tol[..., None])[..., 0].sum(-1) + d["floor"].gather(-1, floor[:, None])[:, 0]
-    new_a = la.gather(-1, action[:, None])[:, 0]
-    value = self.brain.value_of(x2)[:m]
-    loss_pi = 0.0
-    for new, old in ((new_d, old_d), (new_a, old_a)):
-        ratio = torch.exp(new - old)
-        clipped = torch.clamp(ratio, 1 - cfg.learn_clip, 1 + cfg.learn_clip)
-        loss_pi = loss_pi - torch.min(ratio * a, clipped * a).sum() / n
-    ent = lambda lp: -(lp.exp() * lp).sum(-1)  # noqa: E731
-    ent_tol = ent(d["tol"]).mean(-1).sum() / n  # 相手3人の平均（1回で通すときの mean と同じ）
-    ent_floor = ent(d["floor"]).sum() / n
-    ent_d = ent_tol + ent_floor
-    valid = x["cand_mask"][:m]
-    ent_a = (-(la.exp() * la.masked_fill(~valid, 0)).sum(-1)).sum() / n
-    loss_v = ((value - rt) ** 2).sum() / n
-    if value_only:
-        loss = cfg.learn_value_coef * loss_v
-    else:
-        loss = loss_pi - cfg.learn_ent_decide * ent_d - cfg.learn_ent_action * ent_a + cfg.learn_value_coef * loss_v
-    if not torch.isfinite(loss):
-        raise FloatingPointError("学習の損失が有限でない")
-    loss.backward()
-    f = lambda v: float(v.detach()) if torch.is_tensor(v) else float(v)  # noqa: E731
-    return {
-        "loss_pi": f(loss_pi),
-        "loss_v": f(loss_v),
-        "ent_decide": f(ent_d),
-        "ent_tol": f(ent_tol),
-        "ent_floor": f(ent_floor),
-        "ent_action": f(ent_a),
-        "kl_action": f(_moved(new_a - old_a).sum() / n),
-        "kl_decide": f(_moved(new_d - old_d).sum() / n),
-        "kl_abs_action": f((old_a - new_a).abs().sum() / n),
-        "kl_abs_decide": f((old_d - new_d).abs().sum() / n),
-    }
-
-
-@torch.no_grad()
-def probe(brain: Brain, steps, device, cfg: AiConfig, n: int = 1024, seed: int = 0) -> dict:
-    """押し引きの決定だけを書き換えて、行動を選ぶモデルの確率がどう変わるかを見る確かめ（学習には使わない）。
-
-    同じ場面（最大 `n` 個）で、決定の1つだけを替え、ほかはそのままにして、行動の確率を比べる。
-    - `probe_tv_tol`：放銃の許容を、3人とも 0（絶対に打たない）にしたときと、3人ともいちばん上（何点でもよい）に
-      したときの、行動の確率の動き（2つの確率の差の絶対値の合計 ÷ 2 の平均。0 なら何も変わらない）。
-      `probe_tv_floor`：高打点の下限を、0 といちばん上で比べた動き。
-    - `probe_unsafe_tol`：許容が 0 のときと、いちばん上のときの、当たりうる形のある牌（3人のだれかに対して、
-      当たりうる形の数が0でない牌）を切る確率の合計の平均。当たりうる形のない牌と、ある牌の両方を切れる場面
-      だけで数える（`probe_unsafe_scenes` が、その場面の数）。"""
-    if not steps:
-        return {}
-    rng = np.random.default_rng([cfg.seed, seed, 3])
-    pick = rng.choice(len(steps), size=min(n, len(steps)), replace=False)
-    chunk = chunk_size(cfg)
-    tv = {"tol": 0.0, "floor": 0.0}
-    unsafe_tol, scenes = np.zeros(2), 0
-    for c in range(0, len(pick), chunk):
-        mb = [steps[j] for j in pick[c : c + chunk]]
-        m = len(mb)
-        full = fill(mb, device, chunk)
-        x = to_batch([_full(s.scene) for s in full], [s.groups for s in full], device)
-        x2, opp, progress = brain.reads(x)
-        tol = torch.from_numpy(np.stack([s.choice.tol for s in full])).to(device)
-        floor = torch.tensor([s.choice.floor for s in full], device=device)
-        variants = [(torch.full_like(tol, v), floor) for v in (0, nets.TOL - 1)] + [
-            (tol, torch.full_like(floor, v)) for v in (0, nets.FLOOR - 1)
-        ]
-        probs = [brain.action_logits(x2, opp, progress, t, f)[:m].exp() for t, f in variants]
-        by_tol, by_floor = probs[:2], probs[2:]
-        dist = lambda a, b: float((a - b).abs().sum(-1).sum()) / 2  # noqa: E731
-        tv["tol"] += dist(*by_tol)
-        tv["floor"] += dist(*by_floor)
-        cand = x["cand"][:m]
-        discard = cand[..., nets.CAND_DISCARD : nets.CAND_DISCARD + 34].sum(-1) > 0.5
-        danger = cand[..., pl.DANGER : pl.DANGER + 15].reshape(m, -1, 3, 5).sum(-1) > 0
-        unsafe = (discard & danger.any(-1)).float()
-        both = (unsafe.sum(-1) > 0) & ((discard.float() - unsafe).sum(-1) > 0)
-        scenes += int(both.sum())
-        weight = unsafe * both.float().unsqueeze(-1)  # 当たりうる形のある牌を切る確率を、両方切れる場面だけで足す
-        unsafe_tol += [float((q * weight).sum()) for q in by_tol]
-    k = len(pick)
-    out = {f"probe_tv_{name}": v / k for name, v in tv.items()}
-    out["probe_unsafe_scenes"] = scenes
-    out["probe_unsafe_tol"] = (unsafe_tol / max(scenes, 1)).round(4).tolist()
-    return out
-
-
-def _moved(log_ratio: torch.Tensor) -> torch.Tensor:
-    """方策の動いた量（場面ごと）：確率の比 r＝exp(log_ratio) について (r − 1) − log r。負にならない
-    （設計書9章の測り方）。平均すると、対局のときの確率から、いまの確率への動きの見積もりになる。"""
-    lr = log_ratio.detach()
-    return torch.expm1(lr) - lr
+LEARN_SEED = 9_000_000_000_000  # 学習の対局の卓の番号の始まり（山は、対局ごとにその場で引いた乱数で決まる）
+SEEDS_PER_UPDATE = 10_000  # 更新1回ごとの、学習の対局の卓の番号の幅
+# 選び方の設定の項目と、選べる値
+CHOICES = {
+    "learn_opponents": ("gens", "machines"),
+    "learn_eval_against": ("newest", "machines"),
+    "learn_on_win": ("promote", "stop"),
+}
+EVAL_SEED = 9_500_000_000_000
 
 
 def chunk_size(cfg: AiConfig) -> int:
@@ -526,92 +104,478 @@ def chunk_size(cfg: AiConfig) -> int:
     return min(cfg.learn_chunk, cfg.learn_minibatch) if cfg.learn_chunk > 0 else cfg.learn_minibatch
 
 
-def keep_generations(gens: list[int], recent: int, old: int, old_every: int) -> list[int]:
-    """残す世代：新しいもの `recent` 個と、それより前で `old_every` 回ごとのもの（新しい方から最大 `old` 個）。"""
-    gens = sorted(set(gens))
-    new = gens[-recent:] if recent > 0 else []
-    rest = [g for g in gens if g not in new and g % old_every == 0]
-    return sorted(new + (rest[-old:] if old > 0 else []))
+class Trainer:
+    def __init__(
+        self,
+        run: str,
+        cfg: AiConfig,
+        resume: bool,
+        evals: str | None = None,
+        analysis: str | None = None,
+        opp: str | None = None,
+    ):
+        self.run, self.cfg = run, cfg
+        self.device = resolve_device(cfg.device)
+        os.makedirs(run, exist_ok=True)
+        evals_path = os.path.join(run, "evals.pt")
+        if evals:
+            shutil.copyfile(evals, evals_path)
+        if not os.path.exists(evals_path):
+            raise SystemExit("一人麻雀の評価モデルがない（--evals で、学習の済んだ網を渡す）")
+        self.evals = load_evals(evals_path, self.device, need_odds=True)
+        for p in self.evals.parameters():
+            p.requires_grad_(False)
+        analysis_path = os.path.join(run, "analysis.pt")
+        if analysis:
+            shutil.copyfile(analysis, analysis_path)
+        if not os.path.exists(analysis_path):
+            raise SystemExit("局の分析モデルがない（--analysis で、学習の済んだ網を渡す。お題を作るのに使う）")
+        self.analysis, _ = load_analysis(analysis_path, self.device)
+        pay = pl.rank_payoff(cfg.rule, cfg.learn_game_mode)
+        self.scale = float(pay[0] - pay[-1])  # 成績の式の1着とラスの差（正解の値を、局情報と同じ単位にそろえる）
+        torch.manual_seed(cfg.seed)
+        self.brain = ag.Brain(cfg.brain_width, cfg.brain_layers).to(self.device)
+        if opp:
+            self._load_opp(opp)
+        self.opt = torch.optim.Adam(self.learned(), cfg.learn_lr)
+        for name, allowed in CHOICES.items():
+            if getattr(cfg, name) not in allowed:
+                flag = "--" + name.replace("_", "-")
+                raise SystemExit(f"{flag} は {' か '.join(allowed)}（渡されたもの：{getattr(cfg, name)}）")
+        self.orders = reward.PushOrders.from_config(cfg)
+        self.eval_orders = reward.PushOrders.from_config(cfg, evaluation=True)
+        self.explore = ag.Explore(cfg.learn_explore_action, cfg.learn_call_chances, cfg.learn_no_call_share)
+        # 学ぶ席のお題の作り手を、打ち手の種類ごとに替えるもの（学習の対局と評価の対局。None なら、ほかの席と同じ
+        # `orders`・`eval_orders`）。押し引きの学習（push_learn.py）が、押し引きの網に替える
+        self.seat_orders: dict | None = None
+        self.eval_seat_orders: dict | None = None
+        self.gens = self._load_gens()  # 世代の番号 → 凍らせた網
+        self.updates = 0
+        # 続けていく対局ごとの、次の局の始まり（None は対局の最初）
+        self.chains: list[dict | None] = [None] * self.chain_count()
+        state = os.path.join(run, "learn.pt")
+        if resume and os.path.exists(state):
+            d = torch.load(state, map_location=self.device, weights_only=False)
+            self.brain.load_saved(d["brain"])
+            self.opt.load_state_dict(d["opt"])
+            self.updates = d["updates"]
+            chains = d.get("chains", [])
+            self.chains[: len(chains)] = chains[: self.chain_count()]
+        # 相手の読みのモデルは、局の結末の見込みの出力（`end`・`draw`）だけを学ばせ、ほかは固定。押し引きの網は、この
+        # 段階では使わず、学ばせない
+        for p in (*self.brain.opp.parameters(), *self.brain.push.parameters(), *self.analysis.parameters()):
+            p.requires_grad_(False)
+        for p in self.learned():
+            p.requires_grad_(True)
+        self.brain.opp.eval()
+        self.analysis.eval()
 
+    def learned(self) -> list[nn.Parameter]:
+        """学ばせる重み：打牌選択の網と、相手の読みのモデルの局の結末の見込みの出力。"""
+        opp = self.brain.opp
+        return [*self.brain.discard.parameters(), *opp.end.parameters(), *opp.draw.parameters()]
 
-def tol0_rates(results: list[pl.Result]) -> dict:
-    """放銃の許容0（絶対に打たない）を選んだ相手の数（`tol0_count`）と、そのうち、その相手に安全な牌が候補に
-    あるのに、その相手に安全でない牌を切った割合（`tol0_unsafe`）。play.py の `tol0_counts`。"""
-    m = np.sum([r.tol0 for r in results], 0) if results else np.zeros(2)
-    return {"tol0_count": int(m[0]), "tol0_unsafe": float(m[1] / max(m[0], 1))}
+    def _load_opp(self, path: str) -> None:
+        """前の回の learn.pt から、相手の読みのモデルの重みを読む（局の結末の見込みの出力は、新しく学ぶ）。"""
+        d = torch.load(path, map_location=self.device, weights_only=False)
+        state = {k[len("opp.") :]: v for k, v in d["brain"].items() if k.startswith("opp.")}
+        missing = [k for k in self.brain.opp.state_dict() if k not in state]
+        if not all(k.startswith(("end.", "draw.")) for k in missing):
+            raise SystemExit(f"相手の読みのモデルの形が、今の網と合わない：{missing}")
+        self.brain.opp.load_state_dict(state, strict=False)
 
+    # ---- 世代 ----
 
-def vs_gen_row(results: list[pl.Result]) -> dict:
-    """最新の重みと過去の世代の成績差。過去の世代が座った局だけで、局の成績（順位の価値の動き）を席ごとに平均し、
-    最新の重みの席の平均から過去の世代の席の平均を引く（`vs_gen`。正なら最新が上）。`vs_gen_seats` は、その局で
-    過去の世代が座った席の数（0 なら差は測れていない）。play.py の `Result.vs_gen`。"""
-    m = np.sum([r.vs_gen for r in results], 0) if results else np.zeros(4)
-    if m[0] < 1 or m[2] < 1:
-        return {"vs_gen": None, "vs_gen_seats": int(m[2])}
-    return {"vs_gen": float(m[1] / m[0] - m[3] / m[2]), "vs_gen_seats": int(m[2])}
+    def _frozen(self, state: dict) -> ag.Brain:
+        brain = ag.Brain(self.cfg.brain_width, self.cfg.brain_layers).to(self.device)
+        brain.load_saved(state)
+        brain.eval()
+        for p in brain.parameters():
+            p.requires_grad_(False)
+        return brain
 
+    def _load_gens(self) -> dict[int, ag.Brain]:
+        folder = os.path.join(self.run, nb.GENS)
+        out = {}
+        for row in nb.gens_log(self.run):
+            d = torch.load(os.path.join(folder, f"{row['gen']:03d}.pt"), map_location=self.device, weights_only=False)
+            out[row["gen"]] = self._frozen(d["brain"])
+        return out
 
-def evaluate(brain: Brain, analysis, cfg: AiConfig, device, games: int, seed: int = EVAL_SEED) -> dict:
-    """学ぶ側1人と全ツッパの機械3人で、東風戦と半荘戦を打つ。いちばん確率の高いものを選ぶ評価（`4p-east` など）と、
-    確率どおりに選ぶ評価（`4p-east/sample` など）。山は、評価のたびに、対局ごとにその場で引いた乱数で決まる
-    （決まった山は使わない。利用者の指示：成長していれば、山が違っても勝つ）。"""
-    out = {}
-    for mode, greedy in (("4p-east", True), ("4p-half", True), ("4p-east", False), ("4p-half", False)):
-        specs = pl.eval_tables(seed + (0 if mode == "4p-east" else 10**9), games, mode)
-        dms = None if cfg.learn_draw_max_shanten < 0 else cfg.learn_draw_max_shanten
-        res = pl.play(
-            specs,
-            {LATEST: brain},
-            analysis,
-            cfg.rule,
-            device,
-            cfg.n_envs,
-            greedy=greedy,
-            keep=False,
-            draw_max_shanten=dms,
-        )
-        pay = np.array([r.payoff[r.learner] for r in res])
-        ranks = np.array([r.ranks[r.learner] for r in res])
-        kyokus = max(sum(r.kyokus for r in res), 1)
-        decided = np.sum([r.decided for r in res], 0)
-        out[mode if greedy else f"{mode}/sample"] = {
-            "games": len(res),
-            "payoff": float(pay.mean()),
-            "ci95": float(1.96 * pay.std(ddof=1) / math.sqrt(len(pay))) if len(pay) > 1 else 0.0,
-            "ranks": [float((ranks == k).mean()) for k in (1, 2, 3, 4)],
-            "win": sum(r.win for r in res) / kyokus,
-            "deal_in": sum(r.deal_in for r in res) / kyokus,
-            "riichi": sum(r.riichi for r in res) / kyokus,
-            "calls": sum(r.calls for r in res) / kyokus,
-            "call_rate": sum(r.called for r in res) / kyokus,
-            "tol_mean": float(decided[1] / max(decided[0], 1)),
-            "floor_mean": float(decided[2] / max(decided[0], 1)),
-            **tol0_rates(res),
+    def growing(self) -> bool:
+        """評価で有意に勝ったとき、世代を残して続けるか（`learn_on_win` が promote）。"""
+        return self.cfg.learn_on_win == "promote"
+
+    def newest(self) -> pl.SeatKind:
+        """いちばん新しい世代（世代がまだなければ、全ツッパの機械）。"""
+        return max(self.gens) if self.gens else pl.MACHINE
+
+    def bench(self) -> pl.SeatKind:
+        """評価の相手（`learn_eval_against`）：newest なら `newest`、machines なら全ツッパの機械。"""
+        return self.newest() if self.cfg.learn_eval_against == "newest" else pl.MACHINE
+
+    def promote(self, ev: dict) -> int:
+        """今の重みを凍らせて、次の世代として残す（RUN/gens/ と RUN/gens.jsonl）。残した世代の番号を返す。"""
+        gen = len(self.gens)
+        against = self.bench()
+        folder = os.path.join(self.run, nb.GENS)
+        os.makedirs(folder, exist_ok=True)
+        save_cpu({"brain": self.brain.state_dict(), "updates": self.updates}, os.path.join(folder, f"{gen:03d}.pt"))
+        self.gens[gen] = self._frozen(self.brain.state_dict())
+        row = {
+            "gen": gen,
+            "update": self.updates,
+            "against": nb.MACHINE_GEN if against == pl.MACHINE else against,
+            "rank_mean": round(ev["rank_mean"], 4),
+            "rank_p": ev["rank_p"],
         }
-    return out
+        with open(os.path.join(self.run, nb.GENS_LOG), "a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return gen
+
+    # ---- 対局 ----
+
+    def chain_count(self) -> int:
+        """更新ごとに続けていく対局の数（学習の卓の数。押し引きの学習は、配牌の数）。"""
+        return self.cfg.learn_games
+
+    def opponents(self, rng: np.random.Generator) -> list[tuple[pl.SeatKind, pl.SeatKind, pl.SeatKind]]:
+        """続けていく対局ごとの、ほかの3席の相手（docstring の「学習の卓の相手」）。"""
+        games, newest, share = self.chain_count(), self.newest(), self.cfg.learn_newest_share
+        if self.cfg.learn_opponents == "machines" or newest == pl.MACHINE:
+            return [(pl.MACHINE,) * 3] * games
+        older = [pl.MACHINE, *(g for g in self.gens if g != newest)]
+        old = older[int(rng.integers(len(older)))]
+        return [tuple(newest if rng.random() < share else old for _ in range(3)) for _ in range(games)]
+
+    def specs(self) -> list[pl.TableSpec]:
+        """1局勝負の卓：`learn_game_mode` の対局の、卓ごとの続きの局を配牌から1局（`chains`）。"""
+        u, cfg = self.updates, self.cfg
+        others = self.opponents(np.random.default_rng([cfg.seed, u]))
+        return [
+            pl.TableSpec(
+                LEARN_SEED + u * SEEDS_PER_UPDATE + i,
+                cfg.learn_game_mode,
+                i % 4,
+                pl.seated(i % 4, others[i]),
+                self.chains[i],
+                cfg.learn_repeats,
+                True,
+                cfg.learn_task_redraw,
+            )
+            for i in range(cfg.learn_games)
+        ]
+
+    def advance(self, results: list[pl.Result]) -> None:
+        """卓ごとに、終わった局の次の局の始まりを、次の更新の始まりにする（対局が終われば None）。"""
+        base = LEARN_SEED + self.updates * SEEDS_PER_UPDATE
+        for r in results:
+            self.chains[r.seed - base] = r.next_start
+
+    def collect(self) -> tuple[list[pl.Segment], list[pl.Result], pl.Timing]:
+        timing = pl.Timing()
+        segs: list[pl.Segment] = []
+
+        def keep(seg: pl.Segment):
+            for st in seg.steps:
+                st.scene = ag.half(st.scene)
+            segs.append(seg)
+
+        results = pl.play(
+            self.specs(),
+            {pl.LATEST: self.brain, **self.gens},
+            self.evals,
+            self.analysis,
+            self.cfg.rule,
+            self.device,
+            self.cfg.n_envs,
+            on_segment=keep,
+            seed_rng=self.updates,
+            timing=timing,
+            threads=self.cfg.learn_threads or None,
+            explore=self.explore,
+            orders=self.orders,
+            seat_orders=self.seat_orders,
+        )
+        return segs, results, timing
+
+    # ---- 学ぶ ----
+
+    def targets(self, segs: list[pl.Segment]) -> dict:
+        """場面ごとの、相手の読みのモデルの局の結末の見込みの正解（reward.py の `end_labels`）：相手ごとの、その局で
+        和了したか（won）と、和了したときの区分（klass。和了していなければ −1）と、その局が流局で終わったか（drawn）。
+        打牌選択モデルの正解（候補ごとの点数）は、なぞるときに計算する（reward.py の `candidate_scores`）。"""
+        steps, won, klass, drawn = [], [], [], []
+        for seg in segs:
+            w, k, d = reward.end_labels(seg)
+            for st in seg.steps:
+                steps.append(st)
+                won.append(w)
+                klass.append(k)
+                drawn.append(d)
+        return {
+            "steps": steps,
+            "won": np.array(won, np.float32).reshape(-1, nets.OPPONENTS),
+            "klass": np.array(klass, np.int64).reshape(-1, nets.OPPONENTS),
+            "drawn": np.array(drawn, np.float32),
+        }
+
+    def _inputs(self, mb: list, chunk: int):
+        """場面の並びを、網に通す入力にする（MPS では端数を写しで埋める）：入力、手牌価値モデルの確率、和了の
+        候補の中身。"""
+        dev = self.device
+        rows = fill(mb, dev, chunk)
+        scenes = [ag.full(s.scene) for s in rows]
+        x = ag.to_batch(scenes, [s.groups for s in rows], [s.view for s in rows], dev)
+        odds = np.zeros((len(rows), x["cand"].shape[1], nets.ODDS_DIM), np.float32)
+        for i, s in enumerate(rows):
+            odds[i, : len(s.choice.odds)] = s.choice.odds
+        return rows, x, torch.from_numpy(odds).to(dev), ag.win_batch(scenes, x["cand"].shape[1], dev)
+
+    def _fit_chunk(self, tg: dict, idx, n: int, chunk: int) -> dict:
+        """ミニバッチの小分け1つ：損失の勾配を足し（`backward`）、記録の値の寄与（小分けの和 ÷ n）を返す。損失は2つ：
+
+        - 打牌選択（every）：−Σ 候補（打牌選択の網が候補を選ぶ確率 × 候補ごとの点数 S(c)。reward.py の
+          `candidate_scores`）。点数の高い候補ほど選びやすくする。
+        - 局の結末の見込み（ends）：相手の読みのモデルの、相手ごとの局の終わりまでに和了するかの2値の交差エントロピー、
+          和了した相手の区分の交差エントロピー、局が流局で終わるかの2値の交差エントロピーの和。"""
+        dev, brain = self.device, self.brain
+        mb = [tg["steps"][j] for j in idx]
+        m = len(mb)
+        rows, x, odds, win = self._inputs(mb, chunk)
+        opp = brain.reads(x)
+        orders = torch.from_numpy(np.stack([s.choice.orders() for s in rows])).to(dev)
+        parts = ag.score_parts(x, opp, odds, win)
+        logits = brain.discard_out(parts, orders, x["cand_mask"])
+        prob = torch.softmax(logits[:m].float(), -1)
+        with torch.no_grad():
+            scores = reward.candidate_scores(parts, orders, x["cand_mask"], self.cfg.learn_order_weight)[:m]
+        every = -(prob * scores).sum() / n
+        end, draw = brain.opp.ends(x)
+        end, draw = end[:m].float(), draw[:m].float()
+        won = torch.from_numpy(tg["won"][idx]).to(dev)
+        klass = torch.from_numpy(tg["klass"][idx]).to(dev)
+        drawn = torch.from_numpy(tg["drawn"][idx]).to(dev)
+        bce = nn.functional.binary_cross_entropy_with_logits
+        hit = klass >= 0
+        ends = bce(end[..., 0], won, reduction="sum") / n + bce(draw, drawn, reduction="sum") / n
+        if hit.any():
+            ends = ends + nn.functional.cross_entropy(end[..., 1:][hit], klass[hit], reduction="sum") / n
+        total = every + ends
+        if not torch.isfinite(total):
+            raise FloatingPointError("学習の損失が有限でない")
+        total.backward()
+        return {"loss_every": float(every.detach()), "loss_ends": float(ends.detach())}
+
+    def fit(self, tg: dict) -> dict:
+        cfg, brain = self.cfg, self.brain
+        brain.train()
+        brain.opp.eval()
+        brain.push.eval()
+        rng = np.random.default_rng([cfg.seed, self.updates, 1])
+        params = self.learned()
+        chunk = chunk_size(cfg)
+        stats: dict[str, list[float]] = {}
+        for _ in range(cfg.learn_epochs):
+            order = rng.permutation(len(tg["steps"]))
+            for i in range(0, len(order), cfg.learn_minibatch):
+                idx = order[i : i + cfg.learn_minibatch]
+                sums: dict[str, float] = {}
+                self.opt.zero_grad(set_to_none=True)
+                for c in range(0, len(idx), chunk):
+                    for k, v in self._fit_chunk(tg, idx[c : c + chunk], len(idx), chunk).items():
+                        sums[k] = sums.get(k, 0.0) + v
+                nn.utils.clip_grad_norm_(params, 1.0)
+                self.opt.step()
+                # 候補の数が小分けごとに違うので、GPU の空きが形ごとに溜まる。ミニバッチごとに返す
+                memory.empty_gpu_cache(memory.gpu_in_use(self.device))
+                for k, v in sums.items():
+                    stats.setdefault(k, []).append(v)
+        return {k: float(np.mean(v)) for k, v in stats.items()}
+
+    def update(self) -> dict:
+        t0 = time.time()
+        segs, results, timing = self.collect()
+        self.advance(results)
+        t1 = time.time()
+        memory.empty_gpu_cache(memory.gpu_in_use(self.device))
+        tg = self.targets(segs)
+        steps = tg["steps"]
+        stats = self.fit(tg) if steps else {}
+        t2 = time.time()
+        memory.empty_gpu_cache(memory.gpu_in_use(self.device))
+        self.updates += 1
+        nb.record_steps(self.run, self.updates, segs)
+        row = {
+            "update": self.updates,
+            "games": len(results),
+            "steps": len(steps),
+            "seconds": round(time.time() - t0, 1),
+            "seconds_collect": round(t1 - t0, 1),
+            "seconds_fit": round(t2 - t1, 1),
+            "by_rank": nb.by_rank(segs),
+            "push_share": nb.push_share(steps),
+            **stats,
+            **timing.row(),
+            **memory.usage(self.device),
+        }
+        self.save()
+        return row
+
+    def save(self) -> None:
+        save_cpu(
+            {
+                "brain": self.brain.state_dict(),
+                "opt": self.opt.state_dict(),
+                "updates": self.updates,
+                "chains": self.chains,
+            },
+            os.path.join(self.run, "learn.pt"),
+        )
+
+    def evaluate(
+        self, games: int, seed: int = EVAL_SEED, trial: reward.Trial | None = None
+    ) -> tuple[list[pl.Result], nb.StepRows | None]:
+        """このAI1人と評価の相手（`bench`）3人で、`learn_game_mode` の対局を打つ（わざと選ぶことをせず、いちばん
+        選びやすい候補を選ぶ）。集計はしない（learn_numbers.py の `record_eval` で記録に残す）。このAIの席の判断の
+        場面は、局が終わるたびに材料の行にして返す（`StepRows`。押し引きの指示に従えたかを、選び方の乱数を混ぜずに
+        測るため）。`trial`（性能試験。reward.py の `TRIALS`）を渡すと、お題の一部をその試験のものに替えて打ち、
+        場面の材料は残さない（実際の結果だけを数える）。"""
+        cfg = self.cfg
+        rows = nb.StepRows() if trial is None else None
+        results = pl.play(
+            pl.eval_tables(seed, games, cfg.learn_game_mode, self.bench()),
+            {pl.LATEST: self.brain, **self.gens},
+            self.evals,
+            self.analysis,
+            cfg.rule,
+            self.device,
+            cfg.n_envs,
+            greedy=True,
+            on_segment=None if rows is None else rows.add,
+            orders=self.eval_orders if trial is None else reward.PushOrders.from_config(cfg, True, trial),
+            seat_orders=self.eval_seat_orders,
+        )
+        return results, rows
+
+
+def trials_due(tr: Trainer) -> bool:
+    """この評価で性能試験（reward.py の `TRIALS`）も打つか：まだ打っていなければ打ち、そのあとは前の試験から
+    `learn_trial_every` 回の評価ごと（更新の回数で `learn_trial_every` × `learn_eval_every` 回あと）。0 なら
+    打たない。"""
+    every = tr.cfg.learn_trial_every
+    last = nb.last_trial(tr.run)
+    return every > 0 and (last is None or tr.updates - last >= every * tr.cfg.learn_eval_every)
+
+
+def record_evaluation(tr: Trainer, trials: tuple[reward.Trial, ...] = ()) -> dict:
+    """目安の相手と評価の対局を打って記録し（RUN/eval/ と RUN/learn_eval.jsonl。進み具合の画面は、ここから描く）、
+    評価の数字（learn_numbers.py の `eval_numbers`）を返す。打牌選択の学習と押し引きの学習で共通。`trials`
+    （性能試験）を渡すと、評価の対局と同じ配牌と山で試験ごとに打ち、RUN/trials/試験/ に記録して、評価の対局と試験の
+    実際の結果（learn_numbers.py の `trial_numbers`）を評価の行に足す。"""
+    cfg, t0, bench = tr.cfg, time.time(), tr.bench()
+    against = nb.MACHINE_GEN if bench == pl.MACHINE else int(bench)
+    results, rows = tr.evaluate(cfg.learn_eval_games)
+    path = nb.record_eval(tr.run, tr.updates, results, against, rows)
+    with np.load(path) as rec:
+        ev = nb.eval_numbers(rec)  # 世代を残すかを決めるため（数字は残さない。画面の側が記録から計算する）
+        done = {"base": nb.trial_numbers(rec)} if trials else {}
+    for trial in trials:
+        played, _ = tr.evaluate(cfg.learn_eval_games, trial=trial)
+        folder = os.path.join(nb.TRIALS, trial.key)
+        with np.load(nb.record_eval(tr.run, tr.updates, played, against, folder=folder)) as rec:
+            done[trial.key] = nb.trial_numbers(rec)
+    row = {"update": tr.updates, "games": ev["games"], "seconds": round(time.time() - t0, 1)}
+    if done:
+        row["trials"] = done
+    print(json.dumps(row, ensure_ascii=False), flush=True)
+    with open(os.path.join(tr.run, "learn_eval.jsonl"), "a") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return ev
+
+
+def evaluate_and_promote(tr: Trainer) -> bool:
+    """評価を記録し（`record_evaluation`）、平均着順が 2.5 より有意に良ければ、gens なら次の世代を残す。勝ったかを
+    返す。"""
+    cfg, bench = tr.cfg, tr.bench()
+    ev = record_evaluation(tr, reward.TRIALS if trials_due(tr) else ())
+    if ev["rank_p"] >= cfg.learn_promote_p:
+        return False
+    name = "全ツッパの機械" if bench == pl.MACHINE else f"世代{bench}"
+    won = f"{name}を相手にした平均着順 {ev['rank_mean']:.3f} が、2.5 より有意に良い（p＝{ev['rank_p']:.4f}）。"
+    print(won + (f"世代{tr.promote(ev)}として残す" if tr.growing() else "止める"), flush=True)
+    return True
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--run", required=True)
+    parser.add_argument(
+        "--run", default=runs.folder(runs.DISCARD), help="学習のフォルダ（渡さなければ ~/mahjong-runs/discard）"
+    )
     parser.add_argument("--updates", type=int, required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--fresh", action="store_true", help="前の中身を ~/mahjong-runs/archive に移して、始め直す")
+    parser.add_argument(
+        "--evals", help="一人麻雀の評価モデルの網（solo.pt など。初めての回に渡す。RUN/evals.pt に写す）"
+    )
+    parser.add_argument(
+        "--opp",
+        help="相手の読みのモデルの重みを読む、前の回の learn.pt（初めての回に渡す。局の結末の見込みは新しく学ぶ）",
+    )
+    parser.add_argument(
+        "--analysis",
+        help="局の分析モデル（analysis.pt。お題を作るのに使う。渡さなければ、RUN にあるもの。なければ止まる）",
+    )
     add_config_arguments(parser)
     args = parser.parse_args(argv)
-    cfg = config_from_args(args)
-    tr = Trainer(args.run, cfg, args.resume)
-    with open(os.path.join(args.run, "learn_config.json"), "w") as f:
+    cfg = load_config(args, args.run if args.resume else None)
+    if args.fresh and args.resume:
+        raise SystemExit("--fresh と --resume は一緒に使えない")
+    evals, analysis, opp = args.evals, args.analysis, args.opp
+    if args.fresh:
+        old = runs.start_over(args.run)
+        carry = lambda name: os.path.join(old, name) if old and os.path.exists(os.path.join(old, name)) else None  # noqa: E731
+        evals = evals or os.path.join(runs.folder(runs.SOLO), "solo.pt")
+        analysis = analysis or carry("analysis.pt")
+        opp = opp or carry("learn.pt")
+    elif not args.resume and os.path.exists(os.path.join(args.run, "learn.pt")):
+        raise SystemExit(f"{args.run} に前の回がある。続きから回すなら --resume、始め直すなら --fresh を付ける")
+    runs.keep_output(args.run)
+    tr = Trainer(args.run, cfg, args.resume, evals, analysis, opp)
+    save_config(args.run, cfg)
+    # 評価で勝ったときに止めるのは `learn_on_win` が stop のときだけ。頭打ちでは止めない
+    run_updates(tr, args.run, args.updates, lambda t: evaluate_and_promote(t) and not t.growing())
+
+
+def load_config(args: argparse.Namespace, base_run: str | None) -> AiConfig:
+    """設定：`base_run` の learn_config.json（前の回の設定。なければ既定値）を土台に、渡した引数だけ変える
+    （打牌選択の学習と押し引きの学習で共通）。"""
+    saved = os.path.join(base_run, "learn_config.json") if base_run else None
+    base = None
+    if saved and os.path.exists(saved):
+        with open(saved, encoding="utf-8") as f:
+            base = AiConfig.from_dict(json.load(f))
+    return config_from_args(args, base)
+
+
+def save_config(run: str, cfg: AiConfig) -> None:
+    """設定を RUN/learn_config.json に残す（続きから始めるときの土台）。"""
+    with open(os.path.join(run, "learn_config.json"), "w") as f:
         json.dump(asdict(cfg), f, ensure_ascii=False, indent=1)
-    for _ in range(args.updates):
+
+
+def run_updates(tr: Trainer, run: str, updates: int, on_eval) -> None:
+    """更新を `updates` 回回す（打牌選択の学習と押し引きの学習で共通。push_learn.py）：更新の行を画面と
+    RUN/learn_log.jsonl に書き、`learn_eval_every` 回ごとに評価（`on_eval(tr)`。止めるなら True を返す）をする。
+    画面は、ここでは上げない（publish.py の `--watch` が、記録を見て上げる）。"""
+    cfg = tr.cfg
+    for _ in range(updates):
         row = tr.update()
         print(json.dumps(row, ensure_ascii=False), flush=True)
-        with open(os.path.join(args.run, "learn_log.jsonl"), "a") as f:
+        with open(os.path.join(run, "learn_log.jsonl"), "a") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        if tr.updates % cfg.learn_eval_every == 0:
-            ev = {"update": tr.updates, **evaluate(tr.brain, tr.analysis, cfg, tr.device, cfg.learn_eval_games)}
-            print(json.dumps(ev, ensure_ascii=False), flush=True)
-            with open(os.path.join(args.run, "learn_eval.jsonl"), "a") as f:
-                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        if tr.updates % cfg.learn_eval_every == 0 and on_eval(tr):
+            break
 
 
 if __name__ == "__main__":

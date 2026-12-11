@@ -128,6 +128,8 @@ class Start:
     # 副露付き一人麻雀の卓：4席の手牌13枚ずつ（席の順）。あれば、`hand` の代わりに、これを使う（4席とも打ち手）
     table: tuple[tuple[int, ...], ...] | None = None
     doras: str = "all"  # ドラの出し方（`DORAS`）。途中の巡目の場面では、写した対局のものが使われる
+    round_wind: int = 0  # 場風（0＝東場、1＝南場）。途中の巡目の場面では、写した対局のものが使われる
+    name: str = ""  # 決まった卓の名前（確かめの卓。`CHECK_TABLES`）。数字を、卓ごと・席ごとに分けるのに使う
 
 
 @dataclass
@@ -153,6 +155,8 @@ class Trial:
     # 条件のないリーチ（かけた時点で、どの待ちでも狙いに届かない）。打点の狙いでは、打った時点で終わる（制約を破った）
     blind_riichi: bool = False
     tenpai: bool = False  # 最後の自分のツモの前に、テンパイしていたか（和了った回・届かない和了を選んだ回も含む）
+    drawn: bool = False  # 流局で終わったか（和了らず、制約も破らずに、自分のツモがなくなった）
+    drawn_tenpai: bool = False  # 流局したときの最後の手牌（13枚）で、テンパイしていたか
     riichi: bool = False  # リーチしていたか
     ankans: int = 0  # 暗槓した回数
     calls: int = 0  # 鳴いて作った面子の数（チー・ポン・大明槓。加槓は、もとのポンの1つのまま）
@@ -181,7 +185,7 @@ def deal(start: Start, wall_seed: int, rule: GameRule | None = None) -> tuple[Ri
         wanted = {start.me: start.hand}
     for attempt in range(16):
         env = RiichiEnv(game_mode="4p-single", seed=wall_seed + attempt * 1_000_003, rule=rule)
-        obs = env.reset()
+        obs = env.reset(round_wind=start.round_wind) if start.round_wind else env.reset()
         # 親の最初のツモ牌は入れ替えられない。指定のドラ表示牌か、（親でない席の）指定の手牌と重なったら、
         # 山の番号をずらして配り直す
         taken = env.drawn_tile == start.dora or any(
@@ -509,7 +513,8 @@ def describe(start: Start) -> str:
     if start.table is not None:  # 卓：4席の手牌を、席の順に並べる
         hands = "／".join(" ".join(tile_name(t, doras == "all") for t in sorted(h)) for h in start.table)
         shown = "ドラなし" if doras == "none" else f"ドラ表示 {tile_name(start.dora, doras == 'all')}"
-        return f"卓 {hands} {shown}" + ("（赤なし）" if doras == "no_red" else "")
+        wind = "南場 " if start.round_wind else ""
+        return f"卓 {wind}{hands} {shown}" + ("（赤なし）" if doras == "no_red" else "")
     if start.scene is None:
         hand, dora = start.hand, start.dora
     else:
@@ -666,6 +671,13 @@ def _take_win(trial: Trial, env: RiichiEnv, me: int, aim: int, tiles13: list[int
     trial.shape = win_shape([*tiles13, env.drawn_tile, *held], env.drawn_tile)
     trial.value = win_value(aim, left)
     return True
+
+
+def _settle_end(trial: Trial, env: RiichiEnv, me: int) -> None:
+    """流局した試行：流局で終わったことと、最後の手牌でテンパイしていたかを `trial` に書く。"""
+    final = list(env.hands[me])
+    trial.drawn = True
+    trial.drawn_tenpai = len(final) % 3 == 1 and bool(HandEvaluator(sorted(final), list(env.melds[me])).get_waits())
 
 
 def _settle_draw(trial: Trial, env: RiichiEnv, me: int, need: int) -> None:
@@ -851,10 +863,12 @@ def table_steps(
         if hold:
             play.piles.place(env, (env.current_player + 1) % 4)
         obs = env.step(acts)
-    if aim and _kyoku(env) == kyoku:  # その局のまま終わったときだけ、最後の手牌を読める
+    if _kyoku(env) == kyoku:  # その局のまま終わったときだけ、最後の手牌を読める
         for pid, st in seat.items():
             if not st.over:
-                _settle_draw(st.trial, env, pid, AIM_CLASS[aim])
+                _settle_end(st.trial, env, pid)
+                if aim:
+                    _settle_draw(st.trial, env, pid, AIM_CLASS[aim])
     return [st.trial for st in seat.values()]
 
 
@@ -882,7 +896,61 @@ def table_of(wall_seed: int, base: Start | None = None) -> Start:
     fixed = set(base.hand or ()) if env.current_player == base.me else set()
     first.remove(env.drawn_tile if env.drawn_tile not in fixed else next(t for t in first if t not in fixed))
     table = tuple(tuple(sorted(h)) for h in hands)
-    return Start(me=base.me, dora=env.dora_indicators[0], kind=base.kind, table=table)
+    return Start(me=base.me, dora=env.dora_indicators[0], kind=base.kind, table=table, round_wind=base.round_wind)
+
+
+SEAT_NAMES = ("東", "南", "西", "北")  # 席の名前（親から順）
+
+
+def fixed_table(name: str, round_wind: int, dora: str, hands: tuple[str, str, str, str]) -> Start:
+    """牌の名前で書いた4席の手牌（親から順）とドラ表示牌を、卓の出発点にする。
+
+    手牌は、色ごとに「m14689 p0588 s4489 z1」のように書く（m＝萬子、p＝筒子、s＝索子、z＝字牌で 1〜7 が
+    東南西北白發中。0 は赤5）。同じ種類の牌は、卓の中で、番号の違う牌を順に割り当てる（赤でない5は、赤の番号を
+    避ける）。"""
+    used: dict[int, int] = {}
+
+    def take(suit: str, digit: str) -> int:
+        if digit == "0":
+            kind = "mps".index(suit) * 9 + 4
+            if used.get(-kind - 1):
+                raise ValueError(f"{name}：赤5{suit} が2枚ある")
+            used[-kind - 1] = 1
+            return kind * 4
+        kind = 27 + int(digit) - 1 if suit == "z" else "mps".index(suit) * 9 + int(digit) - 1
+        first = 1 if suit != "z" and digit == "5" else 0  # 赤でない5は、赤の番号（種類の1枚目）を使わない
+        n = used.get(kind, 0)
+        if first + n > 3:
+            raise ValueError(f"{name}：{digit}{suit} が多すぎる")
+        used[kind] = n + 1
+        return kind * 4 + first + n
+
+    def parse(text: str) -> tuple[int, ...]:
+        tiles = [take(part[0], d) for part in text.split() for d in part[1:]]
+        if len(tiles) != 13:
+            raise ValueError(f"{name}：手牌が13枚でない（{text}）")
+        return tuple(sorted(tiles))
+
+    table = tuple(parse(h) for h in hands)
+    return Start(dora=take(dora[0], dora[1]), table=table, round_wind=round_wind, name=name)
+
+
+# 確かめの卓（2026-11-23 に決めた。山だけを変えて打つ）。席ごとに、試すことがある：
+# 東場（ドラ2索）：手組を測る。東＝一気通貫と三色、南＝南ポンの速攻と筒子の混一色、西＝鳴いて2000点とリーチ、
+#   北＝国士・索子の染め・七対子
+# 南場（ドラ9索）：和了が近い所からの押しを測る。東＝リーチで4000オールか鳴いて2900点か、南＝ダブ南の速攻・対々和・
+#   七対子、西＝清一色と門前の断幺九、北＝發ポンの1000点か門前か
+CHECK_TABLES = (
+    fixed_table(
+        "東場",
+        0,
+        "s1",
+        ("m14689 p088 s4489 z1", "p125799 m3 s27 z2253", "m23567 p3466 s257 z5", "s13699 m9 p12 z33467"),
+    ),
+    fixed_table(
+        "南場", 1, "s8", ("m347 p3778 s79 z1114", "m2778 p116 s459 z225", "m244456899 p40 s46", "m123 p2399 s567 z663")
+    ),
+)
 
 
 def run_table(

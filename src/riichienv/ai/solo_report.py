@@ -41,17 +41,18 @@ import json
 import math
 import os
 import statistics
-import subprocess
 import time
 from dataclasses import dataclass
 
-from . import solo
+from . import publish, solo
 
 DORAS = (("all", "ドラあり"), ("no_red", "赤なし"), ("none", "ドラなし"))
 AIMS = (("3900", "3900以上"), ("7700", "7700以上"), ("haneman", "跳満以上"))
 PERIOD = 100  # 平均にする区切り（セット）
 TRIALS = 256  # 確かめの、ドラの出し方・狙いごとの試行の数
 MENZEN = solo.FORM_NAMES.index("門前清自摸和")
+# 役の表の行のうち、手役でないもの（合計と、門前なら付く役と、ドラの枚数）
+NOT_HAND = {"和了", "副露", "門前清自摸和", "立直", *(n for n in solo.FORM_NAMES if n.startswith("ドラ"))}
 
 
 @dataclass
@@ -75,12 +76,12 @@ class Model:
     main: bool
     current: bool = False
 
-    def columns(self, doras: str, aim: str, pick) -> list[Column]:
+    def columns(self, doras: str, aim: str, pick, seat: str = "") -> list[Column]:
         """終わった100セットの区切りごとの列。`pick` は、ドラの出し方・狙い1つぶんの数字から値を取る（その頃の
-        記録にない数字なら None）。"""
+        記録にない数字なら None）。`seat`（「東場・東」など）を渡すと、確かめの卓の、その席だけの数字。"""
         raw = []
         for x, row in self.rows:
-            cell = cells(row).get(doras, {}).get(aim)
+            cell = cells(row, seat).get(doras, {}).get(aim)
             value = None if cell is None else pick(cell)
             if value is not None:
                 raw.append((x, value))
@@ -112,8 +113,10 @@ class Board:
 
     @property
     def span(self) -> tuple[int, int]:
-        """横の範囲：いちばん古いモデルの始まりから、いまの区切りの終わりまで。"""
-        x1 = self.base + PERIOD * max(1, math.ceil((self.now - self.base) / PERIOD))
+        """横の範囲：いちばん古いモデルの始まりから、いまの区切りの終わりまで。区切りは、いまのモデルの始まりから
+        数える（同じ置き場所の途中から、モデルを分けたときのため）。"""
+        base = self.current.base
+        x1 = base + PERIOD * max(1, math.ceil((self.now - base) / PERIOD))
         return min(m.base for m in self.models) // PERIOD * PERIOD, x1
 
     def edges(self) -> list[int]:
@@ -125,8 +128,11 @@ class Board:
         return sorted(firsts.values())[1:]
 
 
-def cells(row: dict) -> dict[str, dict]:
-    """確かめの行の、ドラの出し方 → 狙い → 数字。ドラの出し方を分ける前の記録は、ドラありだけ。"""
+def cells(row: dict, seat: str = "") -> dict[str, dict]:
+    """確かめの行の、ドラの出し方 → 狙い → 数字。ドラの出し方を分ける前の記録は、ドラありだけ。`seat` を渡すと、
+    その席だけの数字（席ごとの数字のない記録なら、空）。"""
+    if seat:
+        return {d: by[seat] for d, by in row.get("seats", {}).items() if seat in by}
     if "deal" in row:
         return {"all": row["deal"]}
     return {d: row[d]["deal"] for d, _ in DORAS if d in row}
@@ -168,14 +174,16 @@ def load(path: str) -> Board:
     return Board(models, rounds, checks, base, per)
 
 
-def compare(board: Board, doras: str, aim: str, pick) -> tuple[Column | None, Column | None, Column | None]:
+def compare(
+    board: Board, doras: str, aim: str, pick, seat: str = ""
+) -> tuple[Column | None, Column | None, Column | None]:
     """いまのモデルの最新の列と、比べる相手2つ：1つ前の列と、これまでの最高の列（画面に並べた全部のモデルの、
     いまのモデルの最新の列より前の全部の列の中で、いちばん高いもの）。なければ None。"""
-    own = board.current.columns(doras, aim, pick)
+    own = board.current.columns(doras, aim, pick, seat)
     if not own:
         return None, None, None
     earlier = [
-        c for m in board.models for c in m.columns(doras, aim, pick) if m is not board.current or c.x < own[-1].x
+        c for m in board.models for c in m.columns(doras, aim, pick, seat) if m is not board.current or c.x < own[-1].x
     ]
     return own[-1], own[-2] if len(own) > 1 else None, max(earlier, key=lambda c: c.mean, default=None)
 
@@ -194,13 +202,13 @@ def gap(now: Column, other: Column | None) -> dict | None:
     return {"diff": round(diff, 3), "way": "flat" if abs(diff) <= noise else "up" if diff > 0 else "down"}
 
 
-def answer(board: Board) -> list[dict]:
+def answer(board: Board, seat: str = "") -> list[dict]:
     """いちばん上の答え：和了の9行に、いまのモデルの最新の列と、1つ前の列との差と、これまでの最高の列との差。"""
     out = []
     for d, _ in DORAS:
         for aim, _ in AIMS:
-            now, prev, best = compare(board, d, aim, lambda cell: cell["win"] * TRIALS)
-            if now is None and not any(m.columns(d, aim, lambda cell: cell["win"]) for m in board.models):
+            now, prev, best = compare(board, d, aim, lambda cell: cell["win"] * TRIALS, seat)
+            if now is None and not any(m.columns(d, aim, lambda cell: cell["win"], seat) for m in board.models):
                 continue
             row = {"d": d, "a": aim, "now": None, "prev": None, "best": None}
             if now is not None:
@@ -209,7 +217,7 @@ def answer(board: Board) -> list[dict]:
     return out
 
 
-def graph(board: Board, title: str, key: str) -> dict:
+def graph(board: Board, title: str, key: str, seat: str = "") -> dict:
     """和了・空振り・条件のないリーチの形：表の1行（ドラの出し方 × 狙い）が、グラフ1本。行ごとに、モデルごとの列
     （画面の線）と、いまのモデルの最新の列と、これまでの最高の列（全部のモデルの中から。画面の横線）。`peak` は、9本の
     中でいちばん高い数字（画面は、9本の縦の目盛りをこれにそろえる）。"""
@@ -217,9 +225,9 @@ def graph(board: Board, title: str, key: str) -> dict:
     rows = []
     for d, _ in DORAS:
         for aim, _ in AIMS:
-            lines = [m.columns(d, aim, pick) for m in board.models]
+            lines = [m.columns(d, aim, pick, seat) for m in board.models]
             if any(lines):
-                now, _, best = compare(board, d, aim, pick)
+                now, _, best = compare(board, d, aim, pick, seat)
                 rows.append({"d": d, "a": aim, "lines": [points(cols) for cols in lines]})
                 rows[-1]["now"] = None if now is None else round(now.mean, 3)
                 rows[-1]["best"] = None if best is None else round(best.mean, 3)
@@ -227,23 +235,33 @@ def graph(board: Board, title: str, key: str) -> dict:
     return {"title": title, "peak": peak, "rows": rows}
 
 
-def forms(board: Board, doras: str, aim: str) -> dict | None:
-    """役の表：行＝和了・副露・役の1つずつ。行ごとに、本筋のモデルごとの列（画面の棒。古い順）と、いまのモデルの
-    最新の列と、1つ前の列との差。副露は、鳴きのある確かめで測ったモデルだけ。列が1つもなければ None。"""
+def form(cell: dict, i: int) -> float:
+    """役・ドラの印 `i` の回数を、256回あたりに直す（記録は、試行の数ぶんの回数で、試行の数は変わる）。"""
+    return cell["forms"][i] * TRIALS / max(cell["trials"], 1)
+
+
+def forms(board: Board, doras: str, aim: str, seat: str = "") -> dict | None:
+    """役の表：行＝和了・副露・役の1つずつ。行ごとに、本筋のモデルごとの列（古い順）と、いまのモデルの最新の列と、
+    1つ前の列との差と、これまでの最高（最新の列より前の、本筋のモデルの全部の列の中で）。副露は、鳴きのある確かめで
+    測ったモデルだけ。列が1つもなければ None。"""
     main = [m for m in board.models if m.main]
     picks = [("和了", lambda c: c["win"] * TRIALS, False)]
-    picks.append(("副露", lambda c: c["win"] * TRIALS - c["forms"][MENZEN] if "forms" in c else None, True))
-    picks += [
-        (n, (lambda c, i=i: c["forms"][i] if "forms" in c else None), False) for i, n in enumerate(solo.FORM_NAMES)
-    ]
+    picks.append(("副露", lambda c: c["win"] * TRIALS - form(c, MENZEN) if "forms" in c else None, True))
+    picks += [(n, (lambda c, i=i: form(c, i) if "forms" in c else None), False) for i, n in enumerate(solo.FORM_NAMES)]
     rows = []
     for name, pick, calls_only in picks:
-        segs = [[] if calls_only and m.check != board.current.check else m.columns(doras, aim, pick) for m in main]
+        segs = [
+            [] if calls_only and m.check != board.current.check else m.columns(doras, aim, pick, seat) for m in main
+        ]
         if name in ("和了", "副露") or any(c.mean > 0 for seg in segs for c in seg):
             last = segs[-1] if main and main[-1].current else []
-            rows.append({"name": name, "segs": [points(seg) for seg in segs]})
+            # hand＝手役の行か（和了・副露・門前清自摸和・立直・ドラの枚数は、手組の中身ではなく、桁も大きい）。画面は、
+            # 横の縮尺を、手役の行に合わせる
+            rows.append({"name": name, "hand": name not in NOT_HAND, "segs": [points(seg) for seg in segs]})
+            earlier = [c.mean for seg in segs for c in seg][: -1 if last else None]  # 最新の列より前の、全部の列
             rows[-1]["latest"] = round(last[-1].mean, 3) if last else None
             rows[-1]["diff"] = round(last[-1].mean - last[-2].mean, 3) if len(last) > 1 else None
+            rows[-1]["best"] = round(max(earlier), 3) if last and earlier else None
     if not any(seg for row in rows for seg in row["segs"]):
         return None
     return {"d": doras, "a": aim, "rows": rows}
@@ -253,48 +271,61 @@ def state(path: str, board: Board, goal: int) -> list[tuple[str, str, str]]:
     """上の段：項目と、値と、添え書き。数字をいつ出したか、今どこにいるか、あとどれだけかかるか、PC がどれだけ
     使われているか。"""
     last, checks = board.rounds[-1], board.checks
-    log = path.rstrip("/") + ".log"
-    errors = "—"
-    if os.path.exists(log):
-        with open(log, encoding="utf-8", errors="replace") as f:
-            errors = str(sum(any(w in line for w in ("Traceback", "Error", "Killed", "止める")) for line in f))
     per_round = statistics.mean(r["play_seconds"] + r["fit_seconds"] for r in board.rounds[-5:])
     per_round += statistics.mean(c["play_seconds"] for c in checks[-3:]) / 5
     per_set = per_round / board.per
-    idle = time.time() - os.path.getmtime(os.path.join(path, "solo_log.jsonl"))
-    moving = "動いている" if idle < per_round * 2 + 120 else f"止まっている（{idle / 60:.0f}分 記録なし）"
 
     def when(n: int) -> str:
-        return time.strftime("%m/%d %H:%M", time.localtime(time.time() + (n - board.now) * per_set)) + " ごろ"
+        return publish.when((n - board.now) * per_set)
 
-    nxt = board.base + PERIOD * ((board.now - board.base) // PERIOD + 1)
+    nxt = board.current.base + PERIOD * ((board.now - board.current.base) // PERIOD + 1)
     end = board.base + (goal - board.base) * board.per
     memory = "・".join(f"{v}GB" for v in last["memory_gb"].values())
-    free = ""
-    try:
-        text = subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=10, check=False).stdout
-        free = "空き " + text.strip().splitlines()[-1].split(":")[-1].strip()
-    except (OSError, subprocess.SubprocessError, IndexError):
-        pass
     short = max(cell[a]["short"] * TRIALS for c in checks[-5:] for cell in cells(c).values() for a, _ in AIMS)
     spread = checks[-1].get("nets", {}).get("points", {}).get("spread")
     return [
         ("数字の時刻", time.strftime("%m/%d %H:%M"), ""),
-        ("いま", f"{board.now}セット", f"{moving}　エラー {errors}件"),
+        ("いま", f"{board.now}セット", publish.moving(path, "solo_log.jsonl", per_round)),
         ("次の区切り", f"{nxt}セット", when(nxt)),
         ("終わり", f"{end}セット", when(end)),
         ("1セット", f"{per_set:.0f}秒", ""),
-        ("CPU", f"{os.getloadavg()[0]:.1f}", f"{os.cpu_count()}コア"),
-        ("メモリ", free, f"学習 {memory}"),
+        *publish.machine(memory),
         ("見張り", f"届かない和了 {short:.0f}回", "" if spread is None else f"値の幅 {spread:.3f}"),
     ]
 
 
+KINDS = (("和了", "win"), ("空振り", "miss"), ("条件のないリーチ", "blind_riichi"))
+
+
+def view(board: Board, seat: str = "") -> dict:
+    """画面の中身1つぶん（答え・グラフ・役の表）。`seat` を渡すと、確かめの卓の、その席だけの数字。"""
+    tables = [forms(board, d, aim, seat) for d, _ in DORAS for aim, _ in AIMS]
+    return {
+        "answer": answer(board, seat),
+        "graphs": [graph(board, title, key, seat) for title, key in KINDS],
+        "forms": [table for table in tables if table],
+    }
+
+
+def seats(board: Board) -> list[tuple[str, str]]:
+    """確かめの卓の席（「東場・東」など）と、その配牌。いまのモデルの最新の確かめに、席ごとの数字がなければ、空。"""
+    rows = board.current.rows
+    names = list(next(iter(rows[-1][1].get("seats", {}).values()), {})) if rows else []
+    hands = {
+        f"{t.name}・{solo.SEAT_NAMES[i]}": " ".join(solo.tile_name(x) for x in hand)
+        for t in solo.CHECK_TABLES
+        for i, hand in enumerate(t.table)
+    }
+    return [(name, hands.get(name, "")) for name in names]
+
+
 def data(path: str, goal: int = 2000) -> dict:
-    """学習 `path` の、画面に出す数字の全部。`goal` は、学習の `--rounds` と同じ数。"""
+    """学習 `path` の、画面に出す数字の全部。`goal` は、学習の `--rounds` と同じ数。
+
+    画面の中身は、全部の席を合わせたもの（`answer`・`graphs`・`forms`）と、確かめの卓の席ごとのもの（`views`。
+    席の名前 → 同じ3つ）。席の並びと配牌は、`seats`。"""
     board = load(path)
-    tables = [forms(board, d, aim) for d, _ in DORAS for aim, _ in AIMS]
-    kinds = (("和了", "win"), ("空振り", "miss"), ("条件のないリーチ", "blind_riichi"))
+    each = seats(board)
     return {
         "name": board.current.label,
         "state": state(path, board, goal),
@@ -304,9 +335,9 @@ def data(path: str, goal: int = 2000) -> dict:
         "span": board.span,
         "edges": board.edges(),
         "models": [{"check": m.check, "main": m.main, "current": m.current} for m in board.models],
-        "answer": answer(board),
-        "graphs": [graph(board, title, key) for title, key in kinds],
-        "forms": [table for table in tables if table],
+        **view(board),
+        "seats": each,
+        "views": {name: view(board, name) for name, _ in each},
     }
 
 

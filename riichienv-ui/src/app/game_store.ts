@@ -47,6 +47,25 @@ export async function listGames(): Promise<SavedGame[]> {
     }
 }
 
+/**
+ * The file of games put next to the page: a JSON array of SavedGame, such as
+ * the AI's games that `riichienv.ai.record` writes (its GUI_LOGS).
+ */
+export const PUBLISHED_LOGS = 'logs.json';
+
+/**
+ * The games put next to the page (PUBLISHED_LOGS), listed with the games of
+ * this browser but not saved in it; none if the page has no such file.
+ */
+export async function publishedGames(url: string = PUBLISHED_LOGS, get: typeof fetch = fetch): Promise<SavedGame[]> {
+    try {
+        const response = await get(url);
+        return response.ok ? ((await response.json()) as SavedGame[]) : [];
+    } catch {
+        return [];
+    }
+}
+
 /** Save `game`, in place of what was saved of it before. */
 export async function saveGame(game: SavedGame): Promise<void> {
     const db = await openDb();

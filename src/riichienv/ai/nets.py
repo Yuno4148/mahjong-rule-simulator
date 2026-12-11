@@ -1,36 +1,37 @@
-"""本番のモデルの網：相手の読み、手の進行の読み、押し引き、行動、価値。
+"""本番のモデルの網（設計書9章「本番のモデルの再設計・第2版」）：相手の読み、押し引き、打牌選択。
 
-どの網も、同じ形のトークンの並び（`Encoder`）を Transformer に通す。トークンは、入力の組み立て（`inputs.py`）の
-局・各者・捨て牌・副露・牌の種類・候補と、結果ごとの表のまとまり（17個。`outcome_tokens`）。種類ごとに全結合で
-同じ幅に直し、種類の印を足す。数が変わるもの（捨て牌・副露・候補）は、詰め物を見ない印を使う。
+考える順番は、局面を見る → 相手を読む → 自分の手を測る → どこまで押すかを決める → 打牌を選ぶ。
+
+相手の読みと押し引きの網は、同じ形のトークンの並び（`Encoder`）を Transformer に通す。トークンは、入力の
+組み立て（`inputs.py`）の局・各者・捨て牌・副露・牌の種類・候補と、結果ごとの表のまとまり（17個。agent.py の
+`outcome_tokens`）。種類ごとに全結合で同じ幅に直し、種類の印を足す。数が変わるもの（捨て牌・副露・候補）は、
+詰め物を見ない印を使う。濃淡は、見えていない枚数を4つの行き先（相手3人の手、それ以外）に配る割合に、行と列の
+合計を交互にそろえる計算（`balance`）をかけたもの。山読みの逆算（`wall_estimate`）は「それ以外」の列。
 
 - `OpponentNet`（相手の読み）：相手3人ごとに、テンパイまでの遠さ（3つの分類）、待ち（牌の種類34ごとの確率）、
-  ロンされたときの点数の段（牌の種類ごと）、ツモられたときの点数の段、手の中の濃淡、その相手の次の打牌で起きたこと（向聴数を増やしたか、3人全員に対して当たりうる形の数が0の牌を切ったか）。
-  濃淡は、見えていない枚数を4つの行き先（相手3人の手、それ以外）に配る割合に、行と列の合計を交互にそろえる
-  計算（`balance`）をかけたもの。山読みの逆算（`wall_estimate`）は「それ以外」の列。
-- `ProgressNet`（手の進行の読み）：候補ごとに、テンパイまでの進み、鳴く回数、リーチするか、テンパイしたときの形、
-  局の終わり方、この後に向聴数を増やす打牌をしたか、アガった巡目、アガったときの点数の段と役。
-- `PushNet`（押し引き）：相手ごとの放銃の許容、高打点の下限。どちらも、段ごとに自由な確率（形を決めない）。
-- `ActionNet`（行動）：候補ごとの点数。点数状況（局の situation、各者の conditions、候補の riichi_conditions、
-  結果ごとの表）は見ない。押し引きの決定は、候補と突き合わせた値（`compare`）にして候補に足す。
-
-読みの値の渡し方（利用者の了承の範囲。2026-11-14）：
-- 押し引きの網（`push_inputs`）：相手の読みの出力すべてを、各者・牌の種類・候補のトークンに足す（テンパイまでの
-  遠さ、次の打牌で起きたこと、ツモられたときの点数の段、待ち、ロンされたときの点数の段、濃淡と山にありそうな枚数、候補の
-  待ち・受け入れの牌などの山にありそうな枚数の合計）。手の進行の読みの出力すべて（`progress_features`）も足す。
-- 行動の網：手の進行の読みの出力すべてを足す。相手の読みは、前からのもの（`read_inputs`：各者にテンパイまでの
-  遠さと次の打牌で起きたこと、候補に切る牌がロンされる確率）だけ。
-- 手の進行の読みの網：前からのもの（`read_inputs`）だけ（自分の手を見る段。相手と自分の突き合わせは押し引き）。
-- 価値の網：相手の読みの出力すべて（`push_inputs` の各者・牌の種類）。判断の流れの外の、局の見込みの物差しなので、
-  見込みを正確にする。
-- `ValueNet`（価値）：局の成績の見込み（1つの数）。
+  当たったときの点数の区分（牌の種類ごと）、ツモられたときの点数の区分、手の中の濃淡、牌の種類ごとの「2枚以上
+  持っている」「3枚以上持っている」。点数は、5つの区分（solo.py の `point_class`）。2026-11-13 の「次の打牌で
+  起きたこと」は、ない。局の結末の見込み（`ends`）として、相手ごとの、局の終わりまでに和了する確率と、和了した
+  ときの区分の確率と、局が流局で終わる確率も出す（打牌選択モデルの報酬関数の B に使う）。
+- `opp_summary`：相手がテンパイする前の「高そうかどうか」の材料を、読みから規則で計算する（別の出力として
+  学ばせない）。
+- 自分の手を測る段は、手牌価値モデル（速度評価モデルと打点評価モデル。solo_nets.py の `SoloBrain`。学習の済んだ
+  ものを固定で使う）。候補ごとに、狙い（速度、3900以上、7700以上、跳満以上）ごとの、狙いを満たして和了する確率と、
+  流局したときにテンパイしている確率の、5つの数になる（`ODDS_DIM`）。
+- `PushNet`（押し引き）：押しの度合い（自分の手をどれくらい押し進めるか。0〜1）と、相手ごとの引く度合い。毎巡、
+  局面に加えて、配牌から前の巡までに自分が出した押し引き（`history_row`）を受け取る。打牌選択だけを学ばせる段階では、
+  使わない（学習させる側がお題として渡す）。
+- `DiscardNet`（打牌選択）：候補ごとの点数の材料（agent.py の `score_parts`）と、押し引きの決定（押しの度合いと、
+  相手ごとの引く度合い）だけを受け取り、候補ごとの選びやすさ（ロジット）を出す。
 """
 
 from __future__ import annotations
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 
+from . import solo
 from .inputs import BLOCK_DIM, DIMS, LAYOUT, N_CAND_KINDS
 
 # Transformer の「推論の近道」（評価の状態で、勾配を取らないときに使う、まとめて計算する別の手順）を使わない。
@@ -40,37 +41,65 @@ if hasattr(torch.backends, "mha") and hasattr(torch.backends.mha, "set_fastpath_
     torch.backends.mha.set_fastpath_enabled(False)
 
 TIERS = 24  # 点数の段の数（条件計算機の1つの「誰が、誰から」の段は22。余裕を持たせる）
-TOL = TIERS + 1  # 放銃の許容 L：段 L 以上を打たない（0＝絶対に打たない、TIERS＝何点でもよい）
-FLOOR = TIERS  # 高打点の下限：0＝何点でもよい、f＝段 f 以上
 GROUP_ROWS = 24  # 結果ごとの表の1つのまとまりの行の数（詰め物を含む）
 ROW_DIM = 7  # 1行の値：自分の最終順位の確率4、成績の見込み、確定か、自分の点数の動き
 GROUP_DIM = GROUP_ROWS * ROW_DIM + 1
 N_GROUPS = 17
-YAKU = 64  # 役の番号の数（本体の役の番号は、これより小さい）
-TURN_BINS = 8  # 巡目の区切り：0、1、2、3、4〜5、6〜8、9以上、たどり着かない
-END_KINDS = 8  # 局の終わり方：ツモ、ロン、テンパイで流局、ノーテンで流局、放銃、ツモられ、横移動、途中流局
-OPP_EXTRA = 3 + 2  # 各者のトークンに足す相手の読み（前からのもの）：テンパイまでの遠さ3、次の打牌で起きたこと2
-CAND_EXTRA = 3  # 候補のトークンに足す相手の読み（前からのもの）：切る牌がロンされる確率（相手3人）
-PUSH_OPP_EXTRA = OPP_EXTRA + TIERS  # 押し引きの網の各者のトークン：上のものと、ツモられたときの点数の段
-KIND_EXTRA = 3 + 3 * TIERS + 4  # 押し引きの網の牌の種類のトークン：待ち3、ロンの点数の段（3人）、濃淡4（÷4）
-CAND_WALL = 4  # 候補の、山にありそうな枚数の合計：待ち・受け入れ、進む牌、良くなる牌、役ありテンパイになる牌
-PUSH_CAND_EXTRA = CAND_EXTRA + CAND_WALL  # 押し引きの網の候補のトークン：上のものと、山の枚数の合計
-COMPARE_DIM = 3 + 1  # 決定と候補の比べ：許容を超える見込み3、下限を満たす見込み1
-PROGRESS_HEADS = {  # 手の進行の読みの出力と、その幅（押し引き・行動に、すべて確率にして渡す）
-    "tenpai_turn": TURN_BINS,
-    "calls": 4,
-    "riichi": 1,
-    "good": 1,
-    "wait_kinds": 3,
-    "end": END_KINDS,
-    "shanten_up": 1,
-    "win_turn": TURN_BINS,
-    "win_tier": TIERS,
-    "yaku": YAKU,
-}
-PROGRESS_DIM = sum(PROGRESS_HEADS.values())
-BINARY_HEADS = ("riichi", "good", "shanten_up")  # 1つの値（シグモイド）
-MULTI_HEADS = ("yaku",)  # 役ごとに別々の確率（シグモイド）
+CLASSES = solo.N_CLASSES  # 点数の区分の数（5）
+WIN_DIM = 3 + CLASSES  # 和了の候補の、だれから（自分から見た相手3人。ツモは、どれも0）と、点数の区分
+
+OPPONENTS = 3  # 自分から見た相手（下家・対面・上家の順。各者のトークンの1〜3番）
+AIMS = len(solo.AIMS)  # 手牌価値モデルの狙い（速度、3900以上、7700以上、跳満以上）
+ODDS_DIM = AIMS + 1  # 手牌価値モデルの、候補ごとの確率：狙いごとの和了の確率と、流局したときにテンパイしている確率
+ORDERS = 1 + OPPONENTS  # 押し引きの決定：押しの度合い、相手ごとの引く度合いの順
+ORDER_PULL = 1  # 押し引きの決定の中の、相手ごとの引く度合いの始まり
+# 加工した局情報（agent.py の `Task`）。点数が動く終わり方ごとに、そのあとの自分の最終成績。
+# 終わり方の並び：自分の和了（ツモ、下家・対面・上家からのロン × 区分）、自分の放銃（相手3人 × 区分）、相手のツモ
+# （相手3人 × 区分）、相手どうしのロン（和了る相手3人 × 放銃するほかの2人 × 区分）、牌山が尽きた流局（自分がテンパイ、
+# ノーテン）。
+SOURCES = 4
+E_WIN = 0
+E_DEAL = E_WIN + SOURCES * CLASSES
+E_TSUMO = E_DEAL + OPPONENTS * CLASSES
+E_RON = E_TSUMO + OPPONENTS * CLASSES
+E_DRAW = E_RON + OPPONENTS * 2 * CLASSES
+N_EVENTS = E_DRAW + 2
+# 打牌選択の網が受け取る、加工した局情報：終わり方ごとの、最終成績の変わり方（N_EVENTS）、点数が動かなかったときの
+# 最終成績、局の割引、この局より後に続く局の数（÷8）。成績は、成績の式の1着とラスの差で割る
+VIEW_DIM = N_EVENTS + 2
+
+
+class Outcomes:
+    """局情報（`agent.Task.view` を束ねたもの。B, VIEW_DIM 以上）から、終わり方ごとの最終成績の変わり方を、名前で
+    取り出す。値は、成績の式の1着とラスの差で割った最終成績の変わり方（上がれば正、下がれば負）。"""
+
+    def __init__(self, view: Tensor):
+        self.v = view.float()[:, :N_EVENTS]
+        self.b = self.v.shape[0]
+
+    def wins(self) -> Tensor:
+        """自分の和了（B, だれから 4, 区分）。だれからは、ツモ、下家・対面・上家からのロンの順。"""
+        return self.v[:, E_WIN:E_DEAL].reshape(self.b, SOURCES, CLASSES)
+
+    def win_mean(self) -> Tensor:
+        """自分の和了の、ツモと相手3人からのロンの4通りの平均（B, 区分）。だれから和了るかが分からないときに使う。"""
+        return self.wins().mean(1)
+
+    def deal_in(self) -> Tensor:
+        """自分の放銃（B, 相手, 区分）。"""
+        return self.v[:, E_DEAL:E_TSUMO].reshape(self.b, OPPONENTS, CLASSES)
+
+    def tsumo(self) -> Tensor:
+        """相手のツモ（B, 相手, 区分）。"""
+        return self.v[:, E_TSUMO:E_RON].reshape(self.b, OPPONENTS, CLASSES)
+
+    def ron(self) -> Tensor:
+        """相手どうしのロン（B, 和了る相手, 放銃するほかの2人, 区分）。"""
+        return self.v[:, E_RON:E_DRAW].reshape(self.b, OPPONENTS, 2, CLASSES)
+
+    def draw(self) -> tuple[Tensor, Tensor]:
+        """牌山が尽きた流局の、自分がテンパイだったときと、ノーテンだったとき（どちらも B）。"""
+        return self.v[:, E_DRAW], self.v[:, E_DRAW + 1]
 
 
 def _at(kind: str, name: str) -> int:
@@ -80,20 +109,33 @@ def _at(kind: str, name: str) -> int:
 
 # 入力の中の位置
 KIND_UNSEEN = 36  # 牌の種類のトークンの、見えていない枚数（÷4）
+RIICHI = 10  # 各者のトークンの、リーチしているかの印（inputs.rs）
 PLAYER_MELDS = 13  # 各者のトークンの、副露の数（÷4）
 CAND_KIND = _at("cand", "action")  # 候補のトークンの、行動の種類（N_CAND_KINDS。ツモ・ロンのアガリを含む）
 CAND_DISCARD = CAND_KIND + N_CAND_KINDS  # 候補のトークンの、切る牌の種類（34）
-CAND_TENPAI = _at("cand", "state") + 3  # 候補のトークンの、テンパイか
 CAND_WAITS = _at("cand", "waits")  # 候補のトークンの、待ち・受け入れの残り枚数（34種、÷4）
 CAND_DRAW_TILES = _at("cand", "draw_tiles")  # 候補のトークンの、引く牌ごとの印（34種 × 進む・良くなる・役ありテンパイ）
-CAND_POINTS = _at("cand", "points")  # 候補のトークンの、点数（34種 × 5）
+KIND_DANGER = _at("kinds", "danger")  # 牌の種類のトークンの、相手3人ごとの、当たりうる形の数（3 × 5）
+KIND_DORA = _at("kinds", "dora")  # 牌の種類のトークンの、ドラの枚数（0〜3の one-hot）
 
 
-def turn_bin(n: int | None) -> int:
-    """自分のツモの回数を、巡目の区切りにする（None はたどり着かない）。"""
-    if n is None:
-        return TURN_BINS - 1
-    return [0, 1, 2, 3, 4, 4, 5, 5, 5][n] if n < 9 else 6
+OPP_READ = 3 + CLASSES  # 各者に足す読み：テンパイまでの遠さ3、ツモられたときの点数の区分
+OPP_SUMMARY = 9  # 各者に足す、規則で計算した材料（`opp_summary`）
+# 牌の種類に足す読み：待ち3、当たったときの区分（3人）、濃淡4、2枚以上3、3枚以上3
+KIND_READ = 3 + 3 * CLASSES + 4 + 3 + 3
+CAND_READ = 3 + 3 * CLASSES  # 候補に足す読み：切る牌が当たる確率（相手3人）と、当たったときの区分（相手3人）
+CAND_WALL = 4  # 候補の、山にありそうな枚数の合計（`cand_wall_read`）
+READ_EXTRA = {
+    "players": OPP_READ + OPP_SUMMARY,
+    "kinds": KIND_READ,
+    "cand": CAND_READ + CAND_WALL + ODDS_DIM,
+}  # 押し引きの網
+# 押し引きの網が受け取る、配牌から前の巡までの自分の押し引き（`history_row`）：巡ごとに、押しの度合いと相手ごとの
+# 引く度合いと、その巡があるかの印。1局の自分の打牌は、鳴きで増えても24巡に収まる（それより多ければ、新しい
+# 24巡だけを渡す）
+HISTORY_TURNS = 24
+HISTORY_STEP = 1 + OPPONENTS + 1
+HISTORY_DIM = HISTORY_TURNS * HISTORY_STEP
 
 
 class Encoder(nn.Module):
@@ -169,7 +211,7 @@ def opponent_hand_sizes(players: Tensor) -> Tensor:
 
 
 class OpponentNet(nn.Module):
-    """相手の読みのモデル。"""
+    """相手の読みのモデル。正解は、どれも、その時点の相手の本当の手から作る（learn2.py の `truth_targets`）。"""
 
     USE = ("round", "players", "discards", "melds", "kinds")
 
@@ -179,70 +221,48 @@ class OpponentNet(nn.Module):
         self.iters = iters
         w = width
         self.tenpai = nn.Linear(w, 3)
-        self.push = nn.Linear(w, 2)
-        self.tsumo = nn.Linear(w, TIERS)
+        self.tsumo = nn.Linear(w, CLASSES)
         self.opp_to_kind = nn.Linear(w, w)
-        self.kind_head = nn.Sequential(nn.Linear(w, w), nn.GELU(), nn.Linear(w, 1 + TIERS + 1))
+        # 牌の種類ごと・相手ごと：待ち1、当たったときの区分、2枚以上1、3枚以上1、濃淡の配り方1
+        self.kind_head = nn.Sequential(nn.Linear(w, w), nn.GELU(), nn.Linear(w, 1 + CLASSES + 2 + 1))
         self.other = nn.Linear(w, 1)
+        self.end = nn.Linear(w, 1 + CLASSES)  # 相手ごとの、局の終わりまでに和了するか1と、和了したときの区分
+        self.draw = nn.Linear(w, 1)  # 局が流局で終わるか（局のトークンから）
+
+    def ends(self, x: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+        """局の結末の見込みのロジット：相手ごとの、局の終わりまでに和了するか1と、和了したときの区分
+        （B, 3, 1 + 区分）と、局が流局で終わるか（B）。網の胴体には勾配を流さない（学ばせるのは、この2つの出力の
+        重みだけ）。"""
+        with torch.no_grad():
+            h = self.enc(x, self.USE)
+        return self.end(h["players"][:, 1:]), self.draw(h["round"][:, 0]).squeeze(-1)
 
     def forward(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
         h = self.enc(x, self.USE)
         opp = h["players"][:, 1:].contiguous()  # (B, 3, W)
         kinds = h["kinds"]  # (B, 34, W)
-        z = self.kind_head(kinds.unsqueeze(1) + self.opp_to_kind(opp).unsqueeze(2))  # (B, 3, 34, 2+T)
+        z = self.kind_head(kinds.unsqueeze(1) + self.opp_to_kind(opp).unsqueeze(2))  # (B, 3, 34, …)
         alloc = torch.cat([z[..., -1].transpose(1, 2), self.other(kinds)], -1)  # (B, 34, 4)
         unseen = x["kinds"][..., KIND_UNSEEN] * 4.0
         hands = opponent_hand_sizes(x["players"])
         cols = torch.cat([hands, (unseen.sum(-1, keepdim=True) - hands.sum(-1, keepdim=True)).clamp_min(0)], -1)
-        counts = balance(alloc, unseen, cols, self.iters)
         return {
             "tenpai": self.tenpai(opp),  # (B, 3, 3)
-            "push": self.push(opp),  # (B, 3, 2)
-            "tsumo": self.tsumo(opp),  # (B, 3, T)
+            "tsumo": self.tsumo(opp),  # (B, 3, 区分)
             "wait": z[..., 0],  # (B, 3, 34)
-            "ron": z[..., 1 : 1 + TIERS],  # (B, 3, 34, T)
+            "ron": z[..., 1 : 1 + CLASSES],  # (B, 3, 34, 区分)
+            "hold2": z[..., 1 + CLASSES],  # (B, 3, 34)
+            "hold3": z[..., 2 + CLASSES],  # (B, 3, 34)
             "alloc": alloc,  # (B, 34, 4) そろえる前
-            "density": counts,  # (B, 34, 4) そろえた後の枚数
+            "density": balance(alloc, unseen, cols, self.iters),  # (B, 34, 4) そろえた後の枚数
+            "end": self.end(opp),  # (B, 3, 1 + 区分) 局の終わりまでに和了するか、和了したときの区分
+            "draw": self.draw(h["round"][:, 0]).squeeze(-1),  # (B,) 局が流局で終わるか
         }
 
 
 def wall_estimate(out: dict[str, Tensor]) -> Tensor:
     """山読みの逆算：山にありそうな枚数（B, 34）。"""
     return out["density"][..., 3]
-
-
-def read_inputs(x: dict[str, Tensor], out: dict[str, Tensor]) -> dict[str, Tensor]:
-    """前からの相手の読みの値を足した写し（手の進行の読み・行動の網が受け取る）：各者にテンパイまでの遠さと
-    次の打牌で起きたこと（OPP_EXTRA）、候補に切る牌が相手3人それぞれにロンされる確率（CAND_EXTRA）。"""
-    t = torch.softmax(out["tenpai"], -1)
-    p = torch.sigmoid(out["push"])
-    opp = torch.cat([t, p], -1)  # (B, 3, OPP_EXTRA)
-    wait = torch.sigmoid(out["wait"]).transpose(1, 2)  # (B, 34, 3)
-    x1 = dict(x)
-    x1["players"] = torch.cat([x["players"], torch.cat([torch.zeros_like(opp[:, :1]), opp], 1)], -1)
-    x1["cand"] = torch.cat([x["cand"], cand_wait_read(x, wait)], -1)
-    return x1
-
-
-def push_inputs(x: dict[str, Tensor], out: dict[str, Tensor]) -> dict[str, Tensor]:
-    """相手の読みの出力すべてを足した写し（押し引きの網と価値の網が受け取る。価値の網は各者・牌の種類だけを使う）：各者（PUSH_OPP_EXTRA）、牌の種類
-    （KIND_EXTRA）、候補（PUSH_CAND_EXTRA）。"""
-    b = x["kinds"].shape[0]
-    t = torch.softmax(out["tenpai"], -1)
-    p = torch.sigmoid(out["push"])
-    ts = torch.softmax(out["tsumo"], -1)
-    opp = torch.cat([t, p, ts], -1)  # (B, 3, PUSH_OPP_EXTRA)
-    players = torch.cat([torch.zeros_like(opp[:, :1]), opp], 1)
-    wait = torch.sigmoid(out["wait"]).transpose(1, 2)  # (B, 34, 3)
-    ron = torch.softmax(out["ron"], -1).transpose(1, 2).reshape(b, 34, 3 * TIERS)
-    dens = out["density"] / 4.0  # (B, 34, 4)
-    kinds = torch.cat([wait, ron, dens], -1)
-    cand = torch.cat([cand_wait_read(x, wait), cand_wall_read(x, wall_estimate(out))], -1)
-    xp = dict(x)
-    xp["players"] = torch.cat([x["players"], players], -1)
-    xp["kinds"] = torch.cat([x["kinds"], kinds], -1)
-    xp["cand"] = torch.cat([x["cand"], cand], -1)
-    return xp
 
 
 def cand_wait_read(x: dict[str, Tensor], kind_wait: Tensor) -> Tensor:
@@ -261,120 +281,134 @@ def cand_wall_read(x: dict[str, Tensor], wall: Tensor) -> Tensor:
     return torch.einsum("bckm,bk->bcm", masks, wall) / 16.0
 
 
-def progress_features(progress: dict[str, Tensor]) -> Tensor:
-    """手の進行の読みの出力を、すべて確率にして並べたもの（B, C, PROGRESS_DIM）。"""
-    parts = []
-    for k in PROGRESS_HEADS:
-        v = progress[k]
-        if k in BINARY_HEADS:
-            parts.append(torch.sigmoid(v).unsqueeze(-1))
-        elif k in MULTI_HEADS:
-            parts.append(torch.sigmoid(v))
-        else:
-            parts.append(torch.softmax(v, -1))
-    return torch.cat(parts, -1)
+def opp_summary(x: dict[str, Tensor], out: dict[str, Tensor]) -> Tensor:
+    """相手ごとの、「高そうかどうか」の材料（B, 3, OPP_SUMMARY）。読み（濃淡、2枚以上、3枚以上）から、規則で計算する。
+
+    ドラの枚数の見込み（÷4。赤は数えない）、字牌の対子の数の見込み（÷4）、字牌の暗刻の数の見込み（÷4）、色の寄り
+    （萬子・筒子・索子・字牌の、手の中の割合）、対子の数の見込み（÷7）、暗刻の数の見込み（÷4）。
+    役牌かどうか（場風・自風・三元牌）は分けず、字牌をまとめて数える。"""
+    dens = out["density"][..., :3].transpose(1, 2)  # (B, 3, 34) 枚数の見込み
+    dora = (x["kinds"][..., KIND_DORA : KIND_DORA + 4] * torch.arange(4, device=dens.device)).sum(-1)  # (B, 34)
+    h2, h3 = torch.sigmoid(out["hold2"]), torch.sigmoid(out["hold3"])
+    size = dens.sum(-1, keepdim=True).clamp_min(1.0)
+    suits = torch.stack([dens[..., a:b].sum(-1) for a, b in ((0, 9), (9, 18), (18, 27), (27, 34))], -1) / size
+    one = lambda v: v.unsqueeze(-1)  # noqa: E731
+    return torch.cat(
+        [
+            one((dens * dora.unsqueeze(1)).sum(-1) / 4.0),
+            one(h2[..., 27:].sum(-1) / 4.0),
+            one(h3[..., 27:].sum(-1) / 4.0),
+            suits,
+            one(h2.sum(-1) / 7.0),
+            one(h3.sum(-1) / 4.0),
+        ],
+        -1,
+    )
 
 
-READ_EXTRA = {"players": OPP_EXTRA, "cand": CAND_EXTRA}  # `read_inputs` で足した幅
-PUSH_EXTRA = {
-    "players": PUSH_OPP_EXTRA,
-    "kinds": KIND_EXTRA,
-    "cand": PUSH_CAND_EXTRA + PROGRESS_DIM,
-}  # 押し引きの網（価値の網は、このうち各者・牌の種類）
+def safe_kinds(x: dict[str, Tensor]) -> Tensor:
+    """牌の種類ごと・相手3人ごとの、当たりうる形が1つも残っていない印（B, 34, 3）。本体が数えたコンボ数（待ちの種類
+    5つ）が全部0の牌：現物・フリテン（リーチ後・同巡内の見逃し）と、形を作る牌が見えきった牌。"""
+    b = x["kinds"].shape[0]
+    return x["kinds"][..., KIND_DANGER : KIND_DANGER + 15].reshape(b, 34, 3, 5).sum(-1) == 0
 
 
-class ProgressNet(nn.Module):
-    """手の進行を読むモデル（候補ごと）。"""
+def wait_prob(x: dict[str, Tensor], out: dict[str, Tensor]) -> Tensor:
+    """牌の種類ごと・相手3人ごとの、ロンされる確率（B, 34, 3）。相手の読みのモデルの出力に、当たりうる形が1つも残って
+    いない牌（`safe_kinds`）は0とする（網の出力はぴったり0にならないので、現物を確かに安全な牌として渡すため）。"""
+    return torch.sigmoid(out["wait"]).transpose(1, 2).masked_fill(safe_kinds(x), 0.0)
 
-    USE = ("round", "players", "discards", "melds", "kinds", "cand")
 
-    def __init__(self, width: int = 128, layers: int = 3):
-        super().__init__()
-        self.enc = Encoder(READ_EXTRA, width, layers)
-        self.heads = nn.ModuleDict({k: nn.Linear(width, n) for k, n in PROGRESS_HEADS.items()})
+def cand_ron_read(x: dict[str, Tensor], out: dict[str, Tensor]) -> Tensor:
+    """候補が切る牌の、相手3人それぞれに当たる確率と、当たったときの点数の区分の確率（B, C, CAND_READ）。
+    切らない候補は0。"""
+    b, c = x["cand"].shape[:2]
+    disc = x["cand"][..., CAND_DISCARD : CAND_DISCARD + 34]  # (B, C, 34) one-hot
+    wait = wait_prob(x, out)  # (B, 34, 3)
+    ron = torch.softmax(out["ron"], -1)  # (B, 3, 34, 区分)
+    klass = torch.einsum("bck,bokt->bcot", disc, ron).reshape(b, c, 3 * CLASSES)
+    return torch.cat([cand_wait_read(x, wait), klass], -1)
 
-    def forward(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
-        h = self.enc(x, self.USE)["cand"]
-        out = {k: head(h) for k, head in self.heads.items()}
-        for k in BINARY_HEADS:
-            out[k] = out[k].squeeze(-1)
-        return out
+
+def read_inputs(x: dict[str, Tensor], out: dict[str, Tensor], odds: Tensor) -> dict[str, Tensor]:
+    """相手の読みの出力すべてと、手牌価値モデルの確率 `odds`（B, C, ODDS_DIM）を足した写し（押し引きの網が
+    受け取る）。足す幅は `READ_EXTRA`。"""
+    b = x["kinds"].shape[0]
+    opp = torch.cat([torch.softmax(out["tenpai"], -1), torch.softmax(out["tsumo"], -1), opp_summary(x, out)], -1)
+    players = torch.cat([torch.zeros_like(opp[:, :1]), opp], 1)  # 自分の行は0
+    wait = wait_prob(x, out)  # (B, 34, 3)
+    ron = torch.softmax(out["ron"], -1).transpose(1, 2).reshape(b, 34, 3 * CLASSES)
+    hold = [torch.sigmoid(out[k]).transpose(1, 2) for k in ("hold2", "hold3")]
+    kinds = torch.cat([wait, ron, out["density"] / 4.0, *hold], -1)
+    cand = torch.cat([cand_ron_read(x, out), cand_wall_read(x, wall_estimate(out)), odds], -1)
+    xr = dict(x)
+    xr["players"] = torch.cat([x["players"], players], -1)
+    xr["kinds"] = torch.cat([x["kinds"], kinds], -1)
+    xr["cand"] = torch.cat([x["cand"], cand], -1)
+    return xr
+
+
+def history_row(turns: list) -> np.ndarray:
+    """配牌から前の巡までの自分の押し引き `turns`（巡ごとに、押しの度合いと相手ごとの引く度合い。古い順）を、押し引きの
+    網が受け取る形（`HISTORY_DIM`）にする。巡 i は i 番目の行（その巡があるかの印を1にする）。まだない巡の行は0。"""
+    out = np.zeros((HISTORY_TURNS, HISTORY_STEP), np.float32)
+    recent = turns[-HISTORY_TURNS:]
+    if recent:
+        out[: len(recent), :-1] = np.asarray(recent, np.float32)
+        out[: len(recent), -1] = 1.0
+    return out.reshape(-1)
 
 
 class PushNet(nn.Module):
-    """押し引きの網：すべての入力を見て、決定を出す。"""
+    """押し引きの網：局の情報・相手の情報・自分の情報と、配牌から前の巡までに自分が出した押し引き（`history_row`。
+    局のトークンに足す）を見て、2つを出す（どれもロジット。シグモイドで0〜1の度合いになる）。
+
+    - 押しの度合い（B）：自分の手を和了に向けてどれくらい押し進めるか。押しは相手に向けてするものではないので、
+      自分の手について1つ。局のトークンから出す。
+    - 相手ごとの引く度合い（B, 3）：その相手への放銃をどれくらい避けるか。各者のトークン（相手3人）から出す。
+    前の巡までの押し引きを受け取るので、この手をここまでどう押し引きしてきたかを見て、この巡の続きを決められる。
+    正解は、同じ配牌からの打ち比べで作る（push_learn.py）。"""
 
     USE = ("round", "players", "discards", "melds", "kinds", "cand", "groups")
 
     def __init__(self, width: int = 128, layers: int = 3):
         super().__init__()
-        self.enc = Encoder(PUSH_EXTRA, width, layers)
-        self.tol = nn.Linear(width, TOL)  # 相手ごと：段ごとに自由な確率
-        self.floor = nn.Linear(width, FLOOR)
+        extra = {**READ_EXTRA, "round": READ_EXTRA.get("round", 0) + HISTORY_DIM}
+        self.enc = Encoder(extra, width, layers)
+        self.policy = nn.Linear(width, 1)
+        self.pull = nn.Linear(width, 1)
 
-    def forward(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
+    def forward(self, x: dict[str, Tensor], history: Tensor) -> tuple[Tensor, Tensor]:
+        """押しの度合い（B）・相手ごとの引く度合い（B, 3）のロジット。`x` は `read_inputs` の写し、`history` は前の
+        巡までの押し引き（B, HISTORY_DIM）。"""
+        x = dict(x)
+        x["round"] = torch.cat([x["round"], history.to(x["round"].dtype)], -1)
         h = self.enc(x, self.USE)
         r = h["round"][:, 0]
-        return {
-            "tol": self.tol(h["players"][:, 1:].contiguous()),  # (B, 3, TOL)
-            "floor": self.floor(r),  # (B, FLOOR)
-        }
+        pull = self.pull(h["players"][:, 1:]).squeeze(-1)
+        return self.policy(r).squeeze(-1), pull
 
 
-def compare(x: dict[str, Tensor], opp: dict[str, Tensor], progress: dict[str, Tensor], tol, floor) -> Tensor:
-    """決定と候補の比べ（B, C, COMPARE_DIM）。`tol`（B, 3）、`floor`（B,）は選んだ段の番号。
-
-    - 放銃の許容（相手ごと）：その候補が切る牌で、許容を超える点数をロンされる見込み
-      ＝ ロンされる確率の読み × 点数の段の読みのうち、許容の段以上の確率の合計。
-    - 高打点の下限：テンパイの候補は、下限以上のロン（リーチして切る候補はリーチしたロン）になる待ちの枚数の割合。
-      テンパイでない候補は、手の進行の読み「アガったときの点数の段」のうち、下限以上の確率の合計。
-    """
-    b, c = x["cand"].shape[:2]
-    dev = x["cand"].device
-    disc = x["cand"][..., CAND_DISCARD : CAND_DISCARD + 34]  # (B, C, 34)
-    ron = torch.softmax(opp["ron"], -1)  # (B, 3, 34, T)
-    j = torch.arange(TIERS, device=dev)
-    over = (j.view(1, 1, -1) >= tol.unsqueeze(-1)).float()  # (B, 3, T) 許容を超える段
-    p_over = (ron * over.unsqueeze(2)).sum(-1) * torch.sigmoid(opp["wait"])  # (B, 3, 34)
-    exceed = torch.einsum("bck,bok->bco", disc, p_over)
-    # 高打点の下限
-    pts = x["cand"][..., CAND_POINTS : CAND_POINTS + 170].reshape(b, c, 34, 5)
-    riichi = x["cand"][..., CAND_KIND + 1] > 0.5
-    tier_ron = torch.round(torch.where(riichi.unsqueeze(-1), pts[..., 1], pts[..., 0]) * 22.0) - 1.0  # 段（なしは −1）
-    waits = x["cand"][..., CAND_WAITS : CAND_WAITS + 34] * 4.0
-    meet = ((tier_ron >= floor.view(-1, 1, 1).float()) & (tier_ron >= 0)).float()
-    tenpai_meet = (meet * waits).sum(-1) / waits.sum(-1).clamp_min(1e-6)
-    win = torch.softmax(progress["win_tier"], -1)  # (B, C, T)
-    read_meet = (win * (j.view(1, 1, -1) >= floor.view(-1, 1, 1)).float()).sum(-1)
-    tenpai = x["cand"][..., CAND_TENPAI] > 0.5
-    floor_meet = torch.where(tenpai, tenpai_meet, read_meet).unsqueeze(-1)
-    return torch.cat([exceed, floor_meet], -1)
+PARTS = AIMS + AIMS + OPPONENTS + OPPONENTS  # 候補ごとの点数の材料（agent.py の `score_parts`）
 
 
-class ActionNet(nn.Module):
-    """行動の網：候補ごとに点数を付ける。点数状況は見ない（入力の側で外す）。"""
+class DiscardNet(nn.Module):
+    """打牌選択の網：押し引きの決定と、候補ごとの点数の材料だけを見て、候補の中から1つを選ぶ。打牌・鳴き・リーチ・
+    和了を扱う。
 
-    USE = ("round", "players", "discards", "melds", "kinds", "cand")
+    受け取るもの：候補ごとの点数の材料（agent.py の `score_parts`。狙いごとの和了の確率、和了したときとしなかった
+    ときの最終成績の差、相手ごとの当たる確率、当たったときの最終成績の変わり方）と、押し引きの決定（押しの度合いと、
+    相手ごとの引く度合い）。点数の材料を組み立てた後の点数は受け取らない（受け取ると、押し引きの決定を使わなくても
+    点数を読めてしまう）。候補ごとに同じ全結合の網を通して、候補ごとの選びやすさ（ロジット。B, C。詰め物の候補は
+    −1e9）を出す。"""
 
-    def __init__(self, width: int = 128, layers: int = 3):
+    def __init__(self, width: int = 128):
         super().__init__()
-        self.enc = Encoder({**READ_EXTRA, "cand": CAND_EXTRA + PROGRESS_DIM + COMPARE_DIM}, width, layers)
-        self.score = nn.Linear(width, 1)
+        self.net = nn.Sequential(
+            nn.Linear(PARTS + ORDERS, width), nn.GELU(), nn.Linear(width, width), nn.GELU(), nn.Linear(width, 1)
+        )
 
-    def forward(self, x: dict[str, Tensor]) -> Tensor:
-        h = self.enc(x, self.USE)["cand"]
-        return self.score(h).squeeze(-1).masked_fill(~x["cand_mask"], -1e9)
-
-
-class ValueNet(nn.Module):
-    """価値の網：局の成績の見込み。"""
-
-    USE = ("round", "players", "discards", "melds", "kinds", "groups")
-
-    def __init__(self, width: int = 128, layers: int = 3):
-        super().__init__()
-        self.enc = Encoder({"players": PUSH_OPP_EXTRA, "kinds": KIND_EXTRA}, width, layers)
-        self.head = nn.Linear(width, 1)
-
-    def forward(self, x: dict[str, Tensor]) -> Tensor:
-        return self.head(self.enc(x, self.USE)["round"][:, 0]).squeeze(-1)
+    def forward(self, parts: Tensor, orders: Tensor, mask: Tensor) -> Tensor:
+        """`parts`（B, C, PARTS）、`orders`（B, ORDERS）、`mask`（B, C。本物の候補）。"""
+        wide = orders.to(parts.dtype).unsqueeze(1).expand(-1, parts.shape[1], -1)
+        return self.net(torch.cat([parts, wide], -1)).squeeze(-1).masked_fill(~mask, -1e9)

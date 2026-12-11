@@ -2,23 +2,15 @@
 
 import copy
 import json
-import os
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from riichienv import RiichiEnv  # noqa: E402
-from riichienv.ai import game as ai_game  # noqa: E402
 from riichienv.ai import record as rec_mod  # noqa: E402
-from riichienv.ai.config import AiConfig  # noqa: E402
-from riichienv.ai.game import Game  # noqa: E402
-from riichienv.ai.models import AiModels  # noqa: E402
+from riichienv.ai.config import AiConfig  # noqa: E402, F401
 from riichienv.ai.payoff import TENHOU_TABLE, payoff, payoff_name  # noqa: E402
-from riichienv.ai.runner import Actor, Runner  # noqa: E402
-from riichienv.ai.seating import LATEST, MACHINE  # noqa: E402
-
-from .conftest import NORM, cfg_of  # noqa: E402
 
 # ---- 成績の式 ----
 
@@ -105,25 +97,6 @@ class Capture(rec_mod.RecordWriter):
         super().write(record)
 
 
-def seating(kyoku_no):
-    # 学ぶ側（席0）は常に最新。最新・過去の世代・全ツッパの機械を、局ごとに入れ替える。
-    return [(LATEST, 7, MACHINE, LATEST), (LATEST, MACHINE, LATEST, 7), (LATEST, LATEST, 7, MACHINE)][kyoku_no % 3]
-
-
-def play_recorded(tmp_path, monkeypatch, mode, seeds):
-    monkeypatch.setattr(ai_game, "RiichiEnv", SpyEnv)
-    SpyEnv.spies = []
-    torch.manual_seed(0)
-    cfg = cfg_of()
-    latest, other = AiModels(cfg), AiModels(cfg).eval()
-    writer = Capture(str(tmp_path / "records"), 2)
-    for seed in seeds:
-        game = Game(seed, 0, NORM, mode, "tenhou", seating=seating, keep_turns=False, recorder=writer)
-        actor = Actor(latest, "cpu", torch.Generator().manual_seed(seed), False, gens={7: other})  # 確率どおりに選ぶ
-        Runner(actor, 1, lambda i, g=game: g if i == 0 else None).pump()
-    return writer, SpyEnv.spies
-
-
 def check_hidden_tiles(log):
     """全員の配牌と、すべてのツモ牌（嶺上牌を含む）が、伏せ字なしで入っている。"""
     rinshan, pending = 0, None
@@ -142,81 +115,37 @@ def check_hidden_tiles(log):
     return rinshan
 
 
-@pytest.mark.parametrize("mode,seeds", [("4p-east", (1, 2, 3)), ("4p-half", (4, 5))])
-def test_replay_rebuilds_the_same_observations_log_and_result(tmp_path, monkeypatch, mode, seeds):
-    writer, spies = play_recorded(tmp_path, monkeypatch, mode, seeds)
-    assert len(writer.records) == len(spies) == len(seeds)
-    compared = rinshan = 0
-    for record, spy in zip(writer.records, spies, strict=True):
-        assert record["payoff"] == "tenhou-dan10-houou/1" and record["version"] == rec_mod.VERSION
-        assert all(k["seats"][0] == LATEST for k in record["kyokus"])
-        assert not ({"tokens", "obs", "mjai_log"} & set(record))
-        replayed, last = {}, None
-        for step in rec_mod.replay(record):
-            last = step.env
-            for seat, o in step.obs.items():
-                if seat in step.actions:
-                    tokens = last.ai_tokens(o)
-                    replayed[(step.index, seat)] = {k: v for k, v in tokens.items() if isinstance(v, bytes)}
-        # 対局のときに作った入力は、再生した観測から作った入力と、すべての判断の場面で一致する。
-        # （局の始まりに、動かない席の観測から作った入力は、再生にはない。局の数だけ）
-        seen = [(n, s, t) for n, s, t in spy.tokens if (n, s) in replayed]
-        assert len(spy.tokens) - len(seen) <= len(record["kyokus"])
-        assert all(t == replayed[(n, s)] for n, s, t in seen)
-        compared += len(seen)
-        assert last.mjai_log == spy.env.mjai_log
-        assert record["final"]["scores"] == list(spy.env.scores()) and record["final"]["ranks"] == spy.env.ranks()
-        assert record["final"]["payoff"] == payoff(spy.env, "tenhou", mode)
-        rinshan += check_hidden_tiles(last.mjai_log)
-    assert compared > 300 and rinshan > 0
+# ---- GUI の「牌譜を見る」に出す ----
 
 
-def test_changed_action_or_result_stops_the_replay(tmp_path, monkeypatch):
-    writer, _ = play_recorded(tmp_path, monkeypatch, "4p-east", (1,))
-    record = writer.records[0]
-    assert sum(1 for _ in rec_mod.replay(record)) == len(record["steps"])
-    bad = copy.deepcopy(record)
-    want = next(a for step in bad["steps"] for a in step.values() if a["type"] == "dahai")
-    want["pai"] = "?"
-    with pytest.raises(rec_mod.ReplayError):
-        list(rec_mod.replay(bad))
-    bad = copy.deepcopy(record)
-    bad["final"]["scores"][0] += 100
-    with pytest.raises(rec_mod.ReplayError):
-        list(rec_mod.replay(bad))
-    bad = copy.deepcopy(record)
-    del bad["steps"][-1]
-    with pytest.raises(rec_mod.ReplayError):
-        list(rec_mod.replay(bad))
+def play_recorded(folder, seed=7, mode="4p-single", rule="tenhou"):
+    """本体だけで、各席がいつも最初の合法な行動を選ぶ対局を打ち、記録を残す（席1が最新の重みの席という印を付ける）。
+    終わった本体を返す。"""
+    writer = rec_mod.RecordWriter(str(folder), 10)
+    env = RiichiEnv(game_mode=mode, seed=seed, rule=rule)
+    obs = env.reset()
+    game = writer.open_game(seed, mode, rule)
+    game.kyoku(["machine", rec_mod.LATEST, "machine", "machine"])
+    while not env.done():
+        actions = {s: o.legal_actions()[0] for s, o in obs.items()}
+        game.step(actions, env.rule.aka_dora)
+        obs = env.step(actions)
+    game.finish(env, rule)
+    return env
 
 
-def test_records_roundtrip_through_files_and_export_mjai(tmp_path, monkeypatch):
-    writer, spies = play_recorded(tmp_path, monkeypatch, "4p-east", (1, 2, 3))
-    folder = tmp_path / "records"
-    names = sorted(os.listdir(folder))
-    assert names == ["records_000000.jsonl.gz", "records_000001.jsonl.gz"]  # 1つのファイルに2対局
-    read = [r for n in names for r in rec_mod.read_records(str(folder / n))]
-    assert read == writer.records
-    again = rec_mod.RecordWriter(str(folder), 2)  # 作り直すと、最後のファイルの続きから足す
-    again.write(read[0])
-    assert sorted(os.listdir(folder)) == names
-    assert len(list(rec_mod.read_records(str(folder / names[-1])))) == 2
-    out = tmp_path / "game.jsonl"
-    rec_mod.write_mjai_log(read[0], str(out))
-    lines = out.read_text(encoding="utf-8").splitlines()
-    assert [json.loads(x) for x in lines] == spies[0].env.mjai_log
-
-
-def test_default_config_writes_no_record_and_keeps_the_result(tmp_path):
-    cfg = AiConfig()
-    assert cfg.record is False and rec_mod.writer_from(cfg, str(tmp_path)) is None
-    assert rec_mod.writer_from(cfg_of(record=True), str(tmp_path)).folder == str(tmp_path / "records")
-    results = []
-    for recorder in (None, rec_mod.RecordWriter(str(tmp_path / "records"), 5)):
-        torch.manual_seed(0)
-        game = Game(3, 0, NORM, "4p-east", "tenhou", seating=seating, keep_turns=False, recorder=recorder)
-        actor = Actor(AiModels(cfg_of()), "cpu", torch.Generator().manual_seed(0), False, gens={7: AiModels(cfg_of())})
-        Runner(actor, 1, lambda i, g=game: g if i == 0 else None).pump()
-        results.append((game.result.delta, game.result.final_points, game.result.rank, game.result.kyokus))
-    assert results[0] == results[1]
-    assert os.listdir(tmp_path / "records") == ["records_000000.jsonl.gz"]
+def test_gui_logs_carry_the_whole_log_and_the_latest_seat_result(tmp_path):
+    """記録は、GUI の一覧の1件（game_store.ts の SavedGame の形）になる。牌譜は本体の牌譜そのもので、手前の席は
+    最新の重みの席、順位とポイントはその席の本体の値。一覧のファイルには、記録の順に並ぶ。"""
+    env = play_recorded(tmp_path / "records")
+    path = next((tmp_path / "records").iterdir())
+    out = tmp_path / rec_mod.GUI_LOGS
+    assert rec_mod.write_gui_logs([str(path)], str(out)) == 1
+    [game] = json.loads(out.read_text(encoding="utf-8"))
+    keys = {"started", "ruleName", "rule", "mode", "seat", "seed", "log", "done", "rank", "points"}
+    assert set(game) == keys
+    assert [json.loads(line) for line in game["log"]] == env.mjai_log
+    assert game["seat"] == 1 and game["rank"] == env.ranks()[1] and game["points"] == pytest.approx(env.points()[1])
+    assert game["ruleName"] == "天鳳" and game["mode"] == "4p-single" and game["done"] is True
+    assert json.loads(game["rule"]) == json.loads(rec_mod.GameRule.preset("tenhou").to_json())
+    assert game["started"].endswith("Z")

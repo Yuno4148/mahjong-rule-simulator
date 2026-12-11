@@ -1,0 +1,25 @@
+<style>
+/* 学習の切り替え：どの画面にも、いちばん上に出す（publish.py が、画面の終わりに足す）。色は画面の文字の色を使う */
+#runs{display:flex;flex-wrap:wrap;gap:4px 18px;max-width:560px;margin:0 auto 20px;font-size:13px}
+#runs a{color:inherit;opacity:.65;text-decoration:none;padding:4px 0;border-bottom:2px solid transparent}
+#runs a[aria-current]{opacity:1;font-weight:600;border-bottom-color:currentColor}
+</style>
+<div id="runs" role="navigation" aria-label="学習" data-root="{root}" data-here="{here}"></div>
+<script>
+"use strict";
+// 公開の場所にある学習の一覧（runs.json。上げ役が上げるたびに書く）を読んで、学習ごとの画面への道を並べる。見ている
+// 学習に印を付ける。画面のいちばん上に置く
+(() => {
+  const nav = document.getElementById("runs");
+  const { root, here } = nav.dataset;
+  document.body.prepend(nav);
+  fetch(root + "runs.json", { cache: "no-store" })
+    .then((r) => r.json())
+    .then((list) => {
+      nav.innerHTML = list
+        .map(([name, title]) => `<a href="${root}${name}/"${name === here ? ' aria-current="page"' : ""}>${title}</a>`)
+        .join("");
+    })
+    .catch(() => {}); // 読めなければ、切り替えを出さない（画面の中身はそのまま出る）
+})();
+</script>

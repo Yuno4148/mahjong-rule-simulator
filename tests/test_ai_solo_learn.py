@@ -11,7 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from riichienv import parse_hand  # noqa: E402
-from riichienv.ai import solo  # noqa: E402
+from riichienv.ai import runs, solo  # noqa: E402
 from riichienv.ai import solo_check as sc  # noqa: E402
 from riichienv.ai import solo_goal as sg  # noqa: E402
 from riichienv.ai import solo_learn as sl  # noqa: E402
@@ -71,7 +71,7 @@ def test_forms_are_one_chance_per_candidate_and_form():
     brain = SoloBrain(32, 1)
     sc = scenes(2)
     for aim in (0, 3):
-        logits, forms, shapes = brain.outputs(sc, [aim] * 2, CPU)
+        logits, forms, shapes, _ = brain.outputs(sc, [aim] * 2, CPU)
         assert forms.shape == (*logits.shape, len(solo.FORM_NAMES))
         assert shapes.shape == (*logits.shape, solo.SHAPE_DIM)
         chances = brain.forms(sc, aim, CPU)
@@ -204,10 +204,11 @@ def test_a_round_runs_and_saves(tmp_path):
         assert 0.0 <= r["riichi"] <= 1.0 and r["ankan"] >= 0 and sum(r["classes"]) == round(r["win"] * 4)
         assert (r["win_draws_left"] is None) == (r["win"] == 0)
         assert len(r["forms"]) == len(solo.FORM_NAMES) and r["forms"][0] == round(r["win"] * 4)  # 門前ツモは、和了の数
-    parts = ("", "_form", "_shape", "_grad", "_grad_max")
-    assert set(row["loss"]) - {"points_teach"} == {f"{n}{p}" for n in ("speed", "points") for p in parts} | {
-        "points_own"
-    }
+    parts = ("", "_form", "_shape", "_win", "_grad", "_grad_max")
+    # 流局したときのテンパイの確率は、速度評価モデルだけが、流局で終わった試行があったときに学ぶ
+    assert set(row["loss"]) - {"points_teach", "speed_tenpai"} == {
+        f"{n}{p}" for n in ("speed", "points") for p in parts
+    } | {"points_own"}
     assert len(row["starts"]) == 2 and all(s.startswith("席") and "ドラ表示" in s for s in row["starts"])
     assert "テンパイ" in sl._line(row)
     check = tr.check()
@@ -383,7 +384,7 @@ def test_a_table_round_learns_from_all_four_seats_and_adds_teacher_tables(tmp_pa
     teach = row["all"].get("teach", {})
     assert all(teach[name]["trials"] <= 2 * 4 for name in solo.AIMS[1:] if name in teach)
     check = tr.check()
-    assert check["all"]["deal"]["speed"]["trials"] == 1 * 2 * 4  # 確かめ：卓1つ（4席）× 山2
+    assert check["all"]["deal"]["speed"]["trials"] == 2 * 2 * 4  # 確かめ：決まった2卓（4席ずつ）× 山2
 
 
 def test_random_pick_decides_call_or_pass_first():
@@ -439,3 +440,39 @@ def test_report_graphs_of_one_kind_carry_one_peak():
     got = sr.graph(board, "和了", "win")
     assert got["peak"] == 128 and len(got["rows"]) == 2  # 画面は、どの行の縦の目盛りも、多い行（128回）に合わせる
     assert got["rows"][1]["lines"] == [[[100, 25.6], [200, 25.6]]] and got["rows"][1]["now"] == 25.6
+
+
+def test_odds_learn_only_from_own_trials():
+    """確率の出力は、評価モデルが自分で打った回の場面だけから学ぶ。教師の回の場面は、損失に入らない。"""
+    me = SimpleNamespace(device="cpu")
+    odds = torch.tensor([[0.0, 0.0], [5.0, 0.0]])  # 1行目：自分で打った回、2行目：教師の回
+    trials = [
+        SimpleNamespace(won=False, drawn=False, drawn_tenpai=False),
+        SimpleNamespace(won=False, drawn=True, drawn_tenpai=True),
+    ]
+    win, tenpai = sl.Trainer._odds_losses(me, odds, trials, [True, False], True)
+    assert win.item() == pytest.approx(math.log(2.0), abs=1e-6)  # 自分で打った回の1行だけ（ロジット0、正解0）
+    assert tenpai.item() == 0.0  # 流局で終わった試行は教師の回だけなので、学ばせる行がない
+
+
+def test_cli_fresh_moves_the_old_run_and_reset_odds_keeps_the_rest(tmp_path, monkeypatch, capsys):
+    """`--fresh` は前の中身を archive に移して始め直す。`--reset-odds` は、その網の確率の出力の重みだけを
+    初めの値に戻す。"""
+    monkeypatch.setattr(runs, "ROOT", str(tmp_path))
+    run = tmp_path / "solo"
+    args = ["--run", str(run), "--device", "cpu", "--hands", "1", "--walls", "2", "--chunk", "8"]
+    args += ["--width", "32", "--layers", "1", "--check-hands", "1", "--check-walls", "2", "--check-every", "100"]
+    sl.main([*args, "--rounds", "1", "--fresh"])
+    assert (run / "solo.pt").exists() and (run / "out.log").exists()
+    with pytest.raises(SystemExit):
+        sl.main([*args, "--rounds", "2"])  # 前の回があるのに、--resume も --fresh もない
+    tr = sl.Trainer(sl.SoloConfig(width=32, layers=1), CPU, log=lambda *_: None)
+    tr.load(str(run))
+    before = {k: v.clone() for k, v in tr.brain.state_dict().items()}
+    tr.reset_odds("points")
+    after = tr.brain.state_dict()
+    changed = {k for k in before if not torch.equal(before[k], after[k])}
+    assert changed and all(k.startswith("points.odds.") for k in changed)
+    sl.main([*args, "--rounds", "1", "--fresh"])
+    assert len(list((tmp_path / runs.ARCHIVE).iterdir())) == 1  # 前の中身は archive に1つ
+    capsys.readouterr()

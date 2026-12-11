@@ -52,8 +52,8 @@ const COMBO_DIM: usize = 11;
 /// 名前の付いたまとまり（名前、始まり、長さ）。
 pub type Groups = &'static [(&'static str, usize, usize)];
 
-pub const ROUND_DIM: usize = 61;
-pub const ROUND_GROUPS: Groups = &[("situation", 0, 49), ("progress", 49, 11), ("dora", 60, 1)];
+pub const ROUND_DIM: usize = 62;
+pub const ROUND_GROUPS: Groups = &[("situation", 0, 49), ("progress", 49, 11), ("dora", 60, 2)];
 pub const PLAYER_DIM: usize = 85;
 pub const PLAYER_GROUPS: Groups = &[("seat", 0, 17), ("conditions", 17, 68)];
 pub const DISCARD_DIM: usize = 65;
@@ -237,8 +237,10 @@ fn round_token(obs: &Observation, ctx: &AiContext, table: &ConditionTable) -> Ve
     onehot(&mut t, 4, Some(rel(p.haitei_seat as usize, me)));
     t.push(obs.discards[me].len() as f32 / TURN_UNIT);
     t.push(obs.discards.iter().map(Vec::len).sum::<usize>() as f32 / (4.0 * TURN_UNIT));
-    // dora（1）
+    // dora（2）：ドラ表示牌の枚数と、赤5がドラになるルールか。赤の印は、赤5が見えるまで、どこにも出ない。
+    // この印がないと、赤のある局とない局が、同じ場面に見える（5の周りの価値を、使い分けられない）
     t.push(obs.dora_indicators.len() as f32 / 5.0);
+    flag(&mut t, rule.aka_dora);
     debug_assert_eq!(t.len(), ROUND_DIM);
     t
 }

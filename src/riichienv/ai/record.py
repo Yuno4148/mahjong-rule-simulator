@@ -19,14 +19,16 @@
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import json
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from importlib import metadata
 
-from riichienv import RiichiEnv
+from riichienv import GameRule, RiichiEnv
 
 from .payoff import is_multi, payoff, payoff_name
 
@@ -183,3 +185,71 @@ def write_mjai_log(record: dict, path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         for event in env.mjai_log:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+# ---- GUI の「牌譜を見る」に出す ----
+
+GUI_LOGS = "logs.json"  # GUI（riichienv-ui）が、ページと同じ場所から読む対局の一覧（game_store.ts の PUBLISHED_LOGS）
+# ルールのプリセットの、GUI での名前（riichienv-ui/src/app/rules.ts の PRESET_LABELS と同じ）
+RULE_NAMES = {
+    "renmei": "連盟公式",
+    "saikouisen": "最高位戦",
+    "kyoukai": "協会",
+    "wrc": "WRC",
+    "tenhou": "天鳳",
+    "mjsoul": "雀魂",
+}
+LATEST = "latest"  # 記録の打ち手のうち、最新の重みの席（play.py の LATEST）
+
+
+def gui_game(record: dict, started: str) -> dict:
+    """記録1件を再生して、GUI の「牌譜を見る」の一覧の1件（riichienv-ui の game_store.ts の `SavedGame` と同じ形）に
+    する。手前の席は、最初の局で最新の重みが座った席（いなければ席0）。順位とポイントは、その席のもの。`started` は
+    一覧の日時（ISO 8601）。ルールはプリセットの名前で記録したものに限る。"""
+    env = None
+    for step in replay(record):
+        env = step.env
+    if env is None:
+        raise ReplayError("行動が1つもない記録")
+    seats = record["kyokus"][0]["seats"] if record["kyokus"] else []
+    seat = seats.index(LATEST) if LATEST in seats else 0
+    return {
+        "started": started,
+        "ruleName": RULE_NAMES.get(record["rule"], record["rule"]),
+        "rule": GameRule.preset(record["rule"]).to_json(),
+        "mode": record["game_mode"],
+        "seat": seat,
+        "seed": record["seed"],
+        "log": [json.dumps(e, ensure_ascii=False) for e in env.mjai_log],
+        "done": True,
+        "rank": int(env.ranks()[seat]),
+        "points": float(env.points()[seat]),
+    }
+
+
+def write_gui_logs(paths: list[str], out: str) -> int:
+    """記録のファイル `paths` の対局を、順に `gui_game` にして、GUI の一覧のファイル `out`（`GUI_LOGS`）に書く。
+    一覧の日時は、記録のファイルを書き終えた時刻に、ファイルの中の何局目かの秒を足したもの（記録は打った時刻を
+    持たないため。並び順と、一覧の中で日時が重ならないことのため）。書いた対局の数を返す。"""
+    games = []
+    for path in paths:
+        written = datetime.fromtimestamp(os.path.getmtime(path), timezone.utc)
+        for i, record in enumerate(read_records(path)):
+            started = (written + timedelta(seconds=i)).isoformat().replace("+00:00", "Z")
+            games.append(gui_game(record, started))
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(games, f, ensure_ascii=False, separators=(",", ":"))
+    return len(games)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="対局の記録を、GUI の「牌譜を見る」に出す一覧のファイルにする")
+    parser.add_argument("records", nargs="+", help="記録のファイル（records_*.jsonl.gz）")
+    where = f"書き出す一覧のファイル（GUI のページと同じ場所の {GUI_LOGS}）"
+    parser.add_argument("--gui-logs", required=True, help=where)
+    args = parser.parse_args(argv)
+    print(f"{write_gui_logs(args.records, args.gui_logs)} 対局を {args.gui_logs} に書いた")
+
+
+if __name__ == "__main__":
+    main()

@@ -9,8 +9,10 @@ from riichienv import RiichiEnv  # noqa: E402
 from riichienv import _riichienv as core  # noqa: E402
 from riichienv.ai import analysis as an  # noqa: E402
 from riichienv.ai import round_table as rt  # noqa: E402
-from riichienv.ai.features import PLAYER_DEALER_TURNS, ROUND_REMAINING  # noqa: E402
 from riichienv.ai.payoff import payoff, payoff_from_values  # noqa: E402
+
+ROUND_REMAINING = slice(0, 8)  # 局のトークンの、残りの局数（one-hot）
+PLAYER_DEALER_TURNS = 9  # 各者のトークンの、残りの親番の数
 
 
 def play(mode, seed, rule="tenhou"):

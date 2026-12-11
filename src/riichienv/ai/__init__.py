@@ -1,43 +1,23 @@
-"""対局AI（第1段階）の学習の仕組み。
+"""対局AI（設計は docs/design.md の9章「本番のモデルの再設計・第2版」）。
 
-`import riichienv` からはこの部分を読み込まない（PyTorch がなくても本体は動く）。使うときは
-`riichienv.ai.models` などを直接 import する。PyTorch は追加の依存（`ai`）で入れる：
+`import riichienv` からはこの部分を読み込まない（PyTorch がなくても本体は動く）。PyTorch は追加の依存（`ai`）で入れる。
+本体（Rust）は `--release` で作る。結果は、リポジトリの外のフォルダに保存する。フォルダは学習ごとに1つ
+（~/mahjong-runs/solo・~/mahjong-runs/discard。runs.py）。始め直すときは `--fresh` で、前の中身を archive に移す。
 
-    uv sync --extra ai          # Linux では CPU 版の PyTorch、Mac では PyPI の版（MPS が使える）。Colab は setup.sh
-    pip install 'mahjong-rule-simulator[ai]'
+考える順番：局面を見る → 相手を読む → 自分の手を測る → どこまで押すかを決める → 打牌を選ぶ。
 
-入口のコマンド（結果はリポジトリの外のフォルダ RUN に保存する）。本体（Rust）は `--release` で作り直す
-（`--release` なしは約10倍遅い）：
+    python -m riichienv.ai.solo_learn --rounds N --resume    # 手牌価値モデル（一人麻雀）の学習（--fresh で始め直す）
+    python -m riichienv.ai.learn --updates N --resume        # 打牌選択モデルの学習（--fresh で始め直す）
 
-    uv sync --extra ai
-    uv run --extra ai maturin develop --uv --release         # 本体の作り直し（Python のテストや学習の前に）
-
-    python -m riichienv.ai.normalize --out RUN              # 正規化の値を測る（全ツッパ4人の天鳳の東風戦・半荘戦）
-    python -m riichienv.ai.check_device --run RUN           # 計算する場所（CPU と、あれば GPU）の確かめ。要点を短く出す
-    python -m riichienv.ai.train --out RUN --time-limit 600  # 学習（段階1：1局だけの対局）。--resume で再開
-    python -m riichienv.ai.report --run RUN      # 比べる表と注意の印（同じ表が RUN/report.txt にも）
-    python -m riichienv.ai.evaluate --run RUN                # 保存した重みの評価（1局だけ・東風戦・半荘戦）
-
-段階2（東風戦・半荘戦。設定の mix_east / mix_half で対局の長さの割合を決める）：
-
-    python -m riichienv.ai.outcome --run RUN                 # 最終的なポイントの予測のモデル（作り直しも同じ）
-    python -m riichienv.ai.train --out RUN --resume --mix-single 0.5 --mix-east 0.25 --mix-half 0.25
-    # 学習の相手は自分と同じモデル：最新の重みと過去の世代（RUN/generations/）を混ぜる（設定 latest_prob など）
-    python -m riichienv.ai.goal --run RUN [--games 10000]    # 目標の判定（95%信頼区間の下の端が0超か）
-
-回す手順・RUN の中のファイル・止め方は docs/ai_runbook.md。
-作業場所によらず、コマンドは同じ。GPU は、その計算機にあるもの（CUDA があれば CUDA、なければ MPS。
-memory.gpu_kind）を使う。Colab は colab/ai_colab.ipynb（ドライブの job.sh を走らせる）。
-作業場所の設定（device など。config.py の WORKPLACE_FIELDS）は、保存から引き継がない。
-
-設定の項目は `riichienv.ai.config.AiConfig` を参照（`--width 128 --device mps` のように上書きできる）。
-作りは、docs/design.md の「対局AI」と、設計メモの「4つのモデルと学習の仕組み」のとおり。
-
-- features.py：トークンを numpy の配列にし、正規化する　　config.py：設定
-- game.py：卓（Game）と席（Seat。判断の流れ）　　seating.py：席の決め方　　generations.py：過去の世代の重み
-- runner.py：多くの対局をまとめてモデルに通す　　monitor.py：学習のデータ集めの見張りの集計
-- models.py：4つのモデル　　batching.py：テンソルへの変換と、選ぶ・確率の計算
-- outcome.py：最終的なポイントの予測のモデル（段階2）　goal.py：目標の判定の評価（段階2）
-- ppo.py：PPO の更新　　checkpoint.py：保存と再開　　memory.py：メモリと GPU の見張り
-- train.py / evaluate.py / normalize.py / check_device.py / report.py：入口
+- inputs.py：入力の組み立て（本体の出力を、網に通す形にする）　　config.py：設定
+- analysis.py：局の分析モデル　　round_table.py：結果ごとの表と、局の成績　　payoff.py：成績の式
+- solo.py・solo_nets.py・solo_goal.py・solo_learn.py：一人麻雀の場、速度評価モデルと打点評価モデル、教師、学習
+- solo_report.py・solo_check.py：一人麻雀の学習の進み具合の画面の数字、何切るの確かめ
+- publish.py：進み具合の画面（solo_report.html・learn_report.html。どの画面にも学習の切り替え switch.html を
+  足す）を、学習ごとに GitHub Pages に上げる
+- nets.py：相手の読み・押し引き・打牌選択の網　　agent.py：1手を決める打ち手
+- play.py：対局を同時に進める　　learn.py：打牌選択モデルの学習と評価　　reward.py：押し引きのお題と報酬関数
+- learn_numbers.py：学習の記録と、進み具合の画面の数字
+- runs.py：学習のフォルダ　　record.py：対局の記録
+- checkpoint.py・memory.py・lock.py・sync.py：保存、メモリの見張り、使用中の印、置き場との同期
 """

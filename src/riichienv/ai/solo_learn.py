@@ -25,11 +25,18 @@
 山は、本物の決まりのままずれる（ずらさないのは、教師のみの卓だけ）。1つの卓の4席は、それぞれ1つの試行として、同じように学ばせる（出発点1つで、
 4つの手牌ぶん）。教師の回は、4席とも教師の卓にする（教師は、鳴ける牌が出た時点で最終形を作り直して、鳴くか
 どうかを決める。solo_goal.py の `Teacher`）。狙いに届く最終形が1つもない席は、教師として打てないので、学ばせない。
-途中の巡目の手は、使わない。
+途中の巡目の手は、使わない。学習の卓は、`south_share` の割合で南場にする（残りは東場）。
+確かめは、決まった2卓（solo.py の `CHECK_TABLES`。東場の卓と南場の卓）を、山だけ `check_walls` 通りに変えて打つ。
+数字は、卓と席ごとにも分けて残す（記録の `seats`）。
 
-使い方：
-  python -m riichienv.ai.solo_learn --run RUN --rounds 100            # 新しく始める
-  python -m riichienv.ai.solo_learn --run RUN --rounds 100 --resume   # 続きから
+進み具合の画面は、学習の中では上げない。学習とは別に動かしている上げ役（publish.py の `--watch`）が、学習の
+フォルダの記録を見て上げる。画面に出す最後の巡は、RUN/goal.json（`--rounds`。始めるたびに書く）から読む。
+
+使い方（RUN は、渡さなければ ~/mahjong-runs/solo。runs.py）：
+  python -m riichienv.ai.solo_learn --rounds 100 --fresh         # 始め直す（前の中身は ~/mahjong-runs/archive へ）
+  python -m riichienv.ai.solo_learn --rounds 100 --resume        # 続きから
+  python -m riichienv.ai.solo_learn --rounds 3200 --resume --reset-odds points  # 打点評価モデルの確率の出力だけ
+                                                                 # 初めの値に戻して、続きから（1回だけ付ける）
   python -m riichienv.ai.solo_learn --run RUN --replay 1              # 残してある網で、1巡目の配牌と山を打ち直す
   python -m riichienv.ai.solo_learn --run RUN --check-only --net RUN/solo_0500.pt  # 残してある網で、確かめだけ
 
@@ -57,7 +64,7 @@ from functools import partial
 import numpy as np
 import torch
 
-from . import solo, solo_goal
+from . import publish, runs, solo, solo_goal
 from .inputs import PASS, Scene
 from .solo_nets import SoloBrain, probe, to_unit, widen
 
@@ -84,7 +91,7 @@ class SoloConfig:
     layers: int = 3
     seed: int = 0
     threads: int = 0  # 対局を進める並列の数（0は CPU の数）
-    check_hands: int = 8  # 確かめに使う出発点の数
+    check_hands: int = 8  # 確かめに使う出発点の数（副露付き一人麻雀では使わない。卓は `solo.CHECK_TABLES`）
     check_walls: int = 32
     check_every: int = 5  # 何巡ごとに確かめるか
     mid_share: float = 0.5  # 出発点を、途中の巡目の手にする確率（たまっていれば）
@@ -107,8 +114,11 @@ class SoloConfig:
     keep_every: int = 25  # 何巡ごとに、網を別の名前（solo_巡.pt）でも残すか（0なら残さない）
     keep_range: str = ""  # 毎巡、網を別の名前でも残す巡の範囲（例 "501-615"。空なら、ない）
     # 1なら、副露付き一人麻雀：出発点を卓（4席の手牌）にして、4席とも打ち手にする。`hands` は卓の数、`chunk` は
-    # 同時に打つ席の数（卓は、その4分の1）、`check_hands` は確かめの席の数（卓は、その4分の1）になる
+    # 同時に打つ席の数（卓は、その4分の1）になる。確かめは、決まった2卓（`solo.CHECK_TABLES`）を打つ
     table: int = 0
+    # 副露付き一人麻雀で、学習の卓を南場にする割合（残りは東場）。確かめの卓（`solo.CHECK_TABLES`）に南場があるので、
+    # 南場でも学ばせるときに使う
+    south_share: float = 0.0
 
 
 @dataclass
@@ -124,6 +134,7 @@ class Spec:
     keep_at: int | None = None
     guide: solo_goal.Guide | None = None
     guides: tuple[solo_goal.Guide, ...] | None = None
+    seat: int | None = None  # 卓の試行を席ごとに開いたとき（`seat_trials`）の、席
 
 
 def run_many(specs: list[Spec], pick, threads: int = 0) -> list:
@@ -184,7 +195,7 @@ def seat_trials(specs: list[Spec], results: list) -> tuple[list[Spec], list[solo
             if spec.guides and not (spec.guides[seat].klass >= need).any():
                 continue
             plain = spec.kind == "skew" and seat != spec.start.me
-            flat.append(replace(spec, kind="deal") if plain else spec)
+            flat.append(replace(spec, seat=seat, kind="deal" if plain else spec.kind))
             trials.append(trial)
     return flat, trials
 
@@ -249,6 +260,20 @@ def summarize(specs: list[Spec], trials: list[solo.Trial]) -> dict:
     return out
 
 
+def by_seat(specs: list[Spec], trials: list[solo.Trial]) -> dict:
+    """名前のある卓（確かめの卓）の数字を、ドラの出し方ごと・卓と席ごと（「東場・東」など）・狙いごとに分ける。
+    名前のある卓がなければ、空。中身は、`summarize` の狙い1つぶんと同じ。"""
+    out: dict = {}
+    for spec, trial in zip(specs, trials):
+        if spec.start.name and spec.seat is not None:
+            key = f"{spec.start.name}・{solo.SEAT_NAMES[spec.seat]}"
+            out.setdefault(solo.doras_of(spec.start), {}).setdefault(key, {}).setdefault(spec.aim, []).append(trial)
+    return {
+        doras: {key: {solo.AIMS[aim]: _stats(ts) for aim, ts in sorted(aims.items())} for key, aims in seats.items()}
+        for doras, seats in out.items()
+    }
+
+
 def _by_kind(pairs: list[tuple[Spec, solo.Trial]]) -> dict:
     """`summarize` の、ドラの出し方1つぶん。"""
     out: dict = {}
@@ -257,27 +282,31 @@ def _by_kind(pairs: list[tuple[Spec, solo.Trial]]) -> dict:
             continue
         out[kind] = {}
         for aim, name in enumerate(solo.AIMS):
-            ts = [t for s, t in pairs if s.aim == aim and s.kind == kind]
-            wins = [t for t in ts if t.won]
-            n = max(len(ts), 1)
-            out[kind][name] = {
-                "trials": len(ts),
-                "win": len(wins) / n,
-                "miss": sum(t.miss for t in ts) / n,
-                "short": sum(t.short for t in ts) / n,
-                "tenpai": sum(t.tenpai for t in ts) / n,
-                "riichi": sum(t.riichi for t in ts) / n,
-                "blind_riichi": sum(t.blind_riichi for t in ts) / n,
-                "ankan": sum(t.ankans for t in ts) / n,
-                "called": sum(t.calls > 0 for t in ts) / n,
-                "calls": sum(t.calls for t in ts) / n,
-                "value": sum(t.value for t in ts) / n,
-                "decisions": sum(t.n_decisions for t in ts) / n,
-                "classes": [sum(t.klass == k for t in wins) for k in range(len(CLASS_NAMES))],
-                "win_draws_left": sum(t.draws_left for t in wins) / len(wins) if wins else None,
-                "forms": [sum(i in t.forms for t in wins) for i in range(len(solo.FORM_NAMES))],
-            }
+            out[kind][name] = _stats([t for s, t in pairs if s.aim == aim and s.kind == kind])
     return out
+
+
+def _stats(ts: list[solo.Trial]) -> dict:
+    """試行 `ts` のスタッツ（`summarize` の、狙い1つぶん）。"""
+    wins = [t for t in ts if t.won]
+    n = max(len(ts), 1)
+    return {
+        "trials": len(ts),
+        "win": len(wins) / n,
+        "miss": sum(t.miss for t in ts) / n,
+        "short": sum(t.short for t in ts) / n,
+        "tenpai": sum(t.tenpai for t in ts) / n,
+        "riichi": sum(t.riichi for t in ts) / n,
+        "blind_riichi": sum(t.blind_riichi for t in ts) / n,
+        "ankan": sum(t.ankans for t in ts) / n,
+        "called": sum(t.calls > 0 for t in ts) / n,
+        "calls": sum(t.calls for t in ts) / n,
+        "value": sum(t.value for t in ts) / n,
+        "decisions": sum(t.n_decisions for t in ts) / n,
+        "classes": [sum(t.klass == k for t in wins) for k in range(len(CLASS_NAMES))],
+        "win_draws_left": sum(t.draws_left for t in wins) / len(wins) if wins else None,
+        "forms": [sum(i in t.forms for t in wins) for i in range(len(solo.FORM_NAMES))],
+    }
 
 
 class Trainer:
@@ -324,7 +353,7 @@ class Trainer:
         # 和了の印の出力がなかった頃の網：ほかの重みはそのまま使い、足した出力は新しく学ぶ。Adam の状態は、重みの
         # 並びの番号で持っていて、並びが今と違うので、読まない（広げもしない）
         missing = [k for k in self.brain.state_dict() if k not in d["brain"]]
-        if not all(".form." in k or ".shape." in k for k in missing):
+        if not all(".form." in k or ".shape." in k or ".odds." in k for k in missing):
             raise SystemExit(f"残してある網の形が、今の網と合わない：{missing}")
         if widen(d["brain"], self.brain.state_dict()) and not missing:
             for i, p in enumerate(self.brain.parameters()):
@@ -339,12 +368,25 @@ class Trainer:
         self.rounds = d["rounds"]
         self.rng = random.Random(self.cfg.seed * 1_000_003 + self.rounds)
 
+    def reset_odds(self, name: str) -> None:
+        """網 `name`（speed・points）の確率の出力の重みを初めの値に戻す（Adam の状態も消す）。ほかの重みは、
+        そのまま。"""
+        layer = getattr(self.brain, name).odds
+        layer.reset_parameters()
+        for p in layer.parameters():
+            self.opt.state.pop(p, None)
+
     # ---- 学ぶ
     def fit(self, specs: list[Spec], trials: list[solo.Trial]) -> dict[str, float]:
-        """試行の判断の場面に、結果の値と、和了の役・ドラの印と、最終形の印を正解として付け、選んだ候補のロジットを
-        学ばせる。
+        """試行の判断の場面に、結果の値と、和了の役・ドラの印と、最終形の印と、確率の出力の正解を付け、選んだ候補の
+        ロジットを学ばせる。
 
-        損失は、値の損失と、2種類の印の損失（それぞれ、印ごとの平均）の和。網ごとの、それぞれの損失の平均を返す。
+        確率の出力の正解：狙いを満たして和了したら1、それ以外は0（`win`）。流局したときにテンパイしていたら1、
+        していなければ0（`tenpai`。速度評価モデルだけ。流局で終わった試行だけを学ばせる）。確率の出力は、評価モデルが
+        自分で打った回の場面だけから学ばせる（教師の回は、山の並びを見て最終形を選ぶので、ほぼ必ず和了し、ほとんど
+        鳴かない。そこから学ぶと、鳴かずに打つ手の和了の確率を高く見すぎる）。
+
+        損失は、値の損失と、2種類の印の損失（それぞれ、印ごとの平均）と、確率の出力の損失の和。網ごとの、それぞれの損失の平均を返す。
         打点の網の値の損失は、教師の回の場面（`points_teach`）と、評価モデルが自分で打った場面（`points_own`）に
         分けたものも返す。網ごとの、勾配の大きさ（縮める前。`_grad` は平均、`_grad_max` は最大）も返す。"""
         rows: dict[bool, list[tuple[Scene, int, int, float, solo.Trial, bool]]] = {True: [], False: []}
@@ -358,12 +400,12 @@ class Trainer:
         for speed, name in ((True, "speed"), (False, "points")):
             items = rows[speed]
             self.rng.shuffle(items)
-            totals, n = [0.0, 0.0, 0.0], 0
+            totals, n = [0.0, 0.0, 0.0, 0.0, 0.0], 0
             by_kind = {True: [0.0, 0], False: [0.0, 0]}  # 教師の回の場面か → 値の損失の和、場面の数
             grads: list[float] = []
             for at in range(0, len(items), self.cfg.batch):
                 mb = items[at : at + self.cfg.batch]
-                logits, forms, shapes = self.brain.outputs([r[0] for r in mb], [r[2] for r in mb], self.device)
+                logits, forms, shapes, odds = self.brain.outputs([r[0] for r in mb], [r[2] for r in mb], self.device)
                 rows_at = torch.arange(len(mb), device=self.device)
                 chosen = torch.tensor([r[1] for r in mb], device=self.device)
                 target = torch.tensor([r[3] for r in mb], dtype=torch.float32, device=self.device)
@@ -375,6 +417,9 @@ class Trainer:
                     each.mean(),
                     bce(forms[rows_at, chosen].float(), self._marks([r[4].forms for r in mb], forms.shape[-1])),
                     bce(shapes[rows_at, chosen].float(), self._marks([r[4].shape for r in mb], shapes.shape[-1])),
+                    *self._odds_losses(
+                        odds[rows_at, chosen].float(), [r[4] for r in mb], [not r[5] for r in mb], speed
+                    ),
                 ]
                 self.opt.zero_grad(set_to_none=True)
                 sum(parts).backward()
@@ -383,8 +428,11 @@ class Trainer:
                 for i, part in enumerate(parts):
                     totals[i] += float(part.detach()) * len(mb)
                 n += len(mb)
-            for key, total in zip((name, f"{name}_form", f"{name}_shape"), totals):
+            for key, total in zip((name, f"{name}_form", f"{name}_shape", f"{name}_win", f"{name}_tenpai"), totals):
                 losses[key] = total / max(n, 1)
+            if not speed or not any(r[4].drawn for r in items):
+                # 流局したときのテンパイの確率は、速度評価モデルだけが、流局で終わった試行から学ぶ
+                del losses[f"{name}_tenpai"]
             if not speed:
                 for teach, key in ((True, "points_teach"), (False, "points_own")):
                     if by_kind[teach][1]:  # 教師の回は、まとめて先に学ばせるので、ないまとまりもある
@@ -393,6 +441,20 @@ class Trainer:
             losses[f"{name}_grad_max"] = max(grads, default=0.0)
         self.brain.eval()
         return losses
+
+    def _odds_losses(
+        self, odds: torch.Tensor, trials: list[solo.Trial], own: list[bool], speed: bool
+    ) -> list[torch.Tensor]:
+        """確率の出力（選んだ候補の、`odds`（行の数, ODDS））の損失：狙いを満たして和了する確率と、流局したときに
+        テンパイしている確率（速度評価モデルだけ。流局で終わった試行だけ）。どちらも、評価モデルが自分で打った回の
+        場面（`own`）だけ。"""
+        mine = torch.tensor([float(o) for o in own], device=self.device)
+        won = torch.tensor([float(t.won) for t in trials], device=self.device)
+        win = (bce(odds[:, 0], won, reduction="none") * mine).sum() / mine.sum().clamp_min(1.0)
+        drawn = torch.tensor([float(speed and t.drawn and o) for t, o in zip(trials, own)], device=self.device)
+        tenpai = torch.tensor([float(t.drawn_tenpai) for t in trials], device=self.device)
+        each = bce(odds[:, 1], tenpai, reduction="none")
+        return [win, (each * drawn).sum() / drawn.sum().clamp_min(1.0)]
 
     def _marks(self, marks: list[tuple[int, ...]], size: int) -> torch.Tensor:
         """印の番号の並び（行ごと）を、0・1の正解（行の数, `size`）にする。"""
@@ -409,8 +471,14 @@ class Trainer:
         """巡 `round_no` の、配牌の出発点 `n` 個（巡の番号だけで決まる）。席は、親から北家まで順に回す。
         副露付き一人麻雀では、卓（4席の手牌）を `n` 個。"""
         if self.cfg.table:
-            return [solo.table_of(self._base(round_no) + h) for h in range(n)]
+            return [solo.table_of(self._base(round_no) + h, self._wind(round_no, h)) for h in range(n)]
         return [solo.start_of(self._base(round_no) + h, me=(round_no + h) % 4) for h in range(n)]
+
+    def _wind(self, round_no: int, h: int) -> solo.Start | None:
+        """巡 `round_no` の `h` 番目の卓の場風を、`south_share` の割合で南場にする（巡と番号だけで決まる）。南場なら、
+        場風だけを指定した出発点を返す（`solo.table_of` の `base`）。東場なら None。"""
+        south = random.Random(self._base(round_no) + h + 3).random() < self.cfg.south_share
+        return solo.Start(round_wind=1) if south else None
 
     def _teach(self, specs: list[Spec], round_no: int) -> list[Spec]:
         """試行 `specs` に足す、教師の回（打点の狙いだけ。種類は teach で、`Spec.guide` に手引きを持つ）。
@@ -506,6 +574,9 @@ class Trainer:
             "starts": [solo.describe(st) for st in starts.values()],
             **summarize(seen, done),
         }
+        seats = by_seat(seen, done)
+        if seats:
+            row["seats"] = seats
         if learn:
             row["fit_seconds"] = round(fit_s, 1)
             row["loss"] = {k: float(max(v) if k.endswith("_max") else np.mean(v)) for k, v in losses.items()}
@@ -521,6 +592,8 @@ class Trainer:
             r = self.rng.random()
             if r < cfg.skew_share:
                 skewed = solo.skewed_start(self.rng, me=(self.rounds + h) % 4)
+                if cfg.table and self._wind(self.rounds, h):
+                    skewed = replace(skewed, round_wind=1)
                 # 卓では、1席だけを偏らせた手にして、ほかの3席は、その巡の山の番号で配られた手にする
                 starts.append(solo.table_of(self._base(self.rounds) + h, skewed) if cfg.table else skewed)
             elif self.pool and r < cfg.skew_share + cfg.mid_share:
@@ -556,8 +629,8 @@ class Trainer:
         """決まった出発点と山で、でたらめを入れず、学ばせずに打って、ドラの出し方ごと・狙いごとの数字を出す
         （巡ごとに比べられる）。教師の回は、入れない。"""
         cfg = self.cfg
-        if cfg.table:  # 卓は、1つで4席ぶん（席の数を、`check_hands` に合わせる）
-            starts = [solo.table_of(CHECK_BASE + h) for h in range(max(1, cfg.check_hands // 4))]
+        if cfg.table:  # 卓は、決まった2卓（`solo.CHECK_TABLES`）。山だけを `check_walls` 通りに変える
+            starts = list(solo.CHECK_TABLES)
         else:
             starts = [solo.start_of(CHECK_BASE + h, me=h % 4) for h in range(cfg.check_hands)]
         specs = specs_of(starts, cfg.check_walls, CHECK_BASE + 10**6, self.doras)
@@ -638,11 +711,19 @@ def _line(row: dict) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> None:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--run", required=True)
+    parser.add_argument(
+        "--run", default=runs.folder(runs.SOLO), help="学習のフォルダ（渡さなければ ~/mahjong-runs/solo）"
+    )
     parser.add_argument("--rounds", type=int, default=0, help="巡の数（合計がこの数になるまで）")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--fresh", action="store_true", help="前の中身を ~/mahjong-runs/archive に移して、始め直す")
+    parser.add_argument(
+        "--reset-odds",
+        choices=("speed", "points"),
+        help="続きから学ぶときに、その網の確率の出力の重みだけを初めの値に戻す（1回だけ付ける）",
+    )
     parser.add_argument("--replay", type=int, help="残してある網で、この巡の配牌と山を打ち直すだけ（学ばせない）")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--net", help="RUN/solo.pt の代わりに読む網のファイル（--check-only と使う）")
@@ -651,15 +732,27 @@ def main(argv: list[str] | None = None) -> None:
     )
     for name, value in asdict(SoloConfig()).items():
         parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parser().parse_args(argv)
     cfg = SoloConfig(**{k: getattr(args, k) for k in asdict(SoloConfig())})
+    if args.fresh and (args.resume or args.replay or args.check_only):
+        raise SystemExit("--fresh は、--resume・--replay・--check-only と一緒に使えない")
+    if args.fresh:
+        runs.start_over(args.run)
     trainer = Trainer(cfg, _device(args.device), log=lambda m: print(m, flush=True))
     path = os.path.join(args.run, "solo.pt")
     if args.resume or args.replay or args.check_only:
         trainer.load(args.run, args.net)
     elif os.path.exists(path):
-        raise SystemExit(f"{path} がすでにある。続きから回すなら --resume を付ける")
-    os.makedirs(args.run, exist_ok=True)
+        raise SystemExit(f"{path} がすでにある。続きから回すなら --resume、始め直すなら --fresh を付ける")
+    if args.reset_odds:
+        if not args.resume:
+            raise SystemExit("--reset-odds は、--resume と一緒に使う")
+        trainer.reset_odds(args.reset_odds)
+    runs.keep_output(args.run)
     log_path = os.path.join(args.run, "solo_log.jsonl")
 
     def write(row: dict) -> None:
@@ -676,6 +769,7 @@ def main(argv: list[str] | None = None) -> None:
         write({**trainer.check(), "stage": "probe", "net": f"{os.path.basename(folder)}/{name}"})
         return
 
+    publish.write_goal(args.run, args.rounds)
     if trainer.rounds == 0:
         write(trainer.check())
     while trainer.rounds < args.rounds:

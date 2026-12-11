@@ -55,12 +55,22 @@ def to_unit(value: float, aim: int) -> float:
     return (value - low) / (1 - low)
 
 
+ODDS = 2  # 候補ごとの確率の出力：狙いを満たして和了する確率、流局のときにテンパイしている確率
+
+
 class SoloNet(nn.Module):
-    """候補ごとの、評価の値と、和了の役・ドラの印と、和了の最終形の印（どれもロジット）。`aims` が0でなければ、
-    狙いの印（one-hot）を候補に足す。
+    """候補ごとの、評価の値と、和了の役・ドラの印と、和了の最終形の印と、確率の出力（どれもロジット）。`aims` が
+    0でなければ、狙いの印（one-hot）を候補に足す。
 
     役・ドラの印（solo.py の `FORM_NAMES`）と、最終形の印（solo.py の `win_shape`）は、「この候補を選んだら、
-    その役・その手で（狙いを満たして）和了る」見込み。和了れなかった試行は、どの印も0として学ぶ。"""
+    その役・その手で（狙いを満たして）和了る」見込み。和了れなかった試行は、どの印も0として学ぶ。
+
+    確率の出力（`odds`。打牌選択モデルの報酬関数に使う）：
+    - 0：この候補を切ったあと、狙いを守って打ったときに、狙いを満たして和了する確率（純粋な確率。速さや、流局の
+      ときの形を混ぜない）。
+    - 1：この候補を切ったあと、狙いを守って打って流局したときに、テンパイしている確率。打牌選択モデルが使うのは、
+      速度評価モデルのものだけ（流局したときのテンパイの確率は、狙いに関係なく1つ）。
+    評価の値（`head`）は、手牌価値モデル自身が一人麻雀の打ち方を学ぶための値で、確率の出力とは別に持つ。"""
 
     USE = ("round", "players", "melds", "kinds", "cand")
 
@@ -71,15 +81,16 @@ class SoloNet(nn.Module):
         self.head = nn.Linear(width, 1)
         self.form = nn.Linear(width, len(solo.FORM_NAMES))
         self.shape = nn.Linear(width, solo.SHAPE_DIM)
+        self.odds = nn.Linear(width, ODDS)
 
     def forward(
         self, x: dict[str, Tensor], aim: Tensor | None = None, reach: Tensor | None = None
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """`x` は `inputs.batch` の辞書。`aim`（B,）は、狙いの番号（0〜aims−1）。`reach`（B, C, 2）は、候補ごとの
         届く区分（`reach_of`。渡さなければ、どの候補も、どの区分にも届かない扱い）。
 
         候補ごとの、値のロジット（B, C）と、役・ドラの印のロジット（B, C, 印の数）と、最終形の印のロジット
-        （B, C, 印の数）を返す。"""
+        （B, C, 印の数）と、確率の出力のロジット（B, C, ODDS）を返す。"""
         x = without(x, SOLO_DROP)
         if self.aims:
             cand = x["cand"]
@@ -90,7 +101,8 @@ class SoloNet(nn.Module):
                 marks = (reach.unsqueeze(-1) >= torch.arange(solo.N_CLASSES, device=reach.device)).flatten(2)
             x["cand"] = torch.cat([cand, flag.unsqueeze(1).expand(-1, cand.shape[1], -1), marks.to(cand.dtype)], -1)
         h = self.enc(x, self.USE)["cand"]
-        return self.head(h).squeeze(-1).masked_fill(~x["cand_mask"], -1e9), self.form(h), self.shape(h)
+        value = self.head(h).squeeze(-1).masked_fill(~x["cand_mask"], -1e9)
+        return value, self.form(h), self.shape(h), self.odds(h)
 
 
 def reach_of(scenes: list[Scene], width: int, device) -> Tensor:
@@ -123,9 +135,10 @@ class SoloBrain(nn.Module):
         self.points = SoloNet(POINT_AIMS, width, layers)
         self.width, self.layers = width, layers
 
-    def outputs(self, scenes: list[Scene], aims: list[int], device) -> tuple[Tensor, Tensor, Tensor]:
+    def outputs(self, scenes: list[Scene], aims: list[int], device) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """場面と狙い（solo.py の `AIMS` の番号。0＝速度）の並びの、候補ごとの、値のロジット（N, C）と、
-        役・ドラの印のロジット（N, C, 印の数）と、最終形の印のロジット（N, C, 印の数）。
+        役・ドラの印のロジット（N, C, 印の数）と、最終形の印のロジット（N, C, 印の数）と、確率の出力のロジット
+        （N, C, ODDS）。
 
         同じ網に通すものだけを渡す（速度だけ、または打点だけ）。"""
         x = batch(scenes, device)
@@ -224,3 +237,18 @@ def probe(net: SoloNet, scenes: list[Scene], aims: list[int], device) -> dict:
         "head_bias": float(net.head.bias),
         "layers": layers,
     }
+
+
+def load_brain(path: str, device, need_odds: bool = False) -> SoloBrain:
+    """保存してある一人麻雀の網（solo_learn.py の solo.pt）を読んで、評価の状態で返す。確率の出力（`odds`）を
+    学ばせる前の網なら、確率の出力は学んでいないまま読む。`need_odds` なら、そういう網は読まずに止まる（打牌選択
+    モデルの学習には、確率の出力を学ばせ直した手牌価値モデルが要る）。"""
+    d = torch.load(path, map_location=device, weights_only=False)
+    brain = SoloBrain(d["cfg"]["width"], d["cfg"]["layers"]).to(device)
+    missing = [k for k in brain.state_dict() if k not in d["brain"]]
+    if not all(".odds." in k for k in missing):
+        raise SystemExit(f"残してある手牌価値モデルの形が、今の網と合わない：{missing}")
+    if missing and need_odds:
+        raise SystemExit("手牌価値モデルが、確率の出力をまだ学んでいない（solo_learn.py で学ばせ直す）")
+    brain.load_state_dict(d["brain"], strict=False)
+    return brain.eval()

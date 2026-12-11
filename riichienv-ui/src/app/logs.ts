@@ -1,11 +1,12 @@
 import type { BaseViewer } from '../base_viewer';
 import { el } from './dom';
-import { listGames, type SavedGame } from './game_store';
+import { listGames, publishedGames, type SavedGame } from './game_store';
 import { COLUMNS, choices, isPicked, type ListOrder, sortGames } from './log_list';
 import { logViewer } from './practice';
 
 /**
- * The saved games (docs/design.md section 8.3): a table of them, the latest
+ * The saved games (docs/design.md section 8.3), with the games put next to
+ * the page (publishedGames): a table of them, the latest
  * first; pressing a column's heading puts them in its order (again: the other
  * way round); the row under the headings picks out the games of a day, a
  * rule, a length or a place; pressing a game opens its log in the log viewer
@@ -43,9 +44,10 @@ export class LogScreen {
         root.append(top, this.board);
     }
 
-    /** The saved games as they are now (a game is saved while it is played). */
+    /** The saved games as they are now (a game is saved while it is played), and the games put next to the page. */
     async refresh() {
-        this.games = await listGames().catch((): SavedGame[] => []);
+        const [saved, published] = await Promise.all([listGames().catch((): SavedGame[] => []), publishedGames()]);
+        this.games = [...saved, ...published];
         this.render();
     }
 

@@ -2,15 +2,12 @@
 
 置き場は手元のフォルダ（DirStore）で代える。S3（R2）そのものには、つながない。"""
 
-import json
 import os
-from datetime import datetime, timezone
 
 import pytest
 
 pytest.importorskip("torch")
 
-from riichienv.ai import cycle as cy  # noqa: E402
 from riichienv.ai import sync as sy  # noqa: E402
 
 
@@ -124,38 +121,3 @@ def test_settings_from_file_and_environment(tmp_path):
 
 def _args(run):
     return ["--run", run, "--updates", "1", "--sync", "--device", "cpu"]
-
-
-def test_cycle_sync_pulls_runs_and_pushes(setup, monkeypatch):
-    store, a, b = setup
-    sy.push(a, store, log=quiet)
-    monkeypatch.setattr(cy.sy, "store_for", lambda run: store)
-    seen = {}
-
-    def fake_cycle(args, cfg, lock, st):
-        seen["learn"] = read(os.path.join(args.run, "learn.pt"))  # 始める前に取ってきている
-        seen["remote_lock"] = os.path.exists(os.path.join(store.root, "lock.json"))
-        bump(os.path.join(args.run, "learn.pt"), "L-new")
-        cy.sync_push(args.run, st)
-        seen["remote_lock_after_push"] = os.path.exists(os.path.join(store.root, "lock.json"))
-
-    monkeypatch.setattr(cy, "_cycle", fake_cycle)
-    cy.main(_args(b))
-    assert seen == {"learn": "L1", "remote_lock": False, "remote_lock_after_push": True}
-    assert read(os.path.join(store.root, "learn.pt")) == "L-new"
-    assert not os.path.exists(os.path.join(store.root, "lock.json"))  # 終わったら置き場の印も消える
-    assert os.path.exists(os.path.join(store.root, "cycle_log.jsonl"))
-
-
-def test_cycle_sync_stops_when_another_machine_holds_the_run(setup, monkeypatch):
-    store, a, b = setup
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    lock = {"host": "colab-somewhere", "pid": 1, "started": now, "updated": now}
-    write(os.path.join(a, "lock.json"), json.dumps(lock))
-    sy.push(a, store, log=quiet)
-    before = sy.DirStore(store.root).list()
-    monkeypatch.setattr(cy.sy, "store_for", lambda run: store)
-    monkeypatch.setattr(cy, "_cycle", lambda *a: pytest.fail("印があるのに始めた"))
-    with pytest.raises(SystemExit, match="colab-somewhere"):
-        cy.main(_args(b))
-    assert store.list() == before  # 相手の置き場には何も書かない

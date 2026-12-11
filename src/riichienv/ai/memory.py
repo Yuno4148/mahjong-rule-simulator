@@ -124,12 +124,3 @@ def gpu_of(info: dict) -> str | None:
     if info.get("gpu"):
         return info["gpu"]
     return "mps" if "mps_driver_gb" in info else None
-
-
-def total_gb(info: dict) -> float:
-    """上限と比べる量。macOS では物理フットプリント（RSS は圧縮した分を数えないため）。ほかは、MPS：プロセスの
-    メモリ + GPU の確保量（OS と分け合うため）。CUDA：プロセスのメモリだけ。"""
-    if isinstance(info.get("footprint_gb"), (int, float)):
-        return float(info["footprint_gb"])
-    rss = info.get("rss_gb", 0.0)
-    return rss + (gpu_reserved_of(info) if gpu_of(info) == "mps" else 0.0)

@@ -1,0 +1,339 @@
+<title>4人打ちの学習</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 並び：縦1列に、上に状態、その下に学習・評価のタブ（上に貼り付く）と、選んだほうのグラフ。色は、線2本ぶんの2色と、
+着順の4段と点数の区分の5段（どちらも1つの色の濃淡）。色の値は、solo_report.html と同じ */
+:root{--bg:#f8f8f6;--fg:#101414;--fg2:#4a5354;--muted:#8a9192;--rule:#e6e7e3;--axis:#c5c7c2;--past:#aeb2ae;
+--now:#2a78d6;--a2:#c2620a;--a3:#2e8b57;--r1:#17468a;--r2:#2a78d6;--r3:#86b3e8;--r4:#cfdff3;
+--k1:#4f93e0;--k2:#2a78d6;--k3:#1d5aa8;--k4:#17468a;--k5:#0f2a52;--worse:rgba(194,98,10,.08);
+--sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;
+--muted:#7f8886;--rule:#232726;--axis:#3a403e;--past:#5d6462;--now:#3987e5;--a2:#e8933a;--a3:#5cc08a;
+--r1:#a9cdf8;--r2:#5b9cea;--r3:#2f66ad;--r4:#1e3d66;--k1:#3b6fb3;--k2:#5b9cea;--k3:#86b8f0;--k4:#b3d3f7;
+--k5:#dbe9fb;--worse:rgba(232,147,58,.10);color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;--muted:#7f8886;--rule:#232726;--axis:#3a403e;
+--past:#5d6462;--now:#3987e5;--a2:#e8933a;--a3:#5cc08a;--r1:#a9cdf8;--r2:#5b9cea;--r3:#2f66ad;--r4:#1e3d66;
+--k1:#3b6fb3;--k2:#5b9cea;--k3:#86b8f0;--k4:#b3d3f7;--k5:#dbe9fb;--worse:rgba(232,147,58,.10);color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);padding-block:20px 64px;
+padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;
+background:var(--bg)}
+main{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:32px}
+#page{display:flex;flex-direction:column;gap:32px}
+nav{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;display:flex;gap:4px;background:var(--bg);
+padding-block:6px;border-bottom:1px solid var(--axis)}
+nav a{padding:6px 18px;border-radius:6px;color:var(--fg2);text-decoration:none;font-weight:600}
+nav a[aria-current]{background:var(--fg);color:var(--bg)}
+h2{font-size:15px;font-weight:600;margin:0 0 6px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 14px;margin:0}
+dt{color:var(--fg2)}dd{margin:0;font-weight:600}dd small{font-weight:400;color:var(--fg2);font-size:13px}
+p{margin:0;color:var(--fg2)}
+svg{display:block;width:100%;height:auto}
+svg text{fill:var(--muted);font-size:10px;font-family:var(--sans);font-variant-numeric:tabular-nums}
+svg text.end{font-size:11px;font-weight:600}
+section{position:relative}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:4px 8px;border-bottom:1px solid var(--rule);text-align:right}
+th{color:var(--fg2);font-weight:600}th:first-child,td:first-child{text-align:left}
+svg{touch-action:pan-y}
+svg .guide{stroke:var(--fg2);stroke-width:1;visibility:hidden}
+.tip{position:absolute;z-index:3;visibility:hidden;pointer-events:none;background:var(--bg);border:1px solid var(--axis);
+border-radius:6px;padding:4px 8px;font-size:12px;display:flex;flex-direction:column;white-space:nowrap;
+font-variant-numeric:tabular-nums}
+.tip i{display:inline-block;width:8px;height:8px;margin-right:5px}
+</style>
+<main><div id="page"><p>数字を読んでいます</p></div></main>
+<script>
+"use strict";
+// 4人打ちの学習の画面。今の学習の数字（data.json。riichienv.ai.learn の report_data が書く）を読んで描く。ここには、
+// 見た目と描き方だけを書く。横は、どのグラフも更新の回数（学習のタブは、学習の対局の記録がある最初の更新から）。
+const W = 376, H = 150, LEFT = 40, RIGHT = 64, TOP = 8, BOTTOM = 20; // グラフの大きさと余白（右は、線の名前）
+const page = document.getElementById("page");
+const last = (a) => a[a.length - 1];
+
+// lo〜hi を、切りのいい数で、about 個ほどに刻んだ目盛り
+function ticks(lo, hi, about) {
+  const raw = Math.max(hi - lo, 1e-9) / about;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw);
+  const first = Math.ceil(lo / step - 1e-9) * step;
+  const out = [];
+  for (let i = 0; i <= Math.floor((hi - first) / step + 1e-9); i++) out.push(first + i * step);
+  return out;
+}
+
+// 右端の名前が重ならないように、縦の位置を、上から順に 12 ずつ離す
+function spread(labels) {
+  const sorted = labels.slice().sort((a, b) => a.y - b.y);
+  for (let i = 1; i < sorted.length; i++) sorted[i].y = Math.max(sorted[i].y, sorted[i - 1].y + 12);
+  return sorted;
+}
+
+function draw(d) {
+  const evals = d.evals || [];
+  const learn = d.learn || [];
+  const gens = d.gens || [];
+  const who = (g) => (g < 0 ? "全ツッパの機械" : `世代${g}`); // 評価の相手の名前（−1 は全ツッパの機械）
+  // 上の段：項目と、値と、添え書き（solo_report.html と同じ形）
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const rows = (d.state || []).map(([k, v, note]) => `<dt>${esc(k)}</dt><dd>${esc(v)}${note ? `<small>　${esc(note)}</small>` : ""}</dd>`);
+  const state = rows.length ? `<header><dl>${rows.join("")}</dl></header>` : "";
+  const tips = []; // グラフごとの、触れたときに出す値（点ごと：横の位置、更新の回数、系列ごとの名前・色・値）
+
+  // グラフ一式。横は、その一式の点の更新の回数の範囲（from〜最新）
+  function charts(points, from) {
+    const x0 = from, x1 = Math.max(...points.map((r) => r.update), from + 1);
+    const px = (x) => LEFT + ((x - x0) / (x1 - x0)) * (W - LEFT - RIGHT);
+    const xAxis = () =>
+      ticks(x0, x1, 4)
+        .filter((t) => Number.isInteger(t))
+        .map((t) => `<text x="${px(t)}" y="${H - 6}" text-anchor="middle">${t}</text>`)
+        .join("");
+    // 触れたときに出す値を覚え、グラフを組み立てる
+    const svg = (title, g, tip) => {
+      tips.push(tip);
+      return (
+        `<section><h2>${title}</h2><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}" data-tip="${tips.length - 1}">` +
+        `${g}${xAxis()}<line class="guide" y1="${TOP}" y2="${H - BOTTOM}"/></svg><div class="tip"></div></section>`
+      );
+    };
+    const grid = (marks, py, tick) =>
+      marks
+        .map(
+          (t) =>
+            `<line x1="${LEFT}" x2="${W - RIGHT}" y1="${py(t)}" y2="${py(t)}" stroke="var(--rule)"/>` +
+            `<text x="${LEFT - 5}" y="${py(t) + 3}" text-anchor="end">${tick(t)}</text>`
+        )
+        .join("");
+
+    // 線のグラフ：series は { name, color, pick }。ref は目安の線 { value, worse }（worse："above" か "below"。目安より
+    // 悪い側を薄く塗る）。flip は、小さいほど上。show は値の書き方（触れたとき）、tick は縦の目盛りの書き方。
+    // 線が2本以上なら、線の端に名前だけを置く（1本なら、グラフの名前で足りる）
+    function lines(title, series, { ref = null, flip = false, show, tick = show }) {
+      const has = (s) => points.filter((e) => s.pick(e) != null); // 値のない点（数える組がなかった更新）は描かない
+      series = series.filter((s) => has(s).length);
+      if (!series.length) return "";
+      const values = series.flatMap((s) => has(s).map(s.pick)).concat(ref ? [ref.value] : []);
+      let lo = Math.min(...values), hi = Math.max(...values);
+      const pad = (hi - lo || Math.abs(hi) || 1) * 0.12;
+      const marks = ticks(lo - pad, hi + pad, 4);
+      lo = Math.min(lo - pad, marks[0]);
+      hi = Math.max(hi + pad, last(marks));
+      const py = (v) => {
+        const t = (v - lo) / (hi - lo);
+        return TOP + (flip ? t : 1 - t) * (H - TOP - BOTTOM);
+      };
+      let g = "";
+      if (ref) {
+        const edge = py(ref.worse === "above" ? hi : lo), at = py(ref.value);
+        g += `<rect x="${LEFT}" width="${W - RIGHT - LEFT}" y="${Math.min(edge, at)}" height="${Math.abs(edge - at)}" fill="var(--worse)"/>`;
+        g += `<line x1="${LEFT}" x2="${W - RIGHT}" y1="${at}" y2="${at}" stroke="var(--past)" stroke-width="1.5" stroke-dasharray="4 3"/>`;
+      }
+      g += grid(marks, py, tick);
+      const labels = [];
+      for (const s of series) {
+        const pts = has(s).map((e) => [px(e.update), py(s.pick(e))]);
+        g += `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${pts.map((p) => p.join(",")).join(" ")}"/>`;
+        const [ex, ey] = last(pts);
+        g += `<circle cx="${ex}" cy="${ey}" r="4" fill="${s.color}" stroke="var(--bg)" stroke-width="2"/>`;
+        if (series.length > 1) labels.push({ y: ey, text: s.name, fill: s.color });
+      }
+      g += spread(labels)
+        .map((l) => `<text class="end" x="${W - RIGHT + 9}" y="${l.y + 4}" style="fill:${l.fill}">${l.text}</text>`)
+        .join("");
+      const tip = points.map((e) => ({
+        x: px(e.update),
+        update: e.update,
+        items: series.filter((s) => s.pick(e) != null).map((s) => ({ name: s.name, color: s.color, text: show(s.pick(e)) })),
+      }));
+      return svg(title, g, tip);
+    }
+
+    // 積み上げの棒：点1つにつき棒1本。parts(点) は、下から積む値の並び（null なら描かない）。color(k) は k 段目の色
+    // （1つの色の濃淡なので、名前を並べなくても順が読める）。top は縦の上端（null なら、いちばん高い棒に合わせる）
+    function stack(title, names, parts, color, { top = null, show, tick = show }) {
+      const has = points.filter((e) => parts(e) != null);
+      if (!has.length) return "";
+      const highest = top ?? Math.max(...has.map((e) => parts(e).reduce((a, b) => a + b, 0)), 1e-9);
+      const marks = ticks(0, highest, 4);
+      const ceil = top ?? Math.max(highest * 1.08, last(marks));
+      const bottom = H - BOTTOM, py = (v) => bottom - (v / ceil) * (bottom - TOP);
+      const gap = Math.min(...has.slice(1).map((e, i) => e.update - has[i].update), x1 - x0); // 隣の点との、いちばん狭い間隔
+      const bar = Math.max(2, Math.min(18, (W - LEFT - RIGHT) * (gap / (x1 - x0)) - 2));
+      let g = grid(marks.filter((t) => t <= ceil), py, tick);
+      has.forEach((e) => {
+        let sum = 0;
+        parts(e).forEach((v, k) => {
+          const y1 = py(sum + v), height = Math.max(py(sum) - y1 - 1, 0); // 段の間に、地の色のすき間を1つ
+          if (height > 0) g += `<rect x="${px(e.update) - bar / 2}" y="${y1}" width="${bar}" height="${height}" fill="${color(k)}"/>`;
+          sum += v;
+        });
+      });
+      // 触れたとき：上の段から順に（棒の積み方と同じ並び）
+      const tip = has.map((e) => ({
+        x: px(e.update),
+        update: e.update,
+        items: parts(e)
+          .map((v, k) => ({ name: names[k], color: color(k), text: show(v) }))
+          .reverse(),
+      }));
+      return svg(title, g, tip);
+    }
+    return { lines, stack };
+  }
+
+  const pct = (v) => (v * 100).toFixed(1) + "%";
+  const pct2 = (v) => (v * 100).toFixed(2) + "%";
+  const whole = (v) => +(v * 100).toFixed(2) + "%"; // 目盛り：0.5%刻みでも、同じ数字が重ならない（20% と 0.5% のように書く）
+  const rank = (v) => v.toFixed(2);
+  const points = (v) => String(Math.round(v));
+  const now = "var(--now)", other = "var(--a2)";
+  const CLASSES = ["3900未満", "3900以上", "7700以上", "跳満", "倍満以上"];
+  const klass = (k) => `var(--k${k + 1})`;
+  // 対局の成績の線（学習と評価で同じ形）
+  const play = (c) => [
+    c.lines("和了率・放銃率", [{ name: "和了率", color: now, pick: (e) => e.win }, { name: "放銃率", color: other, pick: (e) => e.deal_in }], { show: pct, tick: whole }),
+    c.lines("平均打点", [{ name: "和了", color: now, pick: (e) => e.win_points }, { name: "放銃", color: other, pick: (e) => e.deal_in_points }], { show: points }),
+    c.lines("リーチ率・副露率", [{ name: "リーチ率", color: now, pick: (e) => e.riichi }, { name: "副露率", color: other, pick: (e) => e.call_rate }], { show: pct, tick: whole }),
+  ];
+  // 押し引き指示別の選択牌の危険度（学習と評価で共通。0なら危険度がいちばん低い候補、1なら無作為と同じ。評価のタブ
+  // では、いちばん選びやすい候補を選ぶので、選び方の乱数を混ぜずに、指示に従えているかを見られる）
+  const follow = (c) =>
+    c.lines(
+      "押し引き指示別の選択牌の危険度",
+      [
+        { name: "引き", color: now, pick: (r) => r.fold },
+        { name: "押し", color: other, pick: (r) => r.push },
+      ],
+      { ref: { value: 1, worse: "above" }, show: rank }
+    );
+  // 相手が立直する前と後の、その相手への押し（1 − 引く度合い。自分が立直していない場面の平均。学習と評価で共通。
+  // 評価のタブは、お題に乱数を足さないので、押し引きのモデルが出したお題そのもの）
+  const riichiPush = (c) =>
+    c.lines(
+      "相手の立直前と後の、その相手への押し",
+      [
+        { name: "立直前", color: now, pick: (r) => r.push_quiet },
+        { name: "立直後", color: other, pick: (r) => r.push_riichi },
+      ],
+      { show: rank }
+    );
+  const tabs = {
+    learn: () => {
+      if (!learn.length) return ["<p>まだ数字がありません</p>"];
+      const c = charts(learn, learn[0].update);
+      return [
+        ...play(c),
+        c.lines("流局時テンパイ率", [{ name: "テンパイ", color: now, pick: (r) => r.draw_tenpai }], { show: pct, tick: whole }),
+        c.stack("点数区分別の和了率", CLASSES, (r) => r.win_classes, klass, { show: pct2, tick: whole }),
+        c.stack("点数区分別の放銃率", CLASSES, (r) => r.deal_in_classes, klass, { show: pct2, tick: whole }),
+        follow(c),
+        riichiPush(c),
+      ];
+    },
+    eval: () => {
+      if (!evals.length) return ["<p>まだ数字がありません</p>"];
+      const c = charts(evals, 0);
+      return [
+        c.lines("平均着順", [{ name: "平均着順", color: now, pick: (e) => e.rank_mean }], { ref: { value: 2.5, worse: "above" }, flip: true, show: rank }),
+        ...play(c),
+        c.stack("着順分布", ["1位", "2位", "3位", "4位"], (e) => e.ranks, (k) => `var(--r${k + 1})`, { top: 1, show: pct, tick: whole }),
+        follow(c),
+        riichiPush(c),
+        generations(),
+      ];
+    },
+  };
+  const NAMES = { learn: "学習", eval: "評価" };
+
+  // 残した世代の表：世代ごとに、残した更新の回数と、そのときの評価の相手と平均着順。評価の相手は、世代を残すたびに
+  // 強くなるので、グラフの線が上下に跳ねても、この表で、いつ相手が替わったかを見る
+  function generations() {
+    const head = "<section><h2>残した世代</h2>";
+    if (!gens.length) return `${head}<p>まだありません（評価の相手は全ツッパの機械）</p></section>`;
+    const body = gens
+      .map((g) => `<tr><td>世代${g.gen}</td><td>${g.update}</td><td>${who(g.against)}</td><td>${g.rank_mean.toFixed(3)}</td></tr>`)
+      .join("");
+    return `${head}<table><thead><tr><th>世代</th><th>残した更新</th><th>評価の相手</th><th>平均着順</th></tr></thead><tbody>${body}</tbody></table></section>`;
+  }
+
+  // 触れたとき（マウスを重ねる・指で押す）：いちばん近い点に縦の線を引き、その更新の値を出す
+  function touch(svgEl, clientX, clientY) {
+    const tip = tips[svgEl.dataset.tip];
+    if (!tip || !tip.length) return;
+    const box = svgEl.getBoundingClientRect();
+    const vx = ((clientX - box.left) / box.width) * W;
+    const p = tip.reduce((a, b) => (Math.abs(b.x - vx) < Math.abs(a.x - vx) ? b : a));
+    const guide = svgEl.querySelector(".guide");
+    guide.setAttribute("x1", p.x);
+    guide.setAttribute("x2", p.x);
+    guide.style.visibility = "visible";
+    const el = svgEl.nextElementSibling;
+    el.innerHTML =
+      `<b>${p.update}</b>` +
+      p.items.map((i) => `<span><i style="background:${i.color}"></i>${i.name} ${i.text}</span>`).join("");
+    el.style.visibility = "visible";
+    // 縦の線の横に、触れた棒・点を隠さないように置く（右半分なら線の左、左半分なら線の右）
+    const at = (p.x / W) * box.width, width = el.offsetWidth;
+    el.style.left = (p.x > W / 2 ? Math.max(at - width - 8, 0) : Math.min(at + 8, box.width - width)) + "px";
+    el.style.top = box.top - el.parentElement.getBoundingClientRect().top + 4 + "px"; // グラフの上の端から
+  }
+  function leave(svgEl) {
+    svgEl.querySelector(".guide").style.visibility = "hidden";
+    svgEl.nextElementSibling.style.visibility = "hidden";
+  }
+
+  function show() {
+    const tab = location.hash.slice(1) in tabs ? location.hash.slice(1) : "learn";
+    tips.length = 0;
+    const nav = Object.keys(tabs)
+      .map((k) => `<a href="#${k}"${k === tab ? ' aria-current="page"' : ""}>${NAMES[k]}</a>`)
+      .join("");
+    page.innerHTML = [state, `<nav>${nav}</nav>`, ...tabs[tab]()].join("");
+    for (const s of page.querySelectorAll("svg[data-tip]")) {
+      s.addEventListener("pointermove", (ev) => touch(s, ev.clientX, ev.clientY));
+      s.addEventListener("pointerdown", (ev) => touch(s, ev.clientX, ev.clientY));
+      s.addEventListener("pointerleave", (ev) => ev.pointerType === "mouse" && leave(s));
+    }
+  }
+  // 指で押したあと、グラフの外を押したら消す（描き直すたびに付け直す）
+  document.onpointerdown = (ev) => {
+    for (const s of page.querySelectorAll("svg[data-tip]")) if (!s.contains(ev.target)) leave(s);
+  };
+  window.onhashchange = show;
+  const y = window.scrollY; // 描き直しても、見ていた位置に戻す
+  show();
+  window.scrollTo(0, y);
+}
+
+// 自動の更新：開いている間、1分ごとに数字を取り直して描き直す（ブラウザの保存は使わない）。画面そのものも取り直し、
+// 作りが変わっていれば、ページを読み込み直す（開いたままのページも、新しい作りに切り替わる）
+const SOURCE = [document.currentScript, ...document.querySelectorAll("style")].map((e) => e.textContent.replace(/\r/g, ""));
+const EVERY = 60 * 1000;
+let drawn = false;
+function refresh() {
+  fetch("data.json", { cache: "no-store" })
+    .then((r) => r.json())
+    .then((d) => {
+      draw(d);
+      drawn = true;
+    })
+    .catch(() => {
+      if (!drawn) page.innerHTML = "<p>数字を読めませんでした</p>"; // 描けていれば、前の数字を残す
+    });
+}
+function checkPage() {
+  fetch(location.pathname, { cache: "no-store" })
+    .then((r) => (r.ok ? r.text() : null))
+    .then((text) => {
+      if (text && !SOURCE.every((part) => text.replace(/\r/g, "").includes(part))) location.reload();
+    })
+    .catch(() => {});
+}
+refresh();
+setInterval(() => {
+  checkPage();
+  refresh();
+}, EVERY);
+</script>

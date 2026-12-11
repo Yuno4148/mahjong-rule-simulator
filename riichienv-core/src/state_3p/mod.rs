@@ -9,6 +9,7 @@ use crate::parser::tid_to_mjai;
 use crate::replay::Action as LogAction;
 use crate::replay::MjaiEvent;
 use crate::rule::GameRule;
+use crate::rule_3p::SanmaRule;
 use crate::types::{Conditions, INITIAL_HAND_SIZE, Meld, MeldType, WinResult, Wind};
 pub mod event_handler;
 pub mod game_mode;
@@ -16,15 +17,19 @@ pub mod legal_actions;
 pub mod player;
 pub mod sanma;
 pub mod wall;
+pub mod zan;
+#[cfg(test)]
+mod zan_tests;
 use event_handler::GameState3PEventHandler;
 use game_mode::GameSubMode3P;
 use legal_actions::GameState3PLegalActions;
 use player::PlayerState3P;
 use wall::WallState3P;
+use zan::ZanRound;
 
 const NP: usize = 3;
 
-/// 3-player games keep RiichiEnv's red fives until 3-player rules exist.
+/// Red fives of today's 3-player behaviour (one 5p and one 5s). SanmaRule::red_fives replaces this as stages are wired.
 pub(crate) const RED_FIVES_3P: bool = true;
 
 #[derive(Debug, Clone)]
@@ -76,12 +81,19 @@ pub struct GameState3P {
     pub game_mode: u8,
     pub skip_mjai_logging: bool,
     pub seed: Option<u64>,
+    /// もとの8項目を読む設定（今までどおり、三人打ちの状態は8項目をここから読む）。`sanma` から作ったときは、
+    /// `SanmaRule::to_game_rule`（8項目以外は天鳳の値）。
     pub rule: GameRule,
+    /// 三人打ちの設定（docs/sanma_zan_design.md 3章）。新しい項目は、ここから読む。もとの8項目の写しも持つが、
+    /// 状態は8項目を `rule` から読む（作った後に `rule` を書き換えても、`sanma` の写しは変わらない）。
+    pub sanma: SanmaRule,
     pub last_error: Option<String>,
     pub is_after_kan: bool,
 
     pub riichi_sutehais: [Option<u8>; NP],
     pub last_tedashis: [Option<u8>; NP],
+    /// ザンルールの局と半荘の状態（`is_zan()` のときだけ使う。zan.rs）。
+    pub zan: ZanRound,
 }
 
 impl GameState3P {
@@ -96,10 +108,44 @@ impl GameState3P {
         round_wind: u8,
         rule: GameRule,
     ) -> Self {
-        let sub_mode = GameSubMode3P::from_game_mode(game_mode);
-        let players = [(); NP].map(|_| PlayerState3P::new(game_mode::starting_score()));
+        let sanma = SanmaRule::from_game_rule(&rule);
+        Self::with_rules(game_mode, skip_mjai_logging, seed, round_wind, rule, sanma)
+    }
 
-        let wall = WallState3P::new(seed);
+    /// 三人打ちの設定 `sanma` で作る。もとの8項目は、`sanma` から作った `GameRule` で読む。
+    pub fn new_sanma(
+        game_mode: u8,
+        skip_mjai_logging: bool,
+        seed: Option<u64>,
+        round_wind: u8,
+        sanma: SanmaRule,
+    ) -> Result<Self, String> {
+        sanma.validate()?;
+        let rule = sanma.to_game_rule();
+        let state = Self::with_rules(game_mode, skip_mjai_logging, seed, round_wind, rule, sanma);
+        if state.is_zan() {
+            state.zan_check_start(0, round_wind, 0, round_wind)?;
+        }
+        Ok(state)
+    }
+
+    fn with_rules(
+        game_mode: u8,
+        skip_mjai_logging: bool,
+        seed: Option<u64>,
+        round_wind: u8,
+        rule: GameRule,
+        sanma: SanmaRule,
+    ) -> Self {
+        let sub_mode = GameSubMode3P::from_game_mode(game_mode);
+        let start = if sanma.yaku_table == crate::rule_3p::YakuTable::Zan {
+            sanma.starting_score
+        } else {
+            game_mode::starting_score()
+        };
+        let players = [(); NP].map(|_| PlayerState3P::new(start));
+
+        let wall = WallState3P::with_kind(seed, sanma.wall);
 
         let mut state = Self {
             wall,
@@ -138,10 +184,12 @@ impl GameState3P {
             skip_mjai_logging,
             seed,
             rule,
+            sanma,
             last_error: None,
             is_after_kan: false,
             riichi_sutehais: [None; NP],
             last_tedashis: [None; NP],
+            zan: ZanRound::default(),
         };
 
         if !state.skip_mjai_logging {
@@ -157,6 +205,11 @@ impl GameState3P {
     /// Clear logs and event counters in preparation for a new game.
     /// Call `_initialize_round()` afterwards to set up the first round.
     pub fn reset(&mut self) {
+        if self.is_zan() {
+            // ザンルール：半荘の状態（チップ、アガリの記録、順位、起親）と、最後のエラーも新しくする。
+            self.zan = ZanRound::default();
+            self.last_error = None;
+        }
         self.mjai_log = Vec::new();
         self.win_log.clear();
         self.draw_log.clear();
@@ -200,11 +253,19 @@ impl GameState3P {
         };
         self.player_event_counts[pid] = full_log_len;
 
-        let calc = crate::hand_evaluator_3p::HandEvaluator3P::new(
-            self.players[pid].hand.clone(),
-            self.players[pid].melds.clone(),
-        );
-        let waits = calc.get_waits_u8();
+        let waits = if self.is_zan() {
+            crate::zan_eval::waits(
+                &self.players[pid].hand,
+                &self.players[pid].melds,
+                &self.sanma,
+            )
+        } else {
+            let calc = crate::hand_evaluator_3p::HandEvaluator3P::new(
+                self.players[pid].hand.clone(),
+                self.players[pid].melds.clone(),
+            );
+            calc.get_waits_u8()
+        };
         let is_tenpai = !waits.is_empty();
 
         let melds: [Vec<Meld>; 3] = std::array::from_fn(|i| self.players[i].melds.clone());
@@ -235,6 +296,37 @@ impl GameState3P {
             self.drawn_tile,
         );
         obs.forced_tedashi = self.is_forced_tedashi(player_id);
+        if self.is_zan() {
+            obs.zan = true;
+            obs.chips = self.zan.chips;
+            obs.flowers = std::array::from_fn(|i| {
+                self.players[i]
+                    .kita_tiles
+                    .iter()
+                    .map(|&t| t as u32)
+                    .collect()
+            });
+            obs.open_hands = std::array::from_fn(|i| {
+                if !self.zan.open_riichi[i] {
+                    return Vec::new();
+                }
+                let mut h: Vec<u32> = self.players[i].hand.iter().map(|&t| t as u32).collect();
+                h.sort();
+                h
+            });
+            obs.declared = std::array::from_fn(|i| match self.zan.declared[i] {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            });
+            obs.zan_stage = match self.zan.stage {
+                zan::ZanStage::Play => "play",
+                zan::ZanStage::Pocchi { .. } => "pocchi",
+                zan::ZanStage::Declare => "declare",
+                zan::ZanStage::AllLast => "all_last",
+            }
+            .to_string();
+        }
         obs
     }
 
@@ -308,6 +400,9 @@ impl GameState3P {
     }
 
     pub fn step(&mut self, actions: &HashMap<u8, Action>) {
+        if self.is_zan() {
+            return self.zan_step(actions);
+        }
         if self.is_done {
             return;
         }
@@ -1684,6 +1779,9 @@ impl GameState3P {
         wall: Option<Vec<u8>>,
         scores: Option<Vec<i32>>,
     ) {
+        if self.is_zan() {
+            return self.zan_initialize_round(oya, round_wind, honba, kyotaku, wall, scores);
+        }
         self.oya = oya;
         self.kyoku_idx = oya;
         self.current_player = oya;
@@ -1749,8 +1847,8 @@ impl GameState3P {
             p.hand.sort();
         }
 
-        // 14: matches MjSoul left_tile_count (= total - 14 - dealt).
-        self.wall.drawable_count = (self.wall.tiles.len() as u8) - 14;
+        // 14: matches MjSoul left_tile_count (= total - 14 - dealt). ザンルールの山は10。
+        self.wall.drawable_count = (self.wall.tiles.len() as u8) - self.wall.dead_wall_size();
 
         if !self.skip_mjai_logging {
             let wind_str = match round_wind % 4 {
@@ -2060,10 +2158,20 @@ impl GameState3P {
     }
 
     pub fn apply_mjai_event(&mut self, event: MjaiEvent) {
+        if self.is_zan() {
+            self.last_error =
+                Some("ザンルールの対局には、牌譜の出来事を当てはめる道は使えない".into());
+            return;
+        }
         <Self as GameState3PEventHandler>::apply_mjai_event(self, event)
     }
 
     pub fn apply_log_action(&mut self, action: &LogAction) {
+        if self.is_zan() {
+            self.last_error =
+                Some("ザンルールの対局には、牌譜の出来事を当てはめる道は使えない".into());
+            return;
+        }
         <Self as GameState3PEventHandler>::apply_log_action(self, action)
     }
 }

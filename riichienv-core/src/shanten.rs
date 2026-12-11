@@ -225,6 +225,26 @@ pub(crate) fn calc_kokushi(tiles: &[u8; TILE_MAX]) -> i8 {
     14 - kinds - has_pair as i8 - 1
 }
 
+/// 七対子の向聴数（同じ牌4枚を対子2つとして数える。ザンルール。docs/sanma_zan_rules.md 5章）。
+pub(crate) fn calc_chitoi_four(tiles: &[u8; TILE_MAX]) -> i8 {
+    let pairs: u8 = tiles.iter().map(|&c| c / 2).sum();
+    6 - pairs.min(7) as i8
+}
+
+/// 向聴数（ザンルール：七対子は4枚使いを認める）。`tehai` に華牌は入れない（種類34以上は数えない）。
+pub fn calc_shanten_from_counts_zan(tehai: &[u8; TILE_MAX], tehai_len_div3: u8) -> i8 {
+    let mut shanten = calc_normal(tehai, tehai_len_div3);
+    if shanten <= 0 || tehai_len_div3 < 4 {
+        return shanten;
+    }
+    shanten = shanten.min(calc_chitoi_four(tehai));
+    if shanten > 0 {
+        shanten.min(calc_kokushi(tehai))
+    } else {
+        shanten
+    }
+}
+
 pub fn calc_shanten_from_counts(tehai: &[u8; TILE_MAX], tehai_len_div3: u8) -> i8 {
     let mut shanten = calc_normal(tehai, tehai_len_div3);
     if shanten <= 0 || tehai_len_div3 < 4 {
@@ -618,6 +638,24 @@ mod tests {
     use super::*;
 
     /// Helper: build tile IDs from tile-type indices (each using instance 0).
+    #[test]
+    fn test_zan_chiitoi_four_of_a_kind_shanten() {
+        // 1111p 22p 33s 44s 55s 6z（13枚）：4枚使いの七対子なら、聴牌（0）。ふつうの数え方では1向聴以上。
+        let mut c = [0u8; TILE_MAX];
+        c[9] = 4;
+        c[10] = 2;
+        c[20] = 2;
+        c[21] = 2;
+        c[22] = 2;
+        c[32] = 1;
+        assert_eq!(calc_chitoi_four(&c), 0);
+        assert_eq!(calc_shanten_from_counts_zan(&c, 4), 0);
+        assert!(calc_chitoi(&c) > 0);
+        // 14枚の和了形は -1。
+        c[32] = 2;
+        assert_eq!(calc_chitoi_four(&c), -1);
+    }
+
     fn tiles_from_types(types: &[u32]) -> Vec<u32> {
         types.iter().map(|&t| t * 4).collect()
     }

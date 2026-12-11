@@ -91,6 +91,17 @@ const YAKU_TABLE: &[(u32, &str, &str, i32, i32)] = &[
     (50, "大四喜", "Dai Suusi", 49, 50),
     // Optional yaku (GameRule::renhou): 4 han, 8 han or a yakuman
     (51, "人和", "Renhou", 36, -1),
+    // 三人打ちのザンルールの役（docs/sanma_zan_rules.md 5章。天鳳・雀魂の番号はない）
+    (52, "三連刻", "Sanrenkou", -1, -1),
+    (53, "三風", "Sanpuu", -1, -1),
+    (54, "小車輪", "Shousharin", -1, -1),
+    (55, "大車輪", "Daisharin", -1, -1),
+    (56, "四連刻子", "Suurenkou", -1, -1),
+    (57, "萬子混一色", "Manzu Honitsu", -1, -1),
+    (58, "オープン立直", "Open Riichi", -1, -1),
+    (59, "手詰まり放銃", "Tezumari Houjuu", -1, -1),
+    (60, "流し", "Nagashi Yakuman", -1, -1),
+    (61, "北", "North", -1, -1),
 ];
 
 pub fn get_yaku_by_id(id: u32) -> Option<Yaku> {

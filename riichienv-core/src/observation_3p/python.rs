@@ -2,7 +2,7 @@ use ndarray::prelude::*;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods};
 
-use crate::action::{Action, Action3P, ActionEncoder, ActionType};
+use crate::action::{Action, Action3P, ActionType};
 use crate::shanten;
 use crate::types::{Meld, MeldType};
 use crate::yaku_checker;
@@ -103,7 +103,7 @@ impl Observation3P {
 
     #[pyo3(name = "mask")]
     pub fn mask_method<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
-        let size = ActionEncoder::ThreePlayer.action_space_size();
+        let size = self.action_space();
         let mut mask = vec![0u8; size];
         for action in &self._legal_actions {
             if let Ok(idx) = action.encode()
@@ -117,7 +117,7 @@ impl Observation3P {
 
     #[getter]
     pub fn action_space_size(&self) -> usize {
-        ActionEncoder::ThreePlayer.action_space_size()
+        self.action_space()
     }
 
     #[pyo3(name = "find_action", signature = (action_id))]
@@ -186,6 +186,13 @@ impl Observation3P {
         dict.set_item("riichi_sticks", self.riichi_sticks)?;
         dict.set_item("round_wind", self.round_wind)?;
         dict.set_item("oya", self.oya)?;
+        // ザンルールの項目
+        dict.set_item("zan", self.zan)?;
+        dict.set_item("chips", self.chips)?;
+        dict.set_item("flowers", self.flowers.clone())?;
+        dict.set_item("open_hands", self.open_hands.clone())?;
+        dict.set_item("declared", self.declared)?;
+        dict.set_item("zan_stage", self.zan_stage.clone())?;
 
         Ok(dict.unbind().into())
     }

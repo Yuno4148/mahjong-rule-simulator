@@ -1,0 +1,50 @@
+{
+"4p-red-east|renmei|0": {
+"scenes": 354,
+"sha256": "554b986b2f1650a23d67c7bdb4f9f7d19c8f3b85b96d35d67e38bd55c5e99dcd"
+},
+"4p-red-east|renmei|1": {
+"scenes": 367,
+"sha256": "e621a8267aecc833553912cb96ca4ae28e93395658e2d04e12497103162d6f88"
+},
+"4p-red-east|tenhou|0": {
+"scenes": 714,
+"sha256": "73ba3363f12d430105b5cfbfe751c6e78e17610e98c76f76d134d9c0ed63c3fd"
+},
+"4p-red-east|tenhou|1": {
+"scenes": 717,
+"sha256": "2bf78089beed7933a129f2f2794d4eafe9c493b01d0aa727e6108da29911112c"
+},
+"4p-red-half|renmei|0": {
+"scenes": 705,
+"sha256": "edfd7494fe3055adecbb8c6d61b456507d6bbd8d92474ea9eaf745548519c369"
+},
+"4p-red-half|renmei|1": {
+"scenes": 700,
+"sha256": "68bc50217ea66e2620170ea3543a5133217d2145f122d2dbbf07d6c1fa20d97f"
+},
+"4p-red-half|tenhou|0": {
+"scenes": 1062,
+"sha256": "075112754869c8a9cf36747d907115af88dd9ea38b4bfb832a0e303fbf153918"
+},
+"4p-red-half|tenhou|1": {
+"scenes": 1053,
+"sha256": "2ae12d8b37ed8f357c9d8acbc8496fa63e88e70f8bb516a8ba2e0d057aa2a267"
+},
+"4p-red-single|renmei|0": {
+"scenes": 81,
+"sha256": "03dba76928048003109924bcef20d6727b8de2923bd95a82217fd78f9da1ebce"
+},
+"4p-red-single|renmei|1": {
+"scenes": 90,
+"sha256": "032d71325798293bab120a65b253d6c75c8062fe718f682c61c0c64a1cb9cd0f"
+},
+"4p-red-single|tenhou|0": {
+"scenes": 81,
+"sha256": "9d5441e4df469f820f9088f6d872066b53d5cf7bf892a329d3ff90619e6031f1"
+},
+"4p-red-single|tenhou|1": {
+"scenes": 90,
+"sha256": "9ed05288faeaca2bc77af68b3202a562089553fd152b596482b5dce4d3f36218"
+}
+}

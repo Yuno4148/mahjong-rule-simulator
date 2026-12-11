@@ -9,6 +9,9 @@ def tid_to_mpsz(tid: int, red_fives: bool) -> str:
     Convert 136-based tile ID to MPSZ string (e.g. 1z, 5p, 0p).
     `red_fives`: whether the game uses red fives (0m/0p/0s).
     """
+    if 136 <= tid < 140:
+        # 華牌（三人打ちのザンルール）
+        return "8z"
     if not (0 <= tid < 136):
         raise ValueError(f"Invalid TID: {tid}")
 
@@ -37,6 +40,9 @@ def tid_to_mjai(tid: int, red_fives: bool) -> str:
     Convert 136-based tile ID to MJAI string (e.g. E, 5p, 5pr).
     `red_fives`: whether the game uses red fives (5mr/5pr/5sr).
     """
+    if 136 <= tid < 140:
+        # 華牌（三人打ちのザンルール）
+        return "8z"
     if not (0 <= tid < 136):
         raise ValueError(f"Invalid TID: {tid}")
 
@@ -79,6 +85,9 @@ def mpsz_to_tid(mpsz_str: str) -> int:
         raise ValueError(f"Invalid number: {num_str}") from e
 
     if suit == "z":
+        if num == 8:
+            # 華牌（三人打ちのザンルール。番号136。docs/sanma_zan_design.md 4章）
+            return 136
         if not (1 <= num <= 7):
             raise ValueError(f"Invalid honor number: {num}")
         # 1z start 108. (num-1)*4 + 108
@@ -136,6 +145,9 @@ def mjai_to_tid(mjai_str: str) -> int:
     """
     # Check Honors
     honors_map = {"E": 1, "S": 2, "W": 3, "N": 4, "P": 5, "F": 6, "C": 7}
+    if mjai_str == "Pp":
+        # 白ポッチ（三人打ちのザンルール。白の番号127）
+        return 127
     if mjai_str in honors_map:
         num = honors_map[mjai_str]
         return 108 + (num - 1) * 4

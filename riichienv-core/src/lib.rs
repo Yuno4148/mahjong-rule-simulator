@@ -8,6 +8,7 @@ mod tests;
 pub mod types;
 pub mod yaku;
 mod yaku_3p;
+pub mod zan_eval;
 
 pub mod action;
 pub mod game_variant;
@@ -17,6 +18,7 @@ pub mod parser;
 pub mod ranking;
 pub mod replay;
 pub mod rule;
+pub mod rule_3p;
 pub mod shanten;
 pub mod state;
 pub mod state_3p;

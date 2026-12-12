@@ -183,3 +183,27 @@ fn tokens_have_the_declared_dimensions_in_random_games() {
         }
     }
 }
+
+#[test]
+fn river_counts_split_pinzu_souzu_bands_manzu_and_honors() {
+    use crate::zan_ai::tokens::{build, dims};
+    let mut st = GameState3P::new_sanma(5, true, Some(1), 0, SanmaRule::default_zan()).unwrap();
+    let mut o = st.get_observation(0);
+    // 席1（下家）の河：1萬、2筒、6筒、5索、9索、東、東。
+    let row = |tile: i32| {
+        let mut r = vec![1, tile, 0, 0, 0, 0];
+        r.extend([0; 15]);
+        r
+    };
+    o.river_zan = [0, 40, 56, 88, 104, 108, 109]
+        .iter()
+        .map(|&t| row(t))
+        .collect();
+    let legal = st.zan_legal_actions(0);
+    let inp = build(&st, &o, &legal);
+    let d = dims()[1];
+    let seat1 = &inp.players[d..2 * d];
+    let counts: Vec<f32> = seat1[d - 8..].iter().map(|v| v * 6.0).collect();
+    // 筒子の上・中・下、索子の上・中・下、萬子、字牌。
+    assert_eq!(counts, vec![1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0]);
+}

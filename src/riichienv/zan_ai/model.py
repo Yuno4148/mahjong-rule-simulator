@@ -75,3 +75,23 @@ def collate(items: list[dict], dims: list[int], device: torch.device) -> dict[st
         out[k] = torch.from_numpy(arr).to(device)
         out[k + "_mask"] = torch.from_numpy(mask).to(device)
     return out
+
+
+def adapt_state(state: dict, net: nn.Module) -> tuple[dict, bool]:
+    """保存した重みを、入力の幅が増えたモデルに合わせる。入力の写し（Linear）の重みの列が足りなければ、足りない列を
+    末尾に0で足す（増えた入力は、トークンの末尾に置く決まり）。合わせたかどうかも返す。"""
+    own = net.state_dict()
+    out, changed = {}, False
+    for k, saved in state.items():
+        want = own.get(k)
+        value = saved
+        if want is not None and saved.shape != want.shape:
+            if saved.dim() == 2 and saved.shape[0] == want.shape[0] and saved.shape[1] < want.shape[1]:
+                extra = want.shape[1] - saved.shape[1]
+                pad = torch.zeros(saved.shape[0], extra, dtype=saved.dtype, device=saved.device)
+                value = torch.cat([saved, pad], dim=1)
+                changed = True
+            else:
+                raise ValueError(f"{k}: 形が合わない {tuple(saved.shape)} → {tuple(want.shape)}")
+        out[k] = value
+    return out, changed

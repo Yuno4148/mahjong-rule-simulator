@@ -4,8 +4,10 @@ import json
 from collections import Counter
 
 import numpy as np
+import torch
 
 from riichienv import SanmaRule
+from riichienv.zan_ai.model import ZanNet, adapt_state
 from riichienv.zan_ai.play import Decision, gae
 from riichienv.zan_ai.stats import _wins
 from riichienv.zan_ai.train import main
@@ -97,3 +99,13 @@ def test_stats_count_nagashi_yakuman_but_not_as_a_win():
     _wins(s, [nagashi, *double_ron], 0, rule)
     assert s["win"] == 0 and s["yakuman_n"] == 1 and s["flowers4_n"] == 0
     assert s["deal_in"] == 1
+
+
+def test_saved_weights_carry_over_when_inputs_grow():
+    old = ZanNet([5, 4, 3, 3, 3, 3, 3], width=8, layers=1, heads=2, ff=16)
+    new = ZanNet([5, 6, 3, 3, 3, 3, 3], width=8, layers=1, heads=2, ff=16)
+    weights, changed = adapt_state(old.state_dict(), new)
+    new.load_state_dict(weights)
+    assert changed
+    w = new.proj[1].weight
+    assert torch.equal(w[:, :4], old.proj[1].weight) and torch.all(w[:, 4:] == 0)

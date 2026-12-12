@@ -26,7 +26,7 @@ from riichienv import RiichiEnv
 
 from . import stats
 from .config import ZanConfig, add_arguments, apply_arguments
-from .model import ZanNet, collate
+from .model import ZanNet, adapt_state, collate
 from .play import gae, make_rule, new_table, play, returns, seat_models
 
 
@@ -66,8 +66,10 @@ class Runner:
         state = run / "state.pt"
         if state.exists():
             data = torch.load(state, map_location=self.device, weights_only=False)
-            self.net.load_state_dict(data["net"])
-            self.opt.load_state_dict(data["opt"])
+            weights, changed = adapt_state(data["net"], self.net)
+            self.net.load_state_dict(weights)
+            if not changed:  # 入力の幅が変わったときは、最適化の状態を新しくする
+                self.opt.load_state_dict(data["opt"])
             self.update = data["update"]
             self.games = data["games"]
             self.rng.setstate(data["rng"])
@@ -83,7 +85,8 @@ class Runner:
 
     def load(self, path: Path) -> ZanNet:
         net = self._new_net()
-        net.load_state_dict(torch.load(path, map_location=self.device, weights_only=False))
+        weights, _ = adapt_state(torch.load(path, map_location=self.device, weights_only=False), net)
+        net.load_state_dict(weights)
         net.eval()
         return net
 

@@ -266,6 +266,19 @@ fn player_tokens(st: &GameState3P, obs: &Observation3P, draws: &[u32; 3]) -> Vec
         } else {
             t.extend([0.0; 13]);
         }
+        // 河（鳴かれた牌を含む）の枚数：筒子と索子は上（123）・中（456）・下（789）に分け、萬子と字牌はそれぞれまとめて数える。
+        let mut bands = [0f32; 8];
+        for row in obs.river_zan.iter().filter(|r| r[0] as usize == s) {
+            let k = (row[1] / 4) as usize;
+            let i = match k {
+                0..=8 => 6,
+                9..=26 => (k / 9 - 1) * 3 + (k % 9) / 3,
+                27..=33 => 7,
+                _ => continue,
+            };
+            bands[i] += 1.0;
+        }
+        t.extend(bands.iter().map(|v| v / 6.0));
     }
     t
 }
@@ -850,8 +863,8 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
 /// トークンの次元（局、各者1つ、捨て牌1つ、副露1つ、牌の種類1つ、自分の手、候補1つ）。
 pub fn dims() -> [usize; 7] {
     // 持ち点、着順3、チップ、親か、自風3、リーチ、オープン、ダブル、一発、門前、副露数、捨て牌数、残りツモ、華牌、宣言3、
-    // 見せた手、点差12、精算の帯13。
-    let player = 1 + 3 + 1 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + KINDS + 12 + 13;
+    // 見せた手、点差12、精算の帯13、河の枚数（筒子・索子の上・中・下6、萬子、字牌）。
+    let player = 1 + 3 + 1 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + KINDS + 12 + 13 + 8;
     let round =
         3 * 5 + 3 + 1 + 3 + 2 + 6 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 3 + 1 + 1 + 1 + 1 + 1 + 6;
     let discard = 3 + KINDS + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 * SHAPES;

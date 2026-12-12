@@ -1,7 +1,9 @@
 """ザンルールの対局AI（docs/sanma_zan_ai_design.md）の試験。短時間で済む範囲だけ。"""
 
 import json
+import re
 from collections import Counter
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -9,8 +11,6 @@ import torch
 from riichienv import SanmaRule
 from riichienv.zan_ai.model import KINDS, ZanNet, adapt_state
 from riichienv.zan_ai.play import Decision, gae
-from riichienv.zan_ai.progress import build
-from riichienv.zan_ai.progress import main as main_progress
 from riichienv.zan_ai.stats import _wins
 from riichienv.zan_ai.train import main
 
@@ -61,6 +61,13 @@ def test_a_tiny_run_trains_evaluates_and_resumes(tmp_path):
     assert np.isclose(ev[0]["chips"], ev[0]["chips_per_new_seat"])
     assert np.isclose(ev[0]["rank1"] + ev[0]["rank2"] + ev[0]["rank3"], 1.0)
     assert ev[0]["games"] == 9 and "win" in ev[0] and "tenpai" in ev[0]
+    # 進み具合の画面（progress.html）が読む項目は、評価が記録する項目だけ。1つの見出しの項目は、線の色の数（6つ）まで。
+    html = (Path(__file__).parents[1] / "src/riichienv/zan_ai/progress.html").read_text()
+    groups = html[html.index("const GROUPS = [") : html.index("const W = ")]
+    keys = set(re.findall(r'\["([a-z0-9_]+)", "', groups))
+    keys |= {f"{name}{r}" for name in re.findall(r"`([a-z_]+)\$\{r\}`", groups) for r in range(6)}
+    assert len(keys) > 30 and keys <= set(ev[0])
+    assert max(len(re.findall(r'\["[a-z0-9_]+", "', line)) for line in groups.split("\n  [")) <= 6
 
 
 def test_stats_count_nagashi_yakuman_but_not_as_a_win():
@@ -150,37 +157,3 @@ def test_saved_weights_carry_over_when_declaration_inputs_are_removed():
     # いまの幅の重みには、何もしない。
     again, changed = adapt_state(new.state_dict(), new)
     assert not changed and all(torch.equal(again[k], v) for k, v in new.state_dict().items())
-
-
-def test_progress_points_come_from_the_evaluation_record(tmp_path):
-    # 画面の数字は、評価の記録だけから取る。学習の記録（log.jsonl）からは、更新の回数だけ。
-    # 更新10の評価は、成績を記録する前のもの（平均チップだけ）。更新30の評価は、平均チップが数でない。
-    log = [{"update": u, "win": 0.9, "chips": 9.0} for u in range(1, 36)]
-    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(r) for r in log) + "\n")
-    ev = [
-        {"update": 10, "chips_per_new_seat": 1.5},
-        {"update": 20, "chips_per_new_seat": -0.5, "win": 0.25, "yakuman_n": 0.002},
-        {"update": 30, "chips_per_new_seat": float("nan"), "win": 0.3, "yakuman_n": 0.0},
-    ]
-    (tmp_path / "eval.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
-    out = tmp_path / "data.json"
-    main_progress(["--run", str(tmp_path), "--out", str(out)])
-    d = json.loads(out.read_text())
-    assert d == build(tmp_path)
-    items = {it["key"]: it for g in d["groups"] for it in g["items"]}
-    assert items["chips_per_new_seat"]["cols"] == [[10, 1.5], [20, -0.5]]
-    assert items["win"]["cols"] == [[20, 0.25], [30, 0.3]]
-    assert items["yakuman_n"]["cols"] == [[20, 2.0], [30, 0.0]]  # 1000半荘あたり
-    assert items["call_r0"]["cols"] == []
-    assert d["last_update"] == 35
-    assert max(len(g["items"]) for g in d["groups"]) <= 6  # 画面の線の色は6つ
-
-
-def test_progress_uses_the_last_row_when_an_update_is_recorded_twice(tmp_path):
-    # 止めて再開すると、同じ更新の評価が2行になることがある。後の行を使う。
-    ev = [{"update": 10, "win": 0.2}, {"update": 10, "win": 0.4}, {"update": 20, "win": 0.5}]
-    (tmp_path / "eval.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
-    d = build(tmp_path)
-    items = {it["key"]: it for g in d["groups"] for it in g["items"]}
-    assert items["win"]["cols"] == [[10, 0.4], [20, 0.5]]
-    assert d["last_update"] == 20

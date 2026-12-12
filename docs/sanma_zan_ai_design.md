@@ -224,7 +224,11 @@
   - どの数字も、平均チップと同じく、2つの打ち方それぞれで出して、そのまま平均する。
 - **更新のたびに記録する数字**（log.jsonl）：学習の対局の、上の2つ目からと同じ数字（最新の重みの席）と、1半荘あたりのチップ、学習の損失など。
   学習の対局は、相手に過去の世代が混ざり、打ち方に確率での選び方が入るので、成績を見るのには使わない。
-- **進み具合の画面**（`zan_ai/progress.py`・`progress.html`）：評価の記録だけを、グラフにする。
+- **進み具合の画面**（`zan_ai/progress.html`）：評価の記録（eval.jsonl）だけを、グラフにする。
+  - 画面は、Google ドライブにある評価の記録そのものを、自分で読んで描く。開いたときに読み、開いている間は5分おきに
+    読み直す。画面のための数字のファイルは作らない。学習は、評価の記録を書くだけで、画面のことは知らない。
+  - どの見出しにどの数字を出すかは、画面に書く。画面が読む項目は、評価が記録する項目だけ（試験で確かめる）。
+  - 記録の置き場所（ドライブのファイル）は、画面のいちばん上に書く。置き場所を変えたら、そこを書き換える。
 - 報告は、日本語の名前で、数字だけを載せる。
 - **設定とコマンド**：四人打ちの学習と同じ形で、三人打ちのザンルールを選べるようにする。Colab からも同じ設定で回せる
   ようにする。
@@ -268,7 +272,7 @@
 | 本体に加えたもの（6.1） | `riichienv-core/src/state_3p/zan.rs`（捨て牌の記録と危険度、現物、チップの内訳、連荘の局か、2段の行動の候補の関数、アガリの行動の判定）、`observation_3p/mod.rs` |
 | 入力の計算（3章） | `riichienv-core/src/zan_ai/`（danger・view・hand・points・bonus・standing・tokens） |
 | Python との橋渡し | `RiichiEnv.zan_inputs(obs)`、`zan_chips()`、`zan_wins()` |
-| モデル・学習・評価・記録 | `src/riichienv/zan_ai/`（config・model・play・train・stats・report・progress） |
+| モデル・学習・評価・記録 | `src/riichienv/zan_ai/`（config・model・play・train・stats・report）。進み具合の画面は `progress.html` |
 | 回し方 | `python -m riichienv.zan_ai.train --run RUN --updates N`、`python -m riichienv.zan_ai.report --run RUN`。Colab は、ノートブック `colab/ai_colab_zan.ipynb` を上から順に実行すると、`colab/job_zan.sh` が学習（RUN は `runs/zan1`）を回す |
 
 実装の中で、作り手が決めたこと（4章・5章で「モデルを作る段で決める」としたもの）：

@@ -68,7 +68,7 @@ pub struct ZanInputs {
     pub hand: Vec<f32>,
     pub cands: Vec<f32>,
     pub candidates: Vec<Candidate>,
-    /// 半荘の進み具合（0：最初の局、1：オーラス）。精算の有利さの重みに使う。
+    /// 精算の有利さの重み（いまの局の番号 + 1）÷ 半荘の局の数（半荘戦は東1局 1/6 〜 オーラス 1）。
     pub progress: f32,
     /// 場面（0：自分の番、1：他家の打牌への応答、2：搶槓・暗槓への応答、3：白ポッチの選択、4：テンパイの宣言、
     /// 5：オーラスの選択）。
@@ -840,11 +840,9 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
         hand,
         cands,
         candidates,
-        progress: if total_rounds <= 1 {
-            1.0
-        } else {
-            idx as f32 / (total_rounds - 1) as f32
-        },
+        // 精算の重み：半荘の局の数で等分し、東1局で 1/6、1局進むごとに 1/6 ずつ増やして、オーラスで1（半荘戦の場合）。
+        // 連荘では局の番号が変わらないので、重みも変わらない。
+        progress: (idx + 1) as f32 / total_rounds as f32,
         scene: sc,
     }
 }

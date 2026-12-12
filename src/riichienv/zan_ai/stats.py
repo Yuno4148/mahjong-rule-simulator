@@ -11,6 +11,8 @@ from riichienv import SanmaRule
 
 from .play import Table
 
+ROUND_NAMES = ("東1局", "東2局", "東3局", "南1局", "南2局", "南3局")
+
 NAMES = {
     "games": "半荘の数（最新の重みの席の数）",
     "chips": "1半荘あたりのチップ",
@@ -37,6 +39,8 @@ NAMES = {
     "flowers4_n": "華牌4枚の回数（1半荘あたり）",
     "flowers4_chips": "華牌4枚のチップ（1半荘あたり）",
     "tobi_chips": "飛び賞のチップ（1半荘あたり）",
+    **{f"call_r{r}": f"副露率（{n}）" for r, n in enumerate(ROUND_NAMES)},
+    **{f"win_r{r}": f"アガリ率（{n}）" for r, n in enumerate(ROUND_NAMES)},
     "settle_chips": "精算のチップ（1半荘あたり）",
 }
 
@@ -68,6 +72,33 @@ def _wins(s: Counter, wins: list[dict], pid: int, rule: SanmaRule) -> None:
         if w["flowers"] == 4 and not nagashi:  # 流しには華牌4枚の祝儀は付かない
             s["flowers4_n"] += 1
             s["flowers4_chips"] += rule.chip_four_flowers_ron if payers == 1 else rule.chip_four_flowers_tsumo_each * 2
+
+
+def _round_index(log: list[dict]) -> list[int]:
+    """局（start_kyoku の順）ごとの、半荘の何局目か（0：東1局 … 5：南3局。連荘は同じ番号）。"""
+    starts = [e for e in log if e["type"] == "start_kyoku"]
+    if not starts:
+        return []
+    so = starts[0]["oya"]
+    wind = {"E": 0, "S": 1, "W": 2, "N": 3}
+    return [min(5, wind[e["bakaze"]] * 3 + (e["oya"] - so) % 3) for e in starts]
+
+
+def _per_round(s: Counter, log: list[dict], wins: list[dict], pid: int) -> None:
+    """局（東1局〜南3局）ごとの、局の数・副露した局の数・アガった局の数。"""
+    idx = _round_index(log)
+    called = set()
+    k = -1
+    for e in log:
+        if e["type"] == "start_kyoku":
+            k += 1
+        elif e.get("actor") == pid and e["type"] in ("pon", "daiminkan"):
+            called.add(k)
+    won = {w["round"] for w in wins if w["winner"] == pid and NAGASHI not in w["yaku"]}
+    for k, r in enumerate(idx):
+        s[f"kyoku_r{r}"] += 1
+        s[f"call_r{r}"] += int(k in called)
+        s[f"win_r{r}"] += int(k in won)
 
 
 def _actions(s: Counter, log: list[dict], pid: int) -> None:
@@ -105,6 +136,7 @@ def collect(tables: list[Table], rule: SanmaRule) -> dict:
             s["settle_chips"] += chips["settle"][pid]
             _wins(s, wins, pid, rule)
             _actions(s, log, pid)
+            _per_round(s, log, wins, pid)
             s["draws"] += len(declared)
             s["tenpai_declared"] += sum(1 for d in declared if d[pid])
             s["tenpai_actual"] += sum(1 for d in actual if d[pid])
@@ -118,6 +150,10 @@ def collect(tables: list[Table], rule: SanmaRule) -> dict:
         out[name] = s[name] / k
     out["tenpai_declared"] = s["tenpai_declared"] / dr
     out["tenpai_actual"] = s["tenpai_actual"] / dr
+    for r in range(6):
+        n = max(1, s[f"kyoku_r{r}"])
+        out[f"call_r{r}"] = s[f"call_r{r}"] / n
+        out[f"win_r{r}"] = s[f"win_r{r}"] / n
     for b in ("ippatsu", "ura", "pocchi", "yakuman", "flowers4"):
         out[b + "_n"] = s[b + "_n"] / g
         out[b + "_chips"] = s[b + "_chips"] / g

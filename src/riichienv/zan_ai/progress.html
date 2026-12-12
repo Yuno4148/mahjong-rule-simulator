@@ -5,11 +5,11 @@
 /* 並び：上に状態、前の世代とのチップの差、その下に記録の数字ごとの小さなグラフ。縦1列。線と点だけ。
    見た目は、4人打ちの学習の画面（riichienv/ai/solo_report.html）に合わせる */
 :root{--bg:#f8f8f6;--fg:#101414;--fg2:#4a5354;--muted:#8a9192;--rule:#e6e7e3;--axis:#8a9192;
---now:#2a78d6;--sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif}
+--now:#2a78d6;--line2:#4a5354;--line3:#c4512b;--sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;
---muted:#7f8886;--rule:#232726;--axis:#7f8886;--now:#3987e5;color-scheme:dark}}
+--muted:#7f8886;--rule:#232726;--axis:#7f8886;--now:#3987e5;--line2:#b4bbb9;--line3:#ee8672;color-scheme:dark}}
 :root[data-theme="dark"]{--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;--muted:#7f8886;--rule:#232726;--axis:#7f8886;
---now:#3987e5;color-scheme:dark}
+--now:#3987e5;--line2:#b4bbb9;--line3:#ee8672;color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);padding-block:20px 64px;
 padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
@@ -103,8 +103,44 @@ function draw(d) {
       `<b>${fmt("num", last(d.evals)[1], true)}</b></div>${strip(d.evals, lo, hi, "num", 110, true)}${axis()}</div></section>`;
   }
 
+  // 足すと100%になる1組の数字（着順）：1つのグラフに線を重ねる。縦の目盛りは0から。線の右端に、名前と最新の値
+  function overlay(g) {
+    const inks = ["var(--now)", "var(--line2)", "var(--line3)"];
+    const height = 150, top = 6, floor = height - 4, right = 86;
+    const all = g.items.flatMap((it) => it.cols.map(([, v]) => v));
+    if (!all.length) return `<section><h2>${esc(g.title)}</h2></section>`;
+    const hi = Math.max(...all) * 1.08;
+    const qx = (x) => LEFT + (x / x1) * (W - LEFT - right);
+    const py = (v) => top + ((hi - v) / hi) * (floor - top);
+    const out = [`<svg viewBox="0 0 ${W} ${height}" role="img">`];
+    for (const y of ticks(0, hi, 3)) {
+      out.push(`<line x1="${LEFT}" x2="${W - right}" y1="${f1(py(y))}" y2="${f1(py(y))}" stroke="var(--rule)"/>`);
+      out.push(`<text x="${LEFT - 4}" y="${f1(py(y) + 3.5)}" text-anchor="end">${fmt(g.kind, +y.toPrecision(6))}</text>`);
+    }
+    // 名前の高さ：線の右端の高さ。近すぎるときは、13px ずつ離す
+    const ends = g.items.map((it, i) => ({ i, y: it.cols.length ? py(last(it.cols)[1]) : null })).filter((e) => e.y !== null)
+      .sort((a, b) => a.y - b.y);
+    for (let k = 1; k < ends.length; k++) ends[k].y = Math.max(ends[k].y, ends[k - 1].y + 13);
+    g.items.forEach((it, i) => {
+      if (!it.cols.length) return;
+      if (it.cols.length > 1) {
+        const path = it.cols.map(([x, v], k) => `${k ? "L" : "M"}${f1(qx(x))},${f1(py(v))}`).join(" ");
+        out.push(`<path d="${path}" fill="none" stroke="${inks[i]}" stroke-width="1.6" stroke-linejoin="round"/>`);
+      }
+      for (const [x, v] of it.cols) out.push(`<circle cx="${f1(qx(x))}" cy="${f1(py(v))}" r="2.2" fill="${inks[i]}"/>`);
+      const y = ends.find((e) => e.i === i).y;
+      out.push(`<text x="${W - right + 6}" y="${f1(y + 4)}" style="fill:${inks[i]};font-size:12px;font-weight:600">` +
+        `${esc(it.name)} ${fmt(g.kind, last(it.cols)[1])}</text>`);
+    });
+    const axisOut = ticks(0, x1, 4).filter((x) => x < x1 * 0.9).map((x) => `<text x="${f1(qx(x))}" y="10" text-anchor="middle">${x}</text>`);
+    axisOut.push(`<text x="${f1(qx(x1))}" y="10" text-anchor="end">${x1}</text>`);
+    return `<section><h2>${esc(g.title)}</h2>${out.join("")}</svg>` +
+      `<svg viewBox="0 0 ${W} 12" role="img" aria-label="更新の回数">${axisOut.join("")}</svg></section>`;
+  }
+
   // 記録の数字の見出し1つ：項目ごとに1本。そろえる見出しは、縦の目盛りを共通に
   function group(g) {
+    if (g.shared === "overlay") return overlay(g);
     const all = g.items.flatMap((it) => it.cols.map(([, v]) => v));
     let out = `<section><h2>${esc(g.title)}</h2>`;
     for (const it of g.items) {

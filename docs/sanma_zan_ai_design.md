@@ -261,7 +261,7 @@
 
 | 部分 | 場所 |
 | --- | --- |
-| 本体に加えたもの（6.1） | `riichienv-core/src/state_3p/zan.rs`（捨て牌の記録と危険度、現物、チップの内訳、連荘の局か、実際の形のテンパイ、2段の行動の候補の関数、アガリの行動の判定）、`observation_3p/mod.rs` |
+| 本体に加えたもの（6.1） | `riichienv-core/src/state_3p/zan.rs`（捨て牌の記録と危険度、現物、チップの内訳、連荘の局か、2段の行動の候補の関数、アガリの行動の判定）、`observation_3p/mod.rs` |
 | 入力の計算（3章） | `riichienv-core/src/zan_ai/`（danger・view・hand・points・bonus・standing・tokens） |
 | Python との橋渡し | `RiichiEnv.zan_inputs(obs)`、`zan_chips()`、`zan_wins()` |
 | モデル・学習・評価・記録 | `src/riichienv/zan_ai/`（config・model・play・train・stats・report） |

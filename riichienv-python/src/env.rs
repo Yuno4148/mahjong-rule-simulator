@@ -79,8 +79,6 @@ macro_rules! apply_and_log {
     };
 }
 
-/// 流局ごとの、宣言したテンパイと実際の形のテンパイ。
-
 #[pyclass(module = "riichienv._riichienv", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct RiichiEnv {

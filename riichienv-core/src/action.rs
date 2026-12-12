@@ -10,7 +10,7 @@ use crate::parser::tid_to_mjai;
 
 pub const ACTION_SPACE_4P: usize = 82;
 pub const ACTION_SPACE_3P: usize = 60;
-/// 三人打ちの設定の行動（オープン立直、テンパイの宣言、オーラスの選択、白ポッチのアガリ）を含む表の大きさ。
+/// 三人打ちの設定の行動（オープン立直、オーラスの選択、白ポッチのアガリ）を含む表の大きさ。
 pub const ACTION_SPACE_3P_RULES: usize = 63 + 27;
 
 const TILE34_TO_COMPACT: [u8; 34] = [

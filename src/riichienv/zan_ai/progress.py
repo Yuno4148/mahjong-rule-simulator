@@ -5,7 +5,7 @@
 とは別のもの。
 
 画面の役目は、学習がうまく進んでいるかを確かめること。数字が上がっているか、止まっているか、下がっているかを、
-説明を読まずに一目でつかめるように、記録にある数字（半荘の数を除く）を、すべて線と点のグラフにする。
+説明を読まずに一目でつかめるように、記録にある数字を、線と点のグラフにする（半荘の数と、役満・華牌4枚のチップは除く）。
 - 前の世代とのチップの差（eval.jsonl）：評価1回ごとに、新しい世代の席1つあたりの1半荘のチップ。
 - それ以外（log.jsonl）：10更新ごとの平均を、点1つにする。区切りの10更新のどれかにその数字の記録がなければ
   （区切りの途中で終わっている・区切りの途中から記録を始めた）、その区切りは点にしない。
@@ -27,7 +27,9 @@ PERIOD = 10  # 平均にする区切り（更新の数）
 
 # (見出し, [(項目, 画面での名前)], 数字の種類, 縦の目盛りをそろえるか)。
 # 種類：rate＝割合（画面では%）、num＝そのままの数。
-# 画面での名前は、見出しと重ならない短いものにする。そろえる見出しは、中の項目どうしを同じ目盛りで比べられるようにする
+# 画面での名前は、見出しと重ならない短いものにする。見出しに「1000半荘あたり」とあるものは、値を1000倍する。
+# 役満と華牌4枚のチップは、1回あたりの枚数がルールで決まっていて回数のグラフと同じ形になるので、載せない。
+# そろえる見出しは、中の項目どうしを同じ目盛りで比べられるようにする
 GROUPS = [
     ("1半荘あたりのチップ", [("chips", "合計"), ("settle_chips", "精算")], "num", True),
     (
@@ -36,8 +38,6 @@ GROUPS = [
             ("ippatsu_chips", "一発"),
             ("ura_chips", "裏ドラ"),
             ("pocchi_chips", "白ポッチ"),
-            ("yakuman_chips", "役満"),
-            ("flowers4_chips", "華牌4枚"),
             ("tobi_chips", "飛び賞"),
         ],
         "num",
@@ -69,12 +69,11 @@ GROUPS = [
             ("ippatsu_n", "一発"),
             ("ura_n", "裏ドラの枚数"),
             ("pocchi_n", "白ポッチ"),
-            ("yakuman_n", "役満"),
-            ("flowers4_n", "華牌4枚"),
         ],
         "num",
         False,
     ),
+    ("役満と華牌4枚（1000半荘あたりの回数）", [("yakuman_n", "役満"), ("flowers4_n", "華牌4枚")], "num", True),
     ("局ごとの副露率", [(f"call_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate", True),
     ("局ごとのアガリ率", [(f"win_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate", True),
     ("方策のばらつき", [("entropy", "エントロピー")], "num", False),
@@ -110,7 +109,8 @@ def build(run: Path) -> dict:
     for title, keys, kind, shared in GROUPS:
         items = []
         for k, name in keys:
-            items.append({"key": k, "name": name, "cols": _columns(by_update, k)})
+            scale = 1000 if "1000半荘あたり" in title else 1
+            items.append({"key": k, "name": name, "cols": [[e, v * scale] for e, v in _columns(by_update, k)]})
         groups.append({"title": title, "kind": kind, "shared": shared, "items": items})
     return {
         "name": "ザンルールの対局AI",

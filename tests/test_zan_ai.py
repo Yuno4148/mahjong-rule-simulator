@@ -63,11 +63,12 @@ def test_a_tiny_run_trains_evaluates_and_resumes(tmp_path):
     assert ev[0]["games"] == 9 and "win" in ev[0] and "tenpai" in ev[0]
     # 進み具合の画面（progress.html）が読む項目は、評価が記録する項目だけ。1つの見出しの項目は、線の色の数（6つ）まで。
     html = (Path(__file__).parents[1] / "src/riichienv/zan_ai/progress.html").read_text()
-    groups = html[html.index("const GROUPS = [") : html.index("const W = ")]
-    keys = set(re.findall(r'\["([a-z0-9_]+)", "', groups))
-    keys |= {f"{name}{r}" for name in re.findall(r"`([a-z_]+)\$\{r\}`", groups) for r in range(6)}
-    assert len(keys) > 30 and keys <= set(ev[0])
-    assert max(len(re.findall(r'\["[a-z0-9_]+", "', line)) for line in groups.split("\n  [")) <= 6
+    groups = json.loads(re.search(r'<script type="application/json" id="groups">(.*?)</script>', html, re.S)[1])
+    for title, kind, items, *scale in groups:
+        assert kind in ("rate", "num") and 1 <= len(items) <= 6 and len(scale) <= 1, title
+        assert all(key in ev[0] and name for key, name in items), title
+    keys = [key for _, _, items, *_ in groups for key, _ in items]
+    assert len(keys) == len(set(keys)) == 34
 
 
 def test_stats_count_nagashi_yakuman_but_not_as_a_win():

@@ -27,30 +27,21 @@ header .key{margin-top:6px}
 .legend b,.rowhead b{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .legend b{margin-left:5px}
 .rowhead{display:flex;justify-content:flex-end;font-size:13px;margin:0 0 6px}
+button{font:inherit;font-size:12px;line-height:1;margin-top:8px;padding:9px 14px;color:var(--fg2);background:none;
+border:1px solid var(--axis);border-radius:3px}
 svg{display:block;width:100%;height:auto}
 svg text{fill:var(--muted);font-size:10px;font-family:var(--sans)}
 </style>
 <main id="page"><p class="key">記録を読んでいます</p></main>
-<script>
-"use strict";
-{
-// ザンの学習の進み具合の画面。数字は、学習が書いている評価の記録（eval.jsonl。前の世代との打ち比べでの、新しい世代の
-// 席の成績）そのものを、Google ドライブから読む。開いたときに読み、開いている間は5分おきに読み直す。
-// 画面のための数字のファイルは作らない。
-
-// 記録の置き場所：Google ドライブの、学習の置き場所（runs/zan1）の eval.jsonl。置き場所を変えたら、file を書き換える
-const SOURCE = { server: "Google Drive", tool: "download_file_content", file: "1t2FWrBZrTkoP65IUUNJiu7bjUKAgrxNr" };
-const REREAD = 5 * 60 * 1000; // 開いている間に読み直す間隔
-
-// どの見出しに、記録のどの項目を出すか：[見出し, 数字の種類, [[記録の項目, 画面での名前], …], 掛ける数]。
-// 見出し1つが、グラフ1つ。項目ごとに、線を1本ずつ重ねる（だから、1つの見出しには同じ単位の項目だけを入れる。
-// 線の色は6つなので、項目は6つまで）。種類：rate＝割合（画面では%）、num＝そのままの数。
-// 画面での名前は、見出しと重ならない短いものにする（項目が1つの見出しでは、名前は画面に出さない）。
-// 項目は、評価が記録するものだけ（試験で確かめる）。半荘の数と、役満・華牌4枚のチップは、グラフにしない
-// （役満と華牌4枚のチップは、1回あたりの枚数がルールで決まっていて、回数のグラフと同じ形になる）。
-const ROUNDS = ["東1局", "東2局", "東3局", "南1局", "南2局", "南3局"];
-const GROUPS = [
-  // 合計は、打ち比べの平均チップ（成績を記録する前の評価にもある。成績の chips と同じ値）
+<!-- どの見出しに、記録のどの項目を出すか：[見出し, 数字の種類, [[記録の項目, 画面での名前], …], 掛ける数（省くと1）]。
+     見出し1つが、グラフ1つ。項目ごとに、線を1本ずつ重ねる（だから、1つの見出しには同じ単位の項目だけを入れる。
+     線の色は6つなので、項目は6つまで）。種類：rate＝割合（画面では%）、num＝そのままの数。
+     画面での名前は、見出しと重ならない短いものにする（項目が1つの見出しでは、名前は画面に出さない）。
+     項目は、評価が記録するものだけ（試験で確かめる）。半荘の数と、役満・華牌4枚のチップは、グラフにしない
+     （役満と華牌4枚のチップは、1回あたりの枚数がルールで決まっていて、回数のグラフと同じ形になる）。
+     「合計」は、打ち比べの平均チップ（成績を記録する前の評価にもある。成績の chips と同じ値）。 -->
+<script type="application/json" id="groups">
+[
   ["1半荘あたりのチップ", "num", [["chips_per_new_seat", "合計"], ["settle_chips", "精算"]]],
   ["祝儀のチップ（1半荘あたり）", "num",
     [["ippatsu_chips", "一発"], ["ura_chips", "裏ドラ"], ["pocchi_chips", "白ポッチ"], ["tobi_chips", "飛び賞"]]],
@@ -62,9 +53,27 @@ const GROUPS = [
       ["call", "副露率"], ["tenpai", "テンパイ率"]]],
   ["祝儀の回数（1半荘あたり）", "num", [["ippatsu_n", "一発"], ["ura_n", "裏ドラの枚数"], ["pocchi_n", "白ポッチ"]]],
   ["役満と華牌4枚（1000半荘あたりの回数）", "num", [["yakuman_n", "役満"], ["flowers4_n", "華牌4枚"]], 1000],
-  ["局ごとの副露率", "rate", ROUNDS.map((name, r) => [`call_r${r}`, name])],
-  ["局ごとのアガリ率", "rate", ROUNDS.map((name, r) => [`win_r${r}`, name])],
-];
+  ["局ごとの副露率", "rate",
+    [["call_r0", "東1局"], ["call_r1", "東2局"], ["call_r2", "東3局"], ["call_r3", "南1局"], ["call_r4", "南2局"],
+      ["call_r5", "南3局"]]],
+  ["局ごとのアガリ率", "rate",
+    [["win_r0", "東1局"], ["win_r1", "東2局"], ["win_r2", "東3局"], ["win_r3", "南1局"], ["win_r4", "南2局"],
+      ["win_r5", "南3局"]]]
+]
+</script>
+<script>
+"use strict";
+{
+// ザンの学習の進み具合の画面。数字は、学習が書いている評価の記録（eval.jsonl。前の世代との打ち比べでの、新しい世代の
+// 席の成績）そのものを、Google ドライブから読む。開いたときに読み、開いている間は5分おきに読み直す。
+// 画面のための数字のファイルは作らない。
+
+// 記録の置き場所：Google ドライブの、学習の置き場所（runs/zan1）の eval.jsonl。置き場所を変えたら、file を書き換える
+const SOURCE = { server: "Google Drive", tool: "download_file_content", file: "1t2FWrBZrTkoP65IUUNJiu7bjUKAgrxNr" };
+const REREAD = 5 * 60 * 1000; // 開いている間に読み直す間隔
+
+// どの見出しに、記録のどの項目を出すかは、下の JSON（id="groups"）に書く。
+const GROUPS = JSON.parse(document.getElementById("groups").textContent);
 
 const W = 358, LEFT = 40, RIGHT = 6, HEIGHT = 130; // グラフの幅と高さ、左右の余白（左は縦の目盛りの数字）
 const INKS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)"]; // 項目の順の線の色
@@ -93,17 +102,19 @@ function fmt(kind, v) {
 }
 
 // 記録の文字（1行が評価1回ぶんの JSON）を、評価の並びにする。更新の順。同じ更新が2行あれば、後の行
-// （止めて再開すると、同じ更新の評価が2回記録されることがある）。記録として読めなければ null
+// （止めて再開すると、同じ更新の評価が2回記録されることがある）。読めない行は飛ばして、その数を bad に入れる
+// （書き足している途中に読むと、最後の行が切れていることがある）。読める行が1つもなければ null
 function rowsOf(text) {
   const byUpdate = new Map();
+  let bad = 0;
   for (const line of String(text).split("\n")) {
     if (!line.trim()) continue;
-    let row;
-    try { row = JSON.parse(line.replace(/-?\b(?:NaN|Infinity)\b/g, "null")); } catch (e) { return null; }
-    if (!row || typeof row !== "object" || !Number.isFinite(row.update)) return null;
-    byUpdate.set(row.update, row);
+    let row = null;
+    try { row = JSON.parse(line.replace(/-?\b(?:NaN|Infinity)\b/g, "null")); } catch (e) { /* 下で数える */ }
+    if (row && typeof row === "object" && Number.isFinite(row.update)) byUpdate.set(row.update, row);
+    else bad += 1;
   }
-  return byUpdate.size ? [...byUpdate.values()].sort((a, b) => a.update - b.update) : null;
+  return byUpdate.size ? { rows: [...byUpdate.values()].sort((x, y) => x.update - y.update), bad } : null;
 }
 
 // ドライブの返事から、記録を取り出す。ファイルの中身は、返事の中に、そのままの文字か、base64 で入っている
@@ -119,8 +130,8 @@ function rowsFrom(result) {
   if (body && typeof body === "object") take(body.content);
   else take(body);
   for (const s of found) {
-    const rows = rowsOf(s);
-    if (rows) return rows;
+    const plain = rowsOf(s);
+    if (plain) return plain;
     try {
       const bytes = Uint8Array.from(atob(s.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
       const decoded = rowsOf(new TextDecoder("utf-8").decode(bytes));
@@ -130,8 +141,8 @@ function rowsFrom(result) {
   return null;
 }
 
-// 記録を、見出しごとのグラフにして描く。note は、読み直せなかったときの1行（なければ出さない）
-function draw(rows, note) {
+// 記録を、見出しごとのグラフにして描く。extra は、状態の下に足す HTML（読めなかったときの1行と、読み直しのボタン）
+function draw(rows, extra) {
   const x1 = Math.max(last(rows).update, 10);
   const px = (x) => LEFT + (x / x1) * (W - LEFT - RIGHT); // 更新 x の横の位置
 
@@ -182,48 +193,69 @@ function draw(rows, note) {
   }
 
   const state = `<dt>最後の評価</dt><dd>更新 ${esc(last(rows).update)}</dd>`;
-  page.innerHTML = `<header><h1>ザンルールの対局AI</h1><dl>${state}</dl>${note ? `<p class="key">${esc(note)}</p>` : ""}</header>` +
-    GROUPS.map(chart).join("");
+  page.innerHTML = `<header><h1>ザンルールの対局AI</h1><dl>${state}</dl>${extra}</header>` + GROUPS.map(chart).join("");
 }
 
 // 読めなかったときの1行。理由ごとに、直し方がちがうので分ける
 function why(error) {
   const code = error && error.code;
+  const said = String((error && error.message) || "").slice(0, 120);
   if (code === "needs_reauth" || code === "server_not_connected" || code === "selection_required")
     return "Google ドライブがつながっていません（claude.ai の設定 → コネクタ）";
   if (["not_in_manifest", "approval_required", "not_granted", "consent_required", "blocked_by_policy"].includes(code))
     return "Google ドライブを読む許可がありません";
+  if (code === "held_export" && said) return said;
   if (code === "capability_disabled" || code === "capability_removed" || code === "held_export")
     return "この開き方では、Google ドライブを読めません";
-  if (code === "tool_error") return "Google ドライブに、記録のファイルが見つかりません";
+  if (code === "tool_error") return `Google ドライブが失敗を返しました（${said || "理由不明"}）`;
   return `Google ドライブから読めませんでした（${code || "理由不明"}）`;
 }
-const DENIED = ["needs_reauth", "server_not_connected", "not_in_manifest", "approval_required", "blocked_by_policy",
-  "not_granted", "consent_required"]; // 読むことを断られた理由。出していた数字も消す
+// 読むことを断られた理由。出していた数字も消す（approval_required は入れない：読み直しのたびに許可が要る設定だと、
+// 開いている間の読み直しだけが断られる。そのときは、許可を得て読んだ数字は残し、ボタンで読み直せるようにする）
+const DENIED = ["needs_reauth", "server_not_connected", "not_in_manifest", "blocked_by_policy", "not_granted", "consent_required"];
 
-let shown = null; // いま描いている記録
+let mcp = null; // ドライブを読む口
+let rows = null; // いま描いている記録
+let note = ""; // 読めなかったときの1行
+let retry = false; // 読み直しのボタンを出すか
+function paint() {
+  const extra = (note ? `<p class="key">${esc(note)}</p>` : "") + (retry ? '<button type="button" id="again">もう一度読む</button>' : "");
+  if (rows) draw(rows, extra);
+  else page.innerHTML = `<header>${extra || '<p class="key">記録を読んでいます</p>'}</header>`;
+  const button = document.getElementById("again");
+  if (button) button.addEventListener("click", read);
+}
 function show(result) {
-  const rows = rowsFrom(result);
-  if (rows) { shown = rows; draw(rows, ""); return; }
-  const shape = ((result && result.content) || []).map((b) => (b && b.type) || "?").join("・") || "なし";
-  const note = `記録を読み取れませんでした（返事の形：${shape}）`;
-  if (shown) draw(shown, note);
-  else page.innerHTML = `<p class="key">${esc(note)}</p>`;
+  const got = rowsFrom(result);
+  if (got) {
+    rows = got.rows;
+    note = got.bad ? `記録に、読めない行が${got.bad}行ありました` : "";
+    retry = false;
+  } else {
+    const shape = ((result && result.content) || []).map((b) => (b && b.type) || "?").join("・") || "なし";
+    note = `記録を読み取れませんでした（返事の形：${shape}）`;
+    retry = true;
+  }
+  paint();
 }
 function fail(error) {
-  const note = why(error);
-  if (shown && !DENIED.includes(error && error.code)) draw(shown, "読み直せませんでした。" + note);
-  else { shown = null; page.innerHTML = `<p class="key">${esc(note)}</p>`; }
+  if (DENIED.includes(error && error.code)) rows = null;
+  note = (rows ? "読み直せませんでした。" : "") + why(error);
+  retry = true;
+  paint();
+}
+// 1回読む。許可を求める表示が出せる呼び方（開いたときと、ボタンを押したとき）
+async function read() {
+  try { show(await mcp.callTool(SOURCE.server, SOURCE.tool, { fileId: SOURCE.file })); } catch (error) { fail(error); }
 }
 
 async function start() {
-  const mcp = window.claude && typeof window.claude.use === "function" ? await window.claude.use("mcp") : null;
-  if (!mcp) { page.innerHTML = `<p class="key">この開き方では、Google ドライブを読めません</p>`; return; }
-  const input = { fileId: SOURCE.file };
-  // 最初の1回は、許可を求める表示が出せる呼び方で読む。そのあとは、開いている間、REREAD ごとに読み直す
-  try { show(await mcp.callTool(SOURCE.server, SOURCE.tool, input)); } catch (error) { fail(error); return; }
-  mcp.watchTool(SOURCE.server, SOURCE.tool, input, (ev) => (ev.type === "data" ? show(ev.result) : fail(ev.error)),
-    { refetchInterval: REREAD });
+  mcp = window.claude && typeof window.claude.use === "function" ? await window.claude.use("mcp") : null;
+  if (!mcp) { note = "この開き方では、Google ドライブを読めません"; paint(); return; }
+  await read();
+  // 開いている間は、REREAD ごとに読み直す。最初に読めなかったときも、ここで読めれば描く
+  mcp.watchTool(SOURCE.server, SOURCE.tool, { fileId: SOURCE.file },
+    (ev) => (ev.type === "data" ? show(ev.result) : fail(ev.error)), { refetchInterval: REREAD });
 }
 start();
 }

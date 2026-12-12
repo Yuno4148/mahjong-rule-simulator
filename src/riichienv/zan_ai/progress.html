@@ -1,0 +1,154 @@
+<title>ザンの学習の進み具合</title>
+<meta name="claude:search" content="ザンルール（三人打ち麻雀）の対局AIの学習の進み具合を、グラフで見る画面。前の世代との打ち比べ、チップ、着順、アガリ率・放銃率・副露率、局ごとの数字の移り変わりを、更新の回数を横軸にした小さなグラフで縦に並べる。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 並び：上に状態、前の世代との打ち比べ、その下に記録の数字ごとの小さなグラフ。縦1列。色は、線の1色と灰色。
+   見た目は、4人打ちの学習の画面（riichienv/ai/solo_report.html）に合わせる */
+:root{--bg:#f8f8f6;--fg:#101414;--fg2:#4a5354;--muted:#8a9192;--rule:#e6e7e3;--axis:#c5c7c2;--band:#2a78d61f;
+--now:#2a78d6;--sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;
+--muted:#7f8886;--rule:#232726;--axis:#3a403e;--band:#3987e533;--now:#3987e5;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;--muted:#7f8886;--rule:#232726;--axis:#3a403e;
+--band:#3987e533;--now:#3987e5;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);padding-block:20px 64px;
+padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:32px}
+h1{font-size:17px;font-weight:600;margin:0 0 8px}h2{font-size:16px;font-weight:600;margin:0 0 4px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 14px;margin:0}
+dt{color:var(--fg2)}dd{margin:0;font-weight:600}
+.key{font-size:13px;color:var(--fg2);margin:0}
+.row{margin-top:10px}
+.rowhead{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px}
+.rowhead span{color:var(--fg);flex:1 1 0}.rowhead b{flex:none}.rowhead b{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rowhead em{font-style:normal;font-weight:400;color:var(--fg2);margin-left:8px}
+.rowhead em.clear{color:var(--now);font-weight:600}
+svg{display:block;width:100%;height:auto}
+svg text{fill:var(--muted);font-size:10px;font-family:var(--sans)}
+</style>
+<main id="page"><p class="key">数字を読んでいます</p></main>
+<script>
+"use strict";
+{
+// ザンの学習の進み具合の画面。数字は、同じ場所の data.json（riichienv.zan_ai.progress が書く）から読む。
+// ここには、見た目と描き方だけを書く。数字の出し方（10更新ごとの列・揺れ・差）は、progress.py に書く。
+const W = 358, LEFT = 40, RIGHT = 6; // グラフの幅と、左右の余白（左は縦の目盛りの数字）
+const page = document.getElementById("page");
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const f1 = (v) => v.toFixed(1);
+const last = (a) => a[a.length - 1];
+
+// lo〜hi を、切りのいい数で、about 個ほどに刻んだ目盛り
+function ticks(lo, hi, about) {
+  const raw = Math.max(hi - lo, 1e-9) / about;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw);
+  const first = Math.ceil(lo / step) * step;
+  const out = [];
+  for (let i = 0; i <= Math.floor((hi - first) / step + 1e-9); i++) out.push(first + i * step);
+  return out;
+}
+
+// 数字の書き方：割合は%、大きな数は整数、それ以外は小数2桁
+function fmt(kind, v, sign) {
+  const s = sign && v >= 0 ? "+" : "";
+  if (kind === "rate") return s + (v * 100).toFixed(Math.abs(v) < 0.01 ? 2 : 1) + "%";
+  if (Math.abs(v) >= 100) return s + Math.round(v).toLocaleString("ja-JP");
+  return s + v.toFixed(2);
+}
+
+function draw(d) {
+  const x1 = Math.max(d.last_update, d.period);
+  const px = (x) => LEFT + (x / x1) * (W - LEFT - RIGHT); // 更新 x の横の位置
+
+  // グラフの下の、横の目盛り（更新の回数）
+  function axis() {
+    const out = ticks(0, x1, 4).filter((x) => x < x1 * 0.9).map((x) => `<text x="${f1(px(x))}" y="10" text-anchor="middle">${x}</text>`);
+    out.push(`<text x="${f1(px(x1))}" y="10" text-anchor="end">${x1}</text>`);
+    return `<svg viewBox="0 0 ${W} 12" role="img" aria-label="横は更新の回数">${out.join("")}</svg>`;
+  }
+
+  // 1本のグラフ：点＝列（または評価1回）、帯または縦線＝揺れ。lo〜hi は縦の目盛りの範囲
+  function strip(pts, lo, hi, kind, height, zero) {
+    const top = 5, floor = height - 4;
+    const py = (v) => top + ((hi - v) / (hi - lo)) * (floor - top);
+    const out = [`<svg viewBox="0 0 ${W} ${height}" role="img">`];
+    for (const y of ticks(lo, hi, 3)) {
+      out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(py(y))}" y2="${f1(py(y))}" stroke="var(--rule)"/>`);
+      out.push(`<text x="${LEFT - 4}" y="${f1(py(y) + 3.5)}" text-anchor="end">${fmt(kind, +y.toPrecision(6))}</text>`);
+    }
+    if (zero && lo < 0 && hi > 0)
+      out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(py(0))}" y2="${f1(py(0))}" stroke="var(--axis)"/>`);
+    const withBand = pts.filter((p) => p.half !== null);
+    if (withBand.length > 1 && !zero) { // 列の揺れを、帯で
+      const upper = withBand.map((p) => `${f1(px(p.x))},${f1(py(p.v + p.half))}`);
+      const lower = withBand.map((p) => `${f1(px(p.x))},${f1(py(p.v - p.half))}`).reverse();
+      out.push(`<polygon points="${upper.concat(lower).join(" ")}" fill="var(--band)"/>`);
+    }
+    if (zero) // 評価の95%信頼区間を、縦線で
+      for (const p of pts.filter((q) => q.lo !== null && q.hi !== null))
+        out.push(`<line x1="${f1(px(p.x))}" x2="${f1(px(p.x))}" y1="${f1(py(p.hi))}" y2="${f1(py(p.lo))}" stroke="var(--now)" stroke-opacity=".45" stroke-width="2"/>`);
+    if (pts.length > 1) {
+      const path = pts.map((p, k) => `${k ? "L" : "M"}${f1(px(p.x))},${f1(py(p.v))}`).join(" ");
+      out.push(`<path d="${path}" fill="none" stroke="var(--now)" stroke-width="1.6" stroke-linejoin="round"/>`);
+    }
+    for (const p of pts) out.push(`<circle cx="${f1(px(p.x))}" cy="${f1(py(p.v))}" r="2.4" fill="var(--now)"/>`);
+    return out.join("") + "</svg>";
+  }
+
+  // 縦の目盛りの範囲：揺れも含めて収め、上下に少し余白
+  function range(values) {
+    let lo = Math.min(...values), hi = Math.max(...values);
+    if (hi - lo < 1e-9) { lo -= 0.5 * (Math.abs(lo) || 1); hi += 0.5 * (Math.abs(hi) || 1); }
+    const pad = (hi - lo) * 0.08;
+    return [lo - pad, hi + pad];
+  }
+
+  // 前の世代との打ち比べ：評価1回ごとに、点と95%信頼区間
+  function evals() {
+    if (!d.evals.length) return `<section><h2>前の世代との打ち比べ</h2><p class="key">評価の記録がまだありません</p></section>`;
+    const pts = d.evals.map((e) => ({ x: e.update, v: e.mean, lo: e.low, hi: e.high }));
+    const [lo, hi] = range(pts.flatMap((p) => [p.v, p.lo, p.hi, 0]).filter((v) => v !== null));
+    const e = last(d.evals);
+    return `<section><h2>前の世代との打ち比べ</h2>` +
+      `<p class="key">新しい世代の席1つあたりの、1半荘のチップ（0より上なら、前の世代より稼いでいる）。縦線は95%信頼区間</p>` +
+      `<div class="row"><div class="rowhead"><span>更新 ${e.update}（相手は更新 ${esc(e.against)} の世代）</span>` +
+      `<b>${fmt("num", e.mean, true)}<em>${e.low === null || e.high === null ? "信頼区間なし" : `${fmt("num", e.low, true)} 〜 ${fmt("num", e.high, true)}`}</em></b></div>` +
+      strip(pts, lo, hi, "num", 110, true) + axis() + "</div></section>";
+  }
+
+  // 記録の数字の見出し1つ：項目ごとに1本。そろえる見出しは、縦の目盛りを共通に
+  function group(g) {
+    const ptsOf = (it) => it.cols.map(([x, v, half]) => ({ x, v, half }));
+    const spread = (it) => ptsOf(it).flatMap((p) => (p.half === null ? [p.v] : [p.v - p.half, p.v + p.half]));
+    const all = g.items.flatMap(spread);
+    let out = `<section><h2>${esc(g.title)}</h2>`;
+    for (const it of g.items) {
+      const pts = ptsOf(it);
+      out += `<div class="row"><div class="rowhead"><span>${esc(it.name)}</span>`;
+      if (!pts.length) { out += `<b>—</b></div><p class="key">まだ記録がありません</p></div>`; continue; }
+      const [lo, hi] = range(g.shared && all.length ? all : spread(it));
+      const ch = it.change;
+      const diff = ch ? `<em class="${ch.clear ? "clear" : ""}">${fmt(g.kind, ch.diff, true)}</em>` : "<em>—</em>";
+      out += `<b>${fmt(g.kind, last(pts).v)}${diff}</b></div>${strip(pts, lo, hi, g.kind, 58, false)}</div>`;
+    }
+    return out + axis() + "</section>";
+  }
+
+  const state = [
+    ["更新の回数", String(d.last_update)],
+    ["最後の更新の半荘の数", d.games === null || d.games === undefined ? "—" : String(d.games)],
+  ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  page.innerHTML = `<header><h1>${esc(d.name)}</h1><dl>${state}</dl></header>` + evals() +
+    `<p class="key">ここから下の点は、${d.period}更新ごとの平均。帯は、その平均の揺れ（95%）。` +
+    `右の数字は、最新の点と、1つ前の点との差。差が2つの点の揺れを合わせたものより大きいときは、色を付ける。` +
+    `局ごとの数字は、記録を始めた更新からの点だけ。最初の点は、その区切りの中で記録のある更新だけの平均。</p>` +
+    d.groups.map(group).join("");
+}
+
+fetch("data.json", { cache: "no-store" })
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+  .then(draw)
+  .catch((e) => { page.innerHTML = `<p class="key">数字のファイル（data.json）を読めませんでした（${esc(e.message)}）</p>`; });
+}
+</script>

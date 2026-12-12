@@ -6,6 +6,7 @@
 
 画面の役目は、学習がうまく進んでいるかを確かめること。数字が上がっているか、止まっているか、下がっているかを、
 説明を読まずに一目でつかめるように、記録にある数字を、線と点のグラフにする（半荘の数と、役満・華牌4枚のチップは除く）。
+見出し1つが、グラフ1つ。見出しの中の項目ごとに、線を1本ずつ重ねる（だから、1つの見出しには同じ単位の項目だけを入れる）。
 - 前の世代とのチップの差（eval.jsonl）：評価1回ごとに、新しい世代の席1つあたりの1半荘のチップ。
 - それ以外（log.jsonl）：10更新ごとの平均を、点1つにする。区切りの10更新のどれかにその数字の記録がなければ
   （区切りの途中で終わっている・区切りの途中から記録を始めた）、その区切りは点にしない。
@@ -25,14 +26,13 @@ from .stats import ROUND_NAMES
 
 PERIOD = 10  # 平均にする区切り（更新の数）
 
-# (見出し, [(項目, 画面での名前)], 数字の種類, 縦の目盛りをそろえるか)。
+# (見出し, [(項目, 画面での名前)], 数字の種類)。見出し1つが、グラフ1つ。項目は、線の色を分けられる6つまで。
 # 種類：rate＝割合（画面では%）、num＝そのままの数。
-# 画面での名前は、見出しと重ならない短いものにする。見出しに「1000半荘あたり」とあるものは、値を1000倍する。
+# 画面での名前は、見出しと重ならない短いものにする（項目が1つの見出しでは、名前は画面に出さない）。
+# 見出しに「1000半荘あたり」とあるものは、値を1000倍する。
 # 役満と華牌4枚のチップは、1回あたりの枚数がルールで決まっていて回数のグラフと同じ形になるので、載せない。
-# そろえる見出しは、中の項目どうしを同じ目盛りで比べられるようにする。"overlay" は、足すと100%になる1組の数字
-# （着順）で、1つのグラフに線を重ね、縦の目盛りを0から始める
 GROUPS = [
-    ("1半荘あたりのチップ", [("chips", "合計"), ("settle_chips", "精算")], "num", True),
+    ("1半荘あたりのチップ", [("chips", "合計"), ("settle_chips", "精算")], "num"),
     (
         "祝儀のチップ（1半荘あたり）",
         [
@@ -42,10 +42,10 @@ GROUPS = [
             ("tobi_chips", "飛び賞"),
         ],
         "num",
-        False,
     ),
-    ("着順", [("rank1", "1着"), ("rank2", "2着"), ("rank3", "3着")], "rate", "overlay"),
-    ("持ち点とトビ（1半荘あたり）", [("score", "最終持ち点"), ("tobi", "トビの回数")], "num", False),
+    ("着順", [("rank1", "1着"), ("rank2", "2着"), ("rank3", "3着")], "rate"),
+    ("最終持ち点（1半荘あたり）", [("score", "最終持ち点")], "num"),
+    ("トビの回数（1半荘あたり）", [("tobi", "トビの回数")], "num"),
     (
         "局の結果（1局あたり）",
         [
@@ -57,7 +57,6 @@ GROUPS = [
             ("tenpai", "テンパイ率"),
         ],
         "rate",
-        False,
     ),
     (
         "祝儀の回数（1半荘あたり）",
@@ -67,12 +66,11 @@ GROUPS = [
             ("pocchi_n", "白ポッチ"),
         ],
         "num",
-        False,
     ),
-    ("役満と華牌4枚（1000半荘あたりの回数）", [("yakuman_n", "役満"), ("flowers4_n", "華牌4枚")], "num", True),
-    ("局ごとの副露率", [(f"call_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate", True),
-    ("局ごとのアガリ率", [(f"win_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate", True),
-    ("方策のばらつき", [("entropy", "エントロピー")], "num", False),
+    ("役満と華牌4枚（1000半荘あたりの回数）", [("yakuman_n", "役満"), ("flowers4_n", "華牌4枚")], "num"),
+    ("局ごとの副露率", [(f"call_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate"),
+    ("局ごとのアガリ率", [(f"win_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate"),
+    ("方策のばらつき（エントロピー）", [("entropy", "エントロピー")], "num"),
 ]
 
 
@@ -102,12 +100,12 @@ def build(run: Path) -> dict:
     by_update = _latest(_read(run / "log.jsonl"))
     evals = _latest(_read(run / "eval.jsonl"))
     groups = []
-    for title, keys, kind, shared in GROUPS:
+    for title, keys, kind in GROUPS:
         items = []
         for k, name in keys:
             scale = 1000 if "1000半荘あたり" in title else 1
             items.append({"key": k, "name": name, "cols": [[e, v * scale] for e, v in _columns(by_update, k)]})
-        groups.append({"title": title, "kind": kind, "shared": shared, "items": items})
+        groups.append({"title": title, "kind": kind, "items": items})
     return {
         "name": "ザンルールの対局AI",
         "last_update": max(by_update, default=0),

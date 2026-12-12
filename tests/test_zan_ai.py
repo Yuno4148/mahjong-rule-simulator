@@ -173,6 +173,7 @@ def test_progress_points_average_each_full_ten_updates(tmp_path):
     assert items["chips"]["cols"] == []
     assert d["last_update"] == 25
     assert d["evals"] == [[20, 1.5]]
+    assert max(len(g["items"]) for g in d["groups"]) <= 6  # 画面の線の色は6つ
 
 
 def test_progress_uses_the_last_row_when_an_update_is_recorded_twice(tmp_path):

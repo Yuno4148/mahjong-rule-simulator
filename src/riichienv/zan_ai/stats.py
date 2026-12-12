@@ -26,8 +26,7 @@ NAMES = {
     "riichi": "リーチ率（1局あたり）",
     "open_riichi": "オープンリーチ率（1局あたり）",
     "call": "副露率（1局あたり。ポン・大明槓をした局の割合）",
-    "tenpai_declared": "流局時のテンパイ率（宣言したテンパイ）",
-    "tenpai_actual": "流局時のテンパイ率（実際の形のテンパイ）",
+    "tenpai": "テンパイ率（1局あたり。アガった局と、流局でテンパイだった局。4人打ちの記録と同じ取り方）",
     "ippatsu_n": "一発の回数（1半荘あたり）",
     "ippatsu_chips": "一発のチップ（1半荘あたり）",
     "ura_n": "裏ドラの枚数（1半荘あたり）",
@@ -84,6 +83,19 @@ def _round_index(log: list[dict]) -> list[int]:
     return [min(5, wind[e["bakaze"]] * 3 + (e["oya"] - so) % 3) for e in starts]
 
 
+def _tenpai(s: Counter, log: list[dict], wins: list[dict], pid: int) -> None:
+    """テンパイだった局の数（4人打ちの記録と同じ取り方：アガった局と、流局のときにテンパイだった局）。"""
+    drawn = set()
+    k = -1
+    for e in log:
+        if e["type"] == "start_kyoku":
+            k += 1
+        elif e["type"] == "ryukyoku" and e["tenpais"][pid]:
+            drawn.add(k)
+    won = {w["round"] for w in wins if w["winner"] == pid and NAGASHI not in w["yaku"]}
+    s["tenpai"] += len(drawn | won)
+
+
 def _per_round(s: Counter, log: list[dict], wins: list[dict], pid: int) -> None:
     """局（東1局〜南3局）ごとの、局の数・副露した局の数・アガった局の数。"""
     idx = _round_index(log)
@@ -122,7 +134,6 @@ def collect(tables: list[Table], rule: SanmaRule) -> dict:
         kyoku = sum(1 for e in log if e["type"] == "start_kyoku")
         ranks, scores, chips = env.ranks(), env.scores(), env.zan_chips()
         wins = env.zan_wins()
-        declared, actual = env.zan_tenpai_log()
         for pid in range(3):
             if t.seats[pid] != 0:
                 continue
@@ -137,19 +148,15 @@ def collect(tables: list[Table], rule: SanmaRule) -> dict:
             _wins(s, wins, pid, rule)
             _actions(s, log, pid)
             _per_round(s, log, wins, pid)
-            s["draws"] += len(declared)
-            s["tenpai_declared"] += sum(1 for d in declared if d[pid])
-            s["tenpai_actual"] += sum(1 for d in actual if d[pid])
-    g, k, dr = max(1, s["games"]), max(1, s["kyoku"]), max(1, s["draws"])
+            _tenpai(s, log, wins, pid)
+    g, k = max(1, s["games"]), max(1, s["kyoku"])
     out = {"games": s["games"]}
     for name in ("chips", "score", "tobi", "tobi_chips", "settle_chips"):
         out[name] = s[name] / g
     for r in (1, 2, 3):
         out[f"rank{r}"] = s[f"rank{r}"] / g
-    for name in ("win", "deal_in", "riichi", "open_riichi", "call"):
+    for name in ("win", "deal_in", "riichi", "open_riichi", "call", "tenpai"):
         out[name] = s[name] / k
-    out["tenpai_declared"] = s["tenpai_declared"] / dr
-    out["tenpai_actual"] = s["tenpai_actual"] / dr
     for r in range(6):
         n = max(1, s[f"kyoku_r{r}"])
         out[f"call_r{r}"] = s[f"call_r{r}"] / n

@@ -555,9 +555,9 @@ fn kuikae_is_not_selectable_after_pon() {
 }
 
 #[test]
-fn exhaustive_draw_declaration_payments_and_houtei() {
-    // ルール表4章・7章・13章：河底牌はポンできない。海底牌をツモった人はリーチできない。流局のとき、
-    // テンパイの人は宣言を選べる。テンパイ1人なら、ノーテンの2人が1,000点ずつ払う。
+fn exhaustive_draw_tenpai_payments_and_houtei() {
+    // ルール表4章・7章・13章：河底牌はポンできない。海底牌をツモった人はリーチできない。流局時のテンパイは、
+    // 手の形で決まる（宣言の場面はない）。テンパイ2人なら、ノーテンの1人が、2人に1,000点ずつ払う。
     let mut a = Alloc::new();
     let h0 = a.take("123p456p789p11s23s9m");
     let h1 = a.take("99m234p567p345s68s");
@@ -576,26 +576,11 @@ fn exhaustive_draw_declaration_payments_and_houtei() {
         .find(|t| t / 4 == 8)
         .unwrap();
     discard(&mut st, 0, nine_m);
-    // 席1は9萬を2枚持つが、河底牌はポンできない。応える人がいないので流局。
-    assert_eq!(st.zan.stage, ZanStage::Declare);
-    // 東家（席0）はリーチしていないテンパイなので、宣言を聞かれる。
-    assert_eq!(st.current_player, 0);
-    act(
-        &mut st,
-        0,
-        Action::new(ActionType::DeclareNoten, None, vec![], Some(0)),
-    );
-    assert_eq!(st.current_player, 1);
-    act(
-        &mut st,
-        1,
-        Action::new(ActionType::DeclareTenpai, None, vec![], Some(1)),
-    );
-    // 席2はノーテンなので聞かれない。精算して、次の局へ。
-    assert_eq!(st.draw_log.last().unwrap(), &vec![false, true, false]);
-    assert_eq!(scores(&st), vec![49_000, 52_000, 49_000]);
-    // 親がノーテン：親は流れ、積み棒は増える。
-    assert_eq!((st.oya, st.honba), (1, 1));
+    // 席1は9萬を2枚持つが、河底牌はポンできない。応える人がいないので流局。席0・席1がテンパイ、席2がノーテン。
+    assert_eq!(st.draw_log.last().unwrap(), &vec![true, true, false]);
+    assert_eq!(scores(&st), vec![51_000, 51_000, 48_000]);
+    // 親がテンパイ：連荘し、積み棒が増える。
+    assert_eq!((st.oya, st.honba), (0, 1));
 }
 
 #[test]
@@ -615,10 +600,10 @@ fn kan_flips_indicator_at_once_and_last_two_rule() {
     assert_eq!(st.wall.drawable_count, 0);
     assert!(st.zan.draw_rinshan);
     assert_eq!(st.zan.kan_count, 1);
+    // 補充の牌の後の打牌が、局の最後の打牌（河底牌）。応える人がいないので、そのまま流局する。
+    assert!(st.draw_log.is_empty());
     tsumogiri(&mut st);
-    assert!(st.zan.houtei_discard);
-    pass_all(&mut st);
-    assert_eq!(st.zan.stage, ZanStage::Declare);
+    assert_eq!(st.draw_log.len(), 1);
 
     let mut a = Alloc::new();
     let h0 = a.take("2222p456p789p11s23s");
@@ -1019,7 +1004,7 @@ fn zan_preset_plays_through_nagashi() {
 #[test]
 fn preset_nagashi_is_settled_like_the_engines_nagashi_mangan() {
     // プリセットの流しの扱い（ルール表15章の当面の扱い）：子の流しはツモアガリの役満の点数（親20,000・子12,000）と
-    // 役満祝儀5枚オール。積み棒の分は足さず、供託は場に残り、テンパイ料はない。連荘は親のテンパイの宣言で決まり、
+    // 役満祝儀5枚オール。積み棒の分は足さず、供託は場に残り、テンパイ料はない。連荘は流局時の親のテンパイで決まり、
     // 積み棒は増える。
     let mut a = Alloc::new();
     let h0 = a.take("123p456p789p11s23s9m");
@@ -1040,17 +1025,6 @@ fn preset_nagashi_is_settled_like_the_engines_nagashi_mangan() {
         .find(|t| t / 4 == 8)
         .unwrap();
     discard(&mut st, 0, nine_m);
-    assert_eq!(st.zan.stage, ZanStage::Declare);
-    act(
-        &mut st,
-        0,
-        Action::new(ActionType::DeclareTenpai, None, vec![], Some(0)),
-    );
-    act(
-        &mut st,
-        1,
-        Action::new(ActionType::DeclareNoten, None, vec![], Some(1)),
-    );
     let w = st.zan.wins.last().unwrap();
     assert_eq!(w.winner, 1);
     assert_eq!(w.points, [-20_000, 32_000, -12_000]);

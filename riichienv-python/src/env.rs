@@ -80,7 +80,6 @@ macro_rules! apply_and_log {
 }
 
 /// 流局ごとの、宣言したテンパイと実際の形のテンパイ。
-type TenpaiLogs = (Vec<Vec<bool>>, Vec<Vec<bool>>);
 
 #[pyclass(module = "riichienv._riichienv", from_py_object)]
 #[derive(Debug, Clone)]
@@ -832,14 +831,6 @@ impl RiichiEnv {
             out.append(d)?;
         }
         Ok(out.unbind().into())
-    }
-
-    /// ザンルールの半荘の流局ごとの、宣言したテンパイと実際の形のテンパイ（席の番号順）。
-    pub fn zan_tenpai_log(&self) -> PyResult<TenpaiLogs> {
-        let GameStateVariant::ThreePlayer(s) = &self.variant else {
-            return Err(pyo3::exceptions::PyValueError::new_err("ZAN games only"));
-        };
-        Ok((s.draw_log.clone(), s.zan.tenpai_actual_log.clone()))
     }
 
     /// 三人打ちの設定（三人打ちの対局だけ）。

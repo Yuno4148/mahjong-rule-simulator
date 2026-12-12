@@ -191,7 +191,6 @@ impl Observation3P {
         dict.set_item("chips", self.chips)?;
         dict.set_item("flowers", self.flowers.clone())?;
         dict.set_item("open_hands", self.open_hands.clone())?;
-        dict.set_item("declared", self.declared)?;
         dict.set_item("zan_stage", self.zan_stage.clone())?;
 
         Ok(dict.unbind().into())

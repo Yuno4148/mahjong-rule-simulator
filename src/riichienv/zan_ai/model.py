@@ -77,11 +77,44 @@ def collate(items: list[dict], dims: list[int], device: torch.device) -> dict[st
     return out
 
 
+# 取り除いた入力の列（トークンの種類 → 保存した重みの入力の幅 → [(列, ふだんの局面での値)]）。
+# 2026-12-12：流局時のテンパイの宣言を取り除いた。局は場面の「宣言」（列57）、各者は宣言の3つ（列18〜20。ふだんは
+# 「まだ」の列20が1）、候補は種類の「テンパイの宣言」「ノーテン」（列11・12）。各者の幅81は、河の枚数を足す前の重み
+# （過去の世代）。docs/sanma_zan_ai_design.md 9章。
+REMOVED_COLUMNS: dict[int, dict[int, list[tuple[int, float]]]] = {
+    0: {59: [(57, 0.0)]},
+    1: {81: [(18, 0.0), (19, 0.0), (20, 1.0)], 89: [(18, 0.0), (19, 0.0), (20, 1.0)]},
+    6: {1341: [(11, 0.0), (12, 0.0)]},
+}
+
+
+def _drop_removed(state: dict, own: dict) -> tuple[dict, bool]:
+    """取り除いた入力の列を、保存した重みから消す。ふだんの値が0でない列は、その重みに値を掛けて偏りに足してから
+    消す（残った局面の出力は変わらない）。幅がいまのモデルと同じ重みには、何もしない。"""
+    out, changed = dict(state), False
+    for i, table in REMOVED_COLUMNS.items():
+        wk, bk = f"proj.{i}.weight", f"proj.{i}.bias"
+        w = out.get(wk)
+        if w is None or w.shape[1] == own[wk].shape[1] or w.shape[1] not in table:
+            continue
+        cols = table[w.shape[1]]
+        bias = out[bk].clone()
+        for c, v in cols:
+            bias += w[:, c] * v
+        gone = {c for c, _ in cols}
+        out[wk] = w[:, [j for j in range(w.shape[1]) if j not in gone]]
+        out[bk] = bias
+        changed = True
+    return out, changed
+
+
 def adapt_state(state: dict, net: nn.Module) -> tuple[dict, bool]:
-    """保存した重みを、入力の幅が増えたモデルに合わせる。入力の写し（Linear）の重みの列が足りなければ、足りない列を
-    末尾に0で足す（増えた入力は、トークンの末尾に置く決まり）。合わせたかどうかも返す。"""
+    """保存した重みを、入力の幅が変わったモデルに合わせる。まず取り除いた入力の列を消し（`REMOVED_COLUMNS`）、
+    次に入力の写し（Linear）の重みの列が足りなければ、足りない列を末尾に0で足す（増えた入力は、トークンの末尾に
+    置く決まり）。合わせたかどうかも返す。"""
     own = net.state_dict()
-    out, changed = {}, False
+    state, changed = _drop_removed(state, own)
+    out = {}
     for k, saved in state.items():
         want = own.get(k)
         value = saved

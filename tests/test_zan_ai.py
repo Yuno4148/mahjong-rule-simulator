@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from riichienv import SanmaRule
-from riichienv.zan_ai.model import ZanNet, adapt_state
+from riichienv.zan_ai.model import KINDS, ZanNet, adapt_state
 from riichienv.zan_ai.play import Decision, gae
 from riichienv.zan_ai.progress import build
 from riichienv.zan_ai.progress import main as main_progress
@@ -111,6 +111,41 @@ def test_saved_weights_carry_over_when_inputs_grow():
     assert changed
     w = new.proj[1].weight
     assert torch.equal(w[:, :4], old.proj[1].weight) and torch.all(w[:, 4:] == 0)
+
+
+def test_saved_weights_carry_over_when_declaration_inputs_are_removed():
+    # 流局時のテンパイの宣言を取り除く前の重み（局59・各者89・候補1341）を、いまの幅（58・86・1339）に合わせる。
+    # 宣言の場面以外の入力（各者の宣言は「まだ」、局の場面の「宣言」は0、候補の種類の宣言2つは0）で、出力が同じになる。
+    torch.manual_seed(0)
+    old_dims, new_dims = [59, 89, 3, 3, 3, 3, 1341], [58, 86, 3, 3, 3, 3, 1339]
+    old = ZanNet(old_dims, width=8, layers=1, heads=2, ff=16).eval()
+    new = ZanNet(new_dims, width=8, layers=1, heads=2, ff=16).eval()
+    weights, changed = adapt_state(old.state_dict(), new)
+    new.load_state_dict(weights)
+    assert changed
+    counts = {"round": 1, "players": 3, "discards": 2, "melds": 1, "kinds": 2, "hand": 1, "cands": 4}
+    batch_new = {}
+    for k, d in zip(KINDS, new_dims):
+        x = torch.rand(1, counts[k], d)
+        if k == "cands":
+            x[..., :14] = 0
+            x[0, torch.arange(4), torch.tensor([0, 5, 11, 13])] = 1  # 候補の種類（打牌・見送り・続ける・白ポッチ）
+        batch_new[k], batch_new[k + "_mask"] = x, torch.ones(1, counts[k], dtype=torch.bool)
+    batch_old = dict(batch_new)
+    r = batch_new["round"]
+    batch_old["round"] = torch.cat([r[..., :57], torch.zeros(1, 1, 1), r[..., 57:]], dim=-1)
+    p_ = batch_new["players"]
+    decl = torch.tensor([0.0, 0.0, 1.0]).expand(1, 3, 3)
+    batch_old["players"] = torch.cat([p_[..., :18], decl, p_[..., 18:]], dim=-1)
+    c = batch_new["cands"]
+    batch_old["cands"] = torch.cat([c[..., :11], torch.zeros(1, 4, 2), c[..., 11:]], dim=-1)
+    with torch.no_grad():
+        lo, vo = old(batch_old)
+        ln, vn = new(batch_new)
+    assert torch.allclose(lo, ln, atol=1e-5) and torch.allclose(vo, vn, atol=1e-5)
+    # いまの幅の重みには、何もしない。
+    again, changed = adapt_state(new.state_dict(), new)
+    assert not changed and all(torch.equal(again[k], v) for k, v in new.state_dict().items())
 
 
 def test_progress_points_average_each_full_ten_updates(tmp_path):

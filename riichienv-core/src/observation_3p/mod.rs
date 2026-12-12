@@ -59,10 +59,7 @@ pub struct Observation3P {
     /// ザンルール：オープンリーチで見せている手牌（見せていない席は空）。
     #[serde(default)]
     pub open_hands: [Vec<u32>; 3],
-    /// ザンルール：流局時のテンパイの宣言（宣言した席だけ。1 テンパイ、0 ノーテン、-1 まだ）。
-    #[serde(default = "undeclared")]
-    pub declared: [i8; 3],
-    /// ザンルール：局の中の場面（"play"・"pocchi"・"declare"・"all_last"）。
+    /// ザンルール：局の中の場面（"play"・"pocchi"・"all_last"）。
     #[serde(default)]
     pub zan_stage: String,
     /// ザンルール：起親の席。
@@ -103,10 +100,6 @@ pub struct Observation3P {
     /// ザンルール：この局が連荘の局か。
     #[serde(default)]
     pub renchan: bool,
-}
-
-fn undeclared() -> [i8; 3] {
-    [-1; 3]
 }
 
 /// Pure Rust methods (no PyO3 dependency).
@@ -168,7 +161,6 @@ impl Observation3P {
             chips: [0; 3],
             flowers: Default::default(),
             open_hands: Default::default(),
-            declared: [-1; 3],
             zan_stage: String::new(),
             start_oya: 0,
             wall_remaining: 0,

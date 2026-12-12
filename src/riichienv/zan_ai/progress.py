@@ -54,15 +54,10 @@ GROUPS = [
             ("riichi", "リーチ率"),
             ("open_riichi", "オープンリーチ率"),
             ("call", "副露率"),
+            ("tenpai", "テンパイ率"),
         ],
         "rate",
         False,
-    ),
-    (
-        "流局時のテンパイ率",
-        [("tenpai_declared", "宣言したテンパイ"), ("tenpai_actual", "実際の形のテンパイ")],
-        "rate",
-        True,
     ),
     (
         "祝儀の回数（1半荘あたり）",

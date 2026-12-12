@@ -282,8 +282,6 @@ pub struct SanmaRule {
 
     // ---- 流局 ----
     pub abortive_draws: bool,
-    /// 流局時に、テンパイの人が、宣言するかを選べるか（選べなければ、自動）。
-    pub declare_tenpai: bool,
     pub tenpai_shape: TenpaiShape,
     pub nagashi: Nagashi,
     /// 流し（役満）で、親が連荘するか。値なしは、決まっていない（流しが起きたらエラー）。
@@ -393,7 +391,6 @@ impl SanmaRule {
             riichi_when: RiichiWhen::ThreeDrawable,
             double_ron_renchan: DoubleRonRenchan::AnyDealer,
             abortive_draws: true,
-            declare_tenpai: false,
             tenpai_shape: TenpaiShape::Current,
             nagashi: Nagashi::Mangan,
             nagashi_dealer_renchan: None,
@@ -462,7 +459,6 @@ impl SanmaRule {
             riichi_when: RiichiWhen::NotHaiteiDrawer,
             double_ron_renchan: DoubleRonRenchan::HeadWinner,
             abortive_draws: false,
-            declare_tenpai: true,
             tenpai_shape: TenpaiShape::ExcludeSelfUsed,
             nagashi: Nagashi::Yakuman,
             // 流しのアガリとしての扱いは、利用者の指示（2026-12-10「ほかのルールに準拠で一旦」）で、いまの本体
@@ -604,7 +600,7 @@ impl SanmaRule {
     /// - 役の表が `Current`（いまの進行）：新しい項目は、どれも「いまの動き」の値でなければならない（いまの
     ///   進行は、新しい項目を読まない）。
     /// - 役の表が `Zan`（ザンルールの進行、state_3p/zan.rs）：進行が1つずつ読む項目（点数表、積み棒、持ち点、
-    ///   テンパイ料、オープンリーチ、ダブロンの連荘、テンパイの宣言、トビ、残ったリーチ棒、流しの5項目、
+    ///   テンパイ料、オープンリーチ、ダブロンの連荘、トビ、残ったリーチ棒、流しの5項目、
     ///   チップ、精算の表、赤、白ポッチ、七対子の4枚使い、食い換え、国士無双の暗槓へのロン）のほかは、
     ///   プリセット `zan` の値でなければならない。
     fn validate_flow(&self) -> Result<(), String> {
@@ -620,7 +616,6 @@ impl SanmaRule {
                     "noten_pool",
                     "open_riichi",
                     "double_ron_renchan",
-                    "declare_tenpai",
                     "bust",
                     "leftover_sticks_to_top",
                     "nagashi_dealer_renchan",
@@ -1123,14 +1118,12 @@ mod tests {
         // いまの進行（役の表が Current）では、新しい項目は変えられない。
         let mixed = SanmaRule {
             open_riichi: true,
-            declare_tenpai: true,
             ..SanmaRule::default()
         };
         assert!(mixed.validate().is_err());
         // ザンルールの進行では、進行が1つずつ読む項目は変えられる。読まない項目は変えられない。
         let zan_variant = SanmaRule {
             open_riichi: false,
-            declare_tenpai: false,
             starting_score: 40000,
             bust: Bust::BelowZero,
             ..SanmaRule::default_zan()

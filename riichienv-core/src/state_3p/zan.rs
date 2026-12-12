@@ -25,8 +25,6 @@ pub enum ZanStage {
     Play,
     /// 白ポッチのアガリ牌の選択（裏ドラ表示牌を見せた後）。待ちの牌の種類。
     Pocchi { waits: Vec<u8> },
-    /// 流局時のテンパイの宣言（東家・南家・西家の順）。
-    Declare,
     /// オーラスの親の、続けるか終えるかの選択。
     AllLast,
 }
@@ -101,8 +99,6 @@ pub struct ZanRound {
     pub tezumari_discard: bool,
     /// いまの捨て牌は、局の最後の打牌（河底牌）か。
     pub houtei_discard: bool,
-    /// 流局時のテンパイの宣言（席ごと。None はまだ）。
-    pub declared: [Option<bool>; NP],
     /// 流局の流しの成立者。
     pub nagashi: Vec<u8>,
     /// この局で加点した人（飛び賞の受け取り手）。
@@ -135,8 +131,6 @@ pub struct ZanRound {
     pub pending_pass: Option<(u8, u8)>,
     /// 半荘で始めた局の数。
     pub rounds_started: u32,
-    /// 半荘の流局ごとの、実際の形のテンパイ（リーチを含む。席の番号順）。宣言したテンパイは `draw_log`。
-    pub tenpai_actual_log: Vec<Vec<bool>>,
 }
 
 impl ZanRound {
@@ -153,7 +147,6 @@ impl ZanRound {
         self.kan_count = 0;
         self.tezumari_discard = false;
         self.houtei_discard = false;
-        self.declared = [None; NP];
         self.nagashi.clear();
         self.gainers = [false; NP];
         self.pending_honba = 0;
@@ -387,10 +380,6 @@ impl GameState3P {
                             Action::new(ActionType::PocchiWin, Some(k * 4), vec![], Some(pid))
                         })
                         .collect(),
-                    ZanStage::Declare => vec![
-                        Action::new(ActionType::DeclareTenpai, None, vec![], Some(pid)),
-                        Action::new(ActionType::DeclareNoten, None, vec![], Some(pid)),
-                    ],
                     ZanStage::AllLast => vec![
                         Action::new(ActionType::ContinueGame, None, vec![], Some(pid)),
                         Action::new(ActionType::EndGame, None, vec![], Some(pid)),
@@ -852,18 +841,6 @@ impl GameState3P {
             ZanStage::Pocchi { .. } => {
                 let tile = a.tile.expect("PocchiWin has a tile");
                 self.zan_pocchi_win(pid, tile);
-            }
-            ZanStage::Declare => {
-                let t = a.action_type == ActionType::DeclareTenpai;
-                self.zan.declared[pid as usize] = Some(t);
-                self.zan_log(vec![
-                    (
-                        "type",
-                        Value::String(if t { "tenpai" } else { "noten" }.into()),
-                    ),
-                    ("actor", Value::Number(pid.into())),
-                ]);
-                self.zan_continue_declare();
             }
             ZanStage::AllLast => {
                 if a.action_type == ActionType::ContinueGame {
@@ -1652,44 +1629,15 @@ impl GameState3P {
                 }
             }
         }
-        self.zan.declared = [None; NP];
-        for q in 0..NP as u8 {
-            let p = &self.players[q as usize];
-            if p.riichi_declared {
-                self.zan.declared[q as usize] = Some(true);
-            } else if self.waits_of(q).is_empty() {
-                self.zan.declared[q as usize] = Some(false);
-            } else if !self.sanma.declare_tenpai {
-                self.zan.declared[q as usize] = Some(true);
-            }
-        }
-        self.drawn_tile = None;
-        self.zan_continue_declare();
-    }
-
-    /// 東家・南家・西家の順に、宣言を聞く。全員決まったら、精算する。
-    fn zan_continue_declare(&mut self) {
-        for i in 0..NP as u8 {
-            let q = (self.oya + i) % NP as u8;
-            if self.zan.declared[q as usize].is_none() {
-                self.zan.stage = ZanStage::Declare;
-                self.current_player = q;
-                self.phase = Phase::WaitAct;
-                self.active_players = vec![q];
-                return;
-            }
-        }
-        self.zan.stage = ZanStage::Play;
-        self.zan_settle_draw();
-    }
-
-    fn zan_settle_draw(&mut self) {
-        let tenpai: Vec<bool> = self
-            .zan
-            .declared
-            .iter()
-            .map(|d| d.unwrap_or(false))
+        // 流局時のテンパイは、手の形で決める（リーチしている人はテンパイ。ルール表13章）。
+        let tenpai: Vec<bool> = (0..NP as u8)
+            .map(|q| self.players[q as usize].riichi_declared || !self.waits_of(q).is_empty())
             .collect();
+        self.drawn_tile = None;
+        self.zan_settle_draw(tenpai);
+    }
+
+    fn zan_settle_draw(&mut self, tenpai: Vec<bool>) {
         let nagashi = self.zan.nagashi.clone();
         let terms = if nagashi.is_empty() {
             None
@@ -1772,10 +1720,6 @@ impl GameState3P {
             p.score_delta += d;
         }
         self.draw_log.push(tenpai.clone());
-        let actual: Vec<bool> = (0..NP as u8)
-            .map(|q| self.players[q as usize].riichi_declared || !self.waits_of(q).is_empty())
-            .collect();
-        self.zan.tenpai_actual_log.push(actual);
         self.zan_log(vec![
             ("type", Value::String("ryukyoku".into())),
             (

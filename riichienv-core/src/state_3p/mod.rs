@@ -314,11 +314,6 @@ impl GameState3P {
                 h.sort();
                 h
             });
-            obs.declared = std::array::from_fn(|i| match self.zan.declared[i] {
-                Some(true) => 1,
-                Some(false) => 0,
-                None => -1,
-            });
             obs.start_oya = self.zan.start.map_or(0, |(o, _)| o);
             obs.wall_remaining = self.wall.drawable_count;
             obs.kan_count = self.zan.kan_count;
@@ -357,7 +352,6 @@ impl GameState3P {
             obs.zan_stage = match self.zan.stage {
                 zan::ZanStage::Play => "play",
                 zan::ZanStage::Pocchi { .. } => "pocchi",
-                zan::ZanStage::Declare => "declare",
                 zan::ZanStage::AllLast => "all_last",
             }
             .to_string();

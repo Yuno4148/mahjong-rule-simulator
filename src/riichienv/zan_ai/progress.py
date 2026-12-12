@@ -21,35 +21,64 @@ import json
 import math
 from pathlib import Path
 
-from .stats import NAMES, ROUND_NAMES
+from .stats import ROUND_NAMES
 
 PERIOD = 10  # 平均にする区切り（更新の数）
 
-# (見出し, 項目, 数字の種類, 縦の目盛りをそろえるか)。種類：rate＝割合（画面では%）、num＝そのままの数。
-# そろえる見出しは、中の項目どうしを、同じ目盛りで比べられるようにする（着順・局ごとの数字など）
+# (見出し, [(項目, 画面での名前)], 数字の種類, 縦の目盛りをそろえるか)。
+# 種類：rate＝割合（画面では%）、num＝そのままの数。
+# 画面での名前は、見出しと重ならない短いものにする。そろえる見出しは、中の項目どうしを同じ目盛りで比べられるようにする
 GROUPS = [
-    ("1半荘あたりのチップ", ["chips", "settle_chips"], "num", True),
+    ("1半荘あたりのチップ", [("chips", "合計"), ("settle_chips", "精算")], "num", True),
     (
         "祝儀のチップ（1半荘あたり）",
-        ["ippatsu_chips", "ura_chips", "pocchi_chips", "yakuman_chips", "flowers4_chips", "tobi_chips"],
+        [
+            ("ippatsu_chips", "一発"),
+            ("ura_chips", "裏ドラ"),
+            ("pocchi_chips", "白ポッチ"),
+            ("yakuman_chips", "役満"),
+            ("flowers4_chips", "華牌4枚"),
+            ("tobi_chips", "飛び賞"),
+        ],
         "num",
         False,
     ),
-    ("着順", ["rank1", "rank2", "rank3"], "rate", True),
-    ("持ち点とトビ", ["score", "tobi"], "num", False),
-    ("局の結果（1局あたり）", ["win", "deal_in", "riichi", "open_riichi", "call"], "rate", False),
-    ("流局時のテンパイ率", ["tenpai_declared", "tenpai_actual"], "rate", True),
-    ("祝儀の回数（1半荘あたり）", ["ippatsu_n", "ura_n", "pocchi_n", "yakuman_n", "flowers4_n"], "num", False),
-    ("局ごとの副露率", [f"call_r{r}" for r in range(len(ROUND_NAMES))], "rate", True),
-    ("局ごとのアガリ率", [f"win_r{r}" for r in range(len(ROUND_NAMES))], "rate", True),
-    ("方策のばらつき", ["entropy"], "num", False),
+    ("着順", [("rank1", "1着"), ("rank2", "2着"), ("rank3", "3着")], "rate", True),
+    ("持ち点とトビ（1半荘あたり）", [("score", "最終持ち点"), ("tobi", "トビの回数")], "num", False),
+    (
+        "局の結果（1局あたり）",
+        [
+            ("win", "アガリ率"),
+            ("deal_in", "放銃率"),
+            ("riichi", "リーチ率"),
+            ("open_riichi", "オープンリーチ率"),
+            ("call", "副露率"),
+        ],
+        "rate",
+        False,
+    ),
+    (
+        "流局時のテンパイ率",
+        [("tenpai_declared", "宣言したテンパイ"), ("tenpai_actual", "実際の形のテンパイ")],
+        "rate",
+        True,
+    ),
+    (
+        "祝儀の回数（1半荘あたり）",
+        [
+            ("ippatsu_n", "一発"),
+            ("ura_n", "裏ドラの枚数"),
+            ("pocchi_n", "白ポッチ"),
+            ("yakuman_n", "役満"),
+            ("flowers4_n", "華牌4枚"),
+        ],
+        "num",
+        False,
+    ),
+    ("局ごとの副露率", [(f"call_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate", True),
+    ("局ごとのアガリ率", [(f"win_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate", True),
+    ("方策のばらつき", [("entropy", "エントロピー")], "num", False),
 ]
-# 画面での名前。記録の名前（stats.NAMES）のうち、括弧の中が文になっているものは、画面では短くする
-PAGE_NAMES = {
-    "entropy": "方策のばらつき（エントロピー）",
-    "call": "副露率（1局あたり）",
-    "yakuman_n": "役満の回数（1半荘あたり）",
-}
 
 
 def _read(path: Path) -> list[dict]:
@@ -80,8 +109,8 @@ def build(run: Path) -> dict:
     groups = []
     for title, keys, kind, shared in GROUPS:
         items = []
-        for k in keys:
-            items.append({"key": k, "name": PAGE_NAMES.get(k) or NAMES[k], "cols": _columns(by_update, k)})
+        for k, name in keys:
+            items.append({"key": k, "name": name, "cols": _columns(by_update, k)})
         groups.append({"title": title, "kind": kind, "shared": shared, "items": items})
     return {
         "name": "ザンルールの対局AI",

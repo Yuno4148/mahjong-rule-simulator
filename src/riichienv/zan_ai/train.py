@@ -200,6 +200,7 @@ class Runner:
         self.net.eval()
         nets = [self.net, prev]
         groups = []
+        by_setup: list[list] = [[], []]  # 打ち方（新1人・新2人）ごとの卓
         for w in range(self.cfg.eval_walls):
             seed = self.cfg.eval_seed + w
             tables = []
@@ -214,9 +215,11 @@ class Runner:
                 new_seats = [i for i in range(3) if t.seats[i] == 0]
                 vals.append(sum(chips[i] for i in new_seats) / len(new_seats))
             groups.append(float(np.mean(vals)))
+            by_setup[0].extend(tables[:3])
+            by_setup[1].extend(tables[3:])
         g = np.array(groups)
         half = 1.96 * g.std(ddof=1) / math.sqrt(len(g)) if len(g) > 1 else float("nan")
-        return {
+        out = {
             "update": self.update,
             "against": gens[-1].name,
             "walls": len(g),
@@ -224,6 +227,12 @@ class Runner:
             "ci95_low": float(g.mean() - half),
             "ci95_high": float(g.mean() + half),
         }
+        # 新しい世代の席の成績。平均チップと同じく、2つの打ち方それぞれで出して、そのまま平均する
+        # （だから、ここの chips は chips_per_new_seat と同じ値になる）。
+        one, two = (stats.collect(ts, self.rule) for ts in by_setup)
+        out.update({k: (one[k] + two[k]) / 2 for k in one})
+        out["games"] = one["games"] + two["games"]
+        return out
 
     def step(self) -> dict:
         t0 = time.time()

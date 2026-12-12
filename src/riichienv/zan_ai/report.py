@@ -19,9 +19,7 @@ def main(argv: list[str] | None = None) -> None:
     run = Path(args.run)
     rows = [json.loads(x) for x in (run / "log.jsonl").read_text().splitlines() if x.strip()]
     if rows:
-        last = rows[-1]
-        print(f"更新の回数\t{last['update']}")
-        print(table(last))
+        print(f"更新の回数\t{rows[-1]['update']}")
     ev_path = run / "eval.jsonl"
     if ev_path.exists():
         evs = [json.loads(x) for x in ev_path.read_text().splitlines() if x.strip()]
@@ -31,6 +29,10 @@ def main(argv: list[str] | None = None) -> None:
                 f"更新 {e['update']}\t相手 {e['against']}\t山 {e['walls']}\t"
                 f"{e['chips_per_new_seat']:.3f}\t[{e['ci95_low']:.3f}, {e['ci95_high']:.3f}]"
             )
+        stats = table(evs[-1]) if evs else ""  # 成績は、評価（打ち比べ）の記録で見る
+        if stats:
+            print(f"更新 {evs[-1]['update']} の打ち比べでの、新しい世代の席の成績")
+            print(stats)
 
 
 if __name__ == "__main__":

@@ -5,11 +5,12 @@
 とは別のもの。
 
 画面の役目は、学習がうまく進んでいるかを確かめること。数字が上がっているか、止まっているか、下がっているかを、
-説明を読まずに一目でつかめるように、記録にある数字を、線と点のグラフにする（半荘の数と、役満・華牌4枚のチップは除く）。
+説明を読まずに一目でつかめるように、評価の記録（eval.jsonl。前の世代との打ち比べでの、新しい世代の席の成績）を、
+線と点のグラフにする。学習の対局の記録（log.jsonl）は、成績には使わない（相手に過去の世代が混ざり、打ち方に確率での
+選び方が入るので）。log.jsonl から読むのは、いまの更新の回数だけ。
 見出し1つが、グラフ1つ。見出しの中の項目ごとに、線を1本ずつ重ねる（だから、1つの見出しには同じ単位の項目だけを入れる）。
-- 前の世代とのチップの差（eval.jsonl）：評価1回ごとに、新しい世代の席1つあたりの1半荘のチップ。
-- それ以外（log.jsonl）：10更新ごとの平均を、点1つにする。区切りの10更新のどれかにその数字の記録がなければ
-  （区切りの途中で終わっている・区切りの途中から記録を始めた）、その区切りは点にしない。
+点は、評価1回につき1つ。その数字の記録がない評価（成績を記録する前の評価）は、点にしない。
+半荘の数と、役満・華牌4枚のチップは、グラフにしない。
 
 使い方：
   python -m riichienv.zan_ai.progress --run RUN --out data.json   # 省くと RUN/data.json
@@ -24,15 +25,14 @@ from pathlib import Path
 
 from .stats import ROUND_NAMES
 
-PERIOD = 10  # 平均にする区切り（更新の数）
-
 # (見出し, [(項目, 画面での名前)], 数字の種類)。見出し1つが、グラフ1つ。項目は、線の色を分けられる6つまで。
 # 種類：rate＝割合（画面では%）、num＝そのままの数。
 # 画面での名前は、見出しと重ならない短いものにする（項目が1つの見出しでは、名前は画面に出さない）。
 # 見出しに「1000半荘あたり」とあるものは、値を1000倍する。
 # 役満と華牌4枚のチップは、1回あたりの枚数がルールで決まっていて回数のグラフと同じ形になるので、載せない。
 GROUPS = [
-    ("1半荘あたりのチップ", [("chips", "合計"), ("settle_chips", "精算")], "num"),
+    # 合計は、打ち比べの平均チップ（成績を記録する前の評価にもある。成績の chips と同じ値）
+    ("1半荘あたりのチップ", [("chips_per_new_seat", "合計"), ("settle_chips", "精算")], "num"),
     (
         "祝儀のチップ（1半荘あたり）",
         [
@@ -70,7 +70,6 @@ GROUPS = [
     ("役満と華牌4枚（1000半荘あたりの回数）", [("yakuman_n", "役満"), ("flowers4_n", "華牌4枚")], "num"),
     ("局ごとの副露率", [(f"call_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate"),
     ("局ごとのアガリ率", [(f"win_r{r}", n) for r, n in enumerate(ROUND_NAMES)], "rate"),
-    ("方策のばらつき（エントロピー）", [("entropy", "エントロピー")], "num"),
 ]
 
 
@@ -85,33 +84,26 @@ def _latest(rows: list[dict]) -> dict[int, dict]:
     return {r["update"]: r for r in rows}
 
 
-def _columns(by_update: dict[int, dict], key: str) -> list[list[float]]:
-    """10更新ごとの点：[区切りの終わりの更新, 平均]。区切りの10更新すべてに記録のあるものだけ。"""
-    blocks: dict[int, list[float]] = {}
-    for u, r in by_update.items():
-        v = r.get(key)
-        if v is None or not math.isfinite(v):
-            continue
-        blocks.setdefault(((u - 1) // PERIOD + 1) * PERIOD, []).append(float(v))
-    return [[end, sum(vs) / len(vs)] for end, vs in sorted(blocks.items()) if len(vs) == PERIOD]
+def _points(evals: dict[int, dict], key: str, scale: float) -> list[list[float]]:
+    """評価1回ごとの点：[更新, 値]。その数字の記録がある評価だけ。"""
+    out = []
+    for u, e in sorted(evals.items()):
+        v = e.get(key)
+        if v is not None and math.isfinite(v):
+            out.append([u, v * scale])
+    return out
 
 
 def build(run: Path) -> dict:
-    by_update = _latest(_read(run / "log.jsonl"))
     evals = _latest(_read(run / "eval.jsonl"))
     groups = []
     for title, keys, kind in GROUPS:
-        items = []
-        for k, name in keys:
-            scale = 1000 if "1000半荘あたり" in title else 1
-            items.append({"key": k, "name": name, "cols": [[e, v * scale] for e, v in _columns(by_update, k)]})
+        scale = 1000 if "1000半荘あたり" in title else 1
+        items = [{"key": k, "name": name, "cols": _points(evals, k, scale)} for k, name in keys]
         groups.append({"title": title, "kind": kind, "items": items})
     return {
         "name": "ザンルールの対局AI",
-        "last_update": max(by_update, default=0),
-        "evals": [
-            [u, e["chips_per_new_seat"]] for u, e in sorted(evals.items()) if math.isfinite(e["chips_per_new_seat"])
-        ],
+        "last_update": max([*_latest(_read(run / "log.jsonl")), *evals], default=0),
         "groups": groups,
     }
 

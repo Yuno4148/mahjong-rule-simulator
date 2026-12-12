@@ -1,8 +1,8 @@
 <title>ザンの学習の進み具合</title>
-<meta name="claude:search" content="ザンルール（三人打ち麻雀）の対局AIの学習の進み具合を、グラフで見る画面。前の世代とのチップの差、チップ、着順、アガリ率・放銃率・副露率、局ごとの数字の移り変わりを、見出しごとに1つのグラフにして、更新の回数を横軸に縦に並べる。">
+<meta name="claude:search" content="ザンルール（三人打ち麻雀）の対局AIの学習の進み具合を、グラフで見る画面。前の世代との打ち比べ（評価）での、チップ、着順、アガリ率・放銃率・副露率、局ごとの数字の移り変わりを、見出しごとに1つのグラフにして、更新の回数を横軸に縦に並べる。">
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
-/* 並び：上に状態、前の世代とのチップの差、その下に記録の見出しごとのグラフ。縦1列。線と点だけ。
+/* 並び：上に状態、その下に評価の記録の見出しごとのグラフ。縦1列。線と点だけ。
    見た目は、4人打ちの学習の画面（riichienv/ai/solo_report.html）に合わせる。
    線の色（--s1〜--s6）は、見出しの中の項目の順。明るい画面と暗い画面で、それぞれ見分けられることを確かめた組 */
 :root{--bg:#f8f8f6;--fg:#101414;--fg2:#4a5354;--muted:#8a9192;--rule:#e6e7e3;--axis:#8a9192;
@@ -34,7 +34,7 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--sans)}
 "use strict";
 {
 // ザンの学習の進み具合の画面。数字は、同じ場所の data.json（riichienv.zan_ai.progress が書く）から読む。
-// ここには、見た目と描き方だけを書く。数字の出し方（10更新ごとの平均）は、progress.py に書く。
+// ここには、見た目と描き方だけを書く。数字の出し方（評価の記録のどれを載せるか）は、progress.py に書く。
 const W = 358, LEFT = 40, RIGHT = 6, HEIGHT = 130; // グラフの幅と高さ、左右の余白（左は縦の目盛りの数字）
 const INKS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)"]; // 項目の順の線の色
 const page = document.getElementById("page");
@@ -53,13 +53,12 @@ function ticks(lo, hi, about) {
   return out;
 }
 
-// 数字の書き方：割合は%、大きな数は整数、0.1未満は有効数字2桁、それ以外は小数2桁。sign なら、正の数に＋を付ける
-function fmt(kind, v, sign) {
-  const s = sign && v > 0 ? "+" : "";
-  if (kind === "rate") return s + (v * 100).toFixed(Math.abs(v) < 0.01 && v !== 0 ? 2 : 1) + "%";
-  if (Math.abs(v) >= 100) return s + Math.round(v).toLocaleString("ja-JP");
-  if (v !== 0 && Math.abs(v) < 0.1) return s + String(+v.toPrecision(2));
-  return s + v.toFixed(2);
+// 数字の書き方：割合は%、大きな数は整数、0.1未満は有効数字2桁、それ以外は小数2桁
+function fmt(kind, v) {
+  if (kind === "rate") return (v * 100).toFixed(Math.abs(v) < 0.01 && v !== 0 ? 2 : 1) + "%";
+  if (Math.abs(v) >= 100) return Math.round(v).toLocaleString("ja-JP");
+  if (v !== 0 && Math.abs(v) < 0.1) return String(+v.toPrecision(2));
+  return v.toFixed(2);
 }
 
 function draw(d) {
@@ -74,10 +73,9 @@ function draw(d) {
   }
 
   // 見出し1つぶんのグラフ：項目ごとに、線と点を1本ずつ重ねる（色は項目の順）。縦の目盛りは0から（負の値があれば、
-  // 0をはさんで下にものばし、0の線を太く引く）。グラフの上に、項目が2つ以上なら色・名前・最新の値、1つなら最新の値。
-  // sign なら、正の数に＋を付ける
-  function chart(title, items, kind, sign) {
-    const latest = (it) => (it.cols.length ? fmt(kind, last(it.cols)[1], sign) : "—");
+  // 0をはさんで下にものばし、0の線を太く引く）。グラフの上に、項目が2つ以上なら色・名前・最新の値、1つなら最新の値
+  function chart(title, items, kind) {
+    const latest = (it) => (it.cols.length ? fmt(kind, last(it.cols)[1]) : "—");
     const head = items.length === 1
       ? `<div class="rowhead"><b>${latest(items[0])}</b></div>`
       : `<p class="legend">${items.map((it, i) =>
@@ -94,7 +92,7 @@ function draw(d) {
     const out = [`<svg viewBox="0 0 ${W} ${HEIGHT}" role="img" aria-label="${esc(title)}">`];
     for (const y of ticks(lo, hi, 3)) {
       out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(py(y))}" y2="${f1(py(y))}" stroke="var(--rule)"/>`);
-      out.push(`<text x="${LEFT - 4}" y="${f1(py(y) + 3.5)}" text-anchor="end">${fmt(kind, +y.toPrecision(6), sign)}</text>`);
+      out.push(`<text x="${LEFT - 4}" y="${f1(py(y) + 3.5)}" text-anchor="end">${fmt(kind, +y.toPrecision(6))}</text>`);
     }
     if (lo < 0)
       out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(py(0))}" y2="${f1(py(0))}" stroke="var(--axis)" stroke-width="1.5"/>`);
@@ -110,8 +108,7 @@ function draw(d) {
 
   const state = `<dt>更新の回数</dt><dd>${esc(d.last_update)}</dd>`;
   page.innerHTML = `<header><h1>${esc(d.name)}</h1><dl>${state}</dl></header>` +
-    chart("前の世代とのチップの差", [{ name: "", cols: d.evals }], "num", true) +
-    d.groups.map((g) => chart(g.title, g.items, g.kind, false)).join("");
+    d.groups.map((g) => chart(g.title, g.items, g.kind)).join("");
 }
 
 fetch("data.json", { cache: "no-store" })

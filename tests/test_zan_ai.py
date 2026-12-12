@@ -57,6 +57,10 @@ def test_a_tiny_run_trains_evaluates_and_resumes(tmp_path):
     assert "chips" in rows[0] and "win" in rows[0]
     ev = [json.loads(x) for x in (tmp_path / "eval.jsonl").read_text().splitlines()]
     assert ev and "chips_per_new_seat" in ev[0]
+    # 評価でも成績を記録する。chips は、打ち比べの平均チップと同じ値。山1つは、新しい世代の席が9つ（3 + 6）。
+    assert np.isclose(ev[0]["chips"], ev[0]["chips_per_new_seat"])
+    assert np.isclose(ev[0]["rank1"] + ev[0]["rank2"] + ev[0]["rank3"], 1.0)
+    assert ev[0]["games"] == 9 and "win" in ev[0] and "tenpai" in ev[0]
 
 
 def test_stats_count_nagashi_yakuman_but_not_as_a_win():
@@ -148,39 +152,35 @@ def test_saved_weights_carry_over_when_declaration_inputs_are_removed():
     assert not changed and all(torch.equal(again[k], v) for k, v in new.state_dict().items())
 
 
-def test_progress_points_average_each_full_ten_updates(tmp_path):
-    # 更新1〜25。win は、1〜10 が平均0.2、11〜20 が平均0.6、21〜25 は区切りの途中（点にしない）。
-    # call_r0 は、更新15からの記録（区切り11〜20は途中から始まったので点にしない）。
-    rows = []
-    for u in range(1, 26):
-        base = 0.1 if u <= 10 else 0.5
-        row = {"update": u, "games": 9, "win": base + (0.2 if u % 2 else 0.0)}
-        if u >= 15:
-            row["call_r0"] = 0.25
-        rows.append(row)
-    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-    ev = {"update": 20, "against": "gen_0000010.pt", "walls": 4, "chips_per_new_seat": 1.5}
-    (tmp_path / "eval.jsonl").write_text(json.dumps({**ev, "ci95_low": float("nan"), "ci95_high": 4.0}) + "\n")
+def test_progress_points_come_from_the_evaluation_record(tmp_path):
+    # 画面の数字は、評価の記録だけから取る。学習の記録（log.jsonl）からは、更新の回数だけ。
+    # 更新10の評価は、成績を記録する前のもの（平均チップだけ）。更新30の評価は、平均チップが数でない。
+    log = [{"update": u, "win": 0.9, "chips": 9.0} for u in range(1, 36)]
+    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(r) for r in log) + "\n")
+    ev = [
+        {"update": 10, "chips_per_new_seat": 1.5},
+        {"update": 20, "chips_per_new_seat": -0.5, "win": 0.25, "yakuman_n": 0.002},
+        {"update": 30, "chips_per_new_seat": float("nan"), "win": 0.3, "yakuman_n": 0.0},
+    ]
+    (tmp_path / "eval.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
     out = tmp_path / "data.json"
     main_progress(["--run", str(tmp_path), "--out", str(out)])
     d = json.loads(out.read_text())
     assert d == build(tmp_path)
     items = {it["key"]: it for g in d["groups"] for it in g["items"]}
-    win = items["win"]["cols"]
-    assert [c[0] for c in win] == [10, 20]
-    assert np.allclose([c[1] for c in win], [0.2, 0.6])
+    assert items["chips_per_new_seat"]["cols"] == [[10, 1.5], [20, -0.5]]
+    assert items["win"]["cols"] == [[20, 0.25], [30, 0.3]]
+    assert items["yakuman_n"]["cols"] == [[20, 2.0], [30, 0.0]]  # 1000半荘あたり
     assert items["call_r0"]["cols"] == []
-    assert items["chips"]["cols"] == []
-    assert d["last_update"] == 25
-    assert d["evals"] == [[20, 1.5]]
+    assert d["last_update"] == 35
     assert max(len(g["items"]) for g in d["groups"]) <= 6  # 画面の線の色は6つ
 
 
 def test_progress_uses_the_last_row_when_an_update_is_recorded_twice(tmp_path):
-    # 止めて再開すると、同じ更新が2行になることがある。後の行を使い、区切りの10更新がそろっているかで点にする。
-    rows = [{"update": u, "win": 0.2} for u in range(1, 11)] + [{"update": 10, "win": 1.2}]
-    rows += [{"update": u, "call_r0": 0.1} for u in (12, 13, 14, 15, 15, 16, 17, 18, 19, 20)]
-    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-    items = {it["key"]: it for g in build(tmp_path)["groups"] for it in g["items"]}
-    assert len(items["win"]["cols"]) == 1 and np.isclose(items["win"]["cols"][0][1], 0.3)
-    assert items["call_r0"]["cols"] == []
+    # 止めて再開すると、同じ更新の評価が2行になることがある。後の行を使う。
+    ev = [{"update": 10, "win": 0.2}, {"update": 10, "win": 0.4}, {"update": 20, "win": 0.5}]
+    (tmp_path / "eval.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
+    d = build(tmp_path)
+    items = {it["key"]: it for g in d["groups"] for it in g["items"]}
+    assert items["win"]["cols"] == [[10, 0.4], [20, 0.5]]
+    assert d["last_update"] == 20

@@ -92,6 +92,64 @@ pub fn good_tenpai_rate(
         }
         let mut h = hand.to_vec();
         h.push((k * 4) as u8);
+        // 引いても、何を切ってもテンパイに届かない牌は、切る牌を試さない（1枚切って、向聴数が減ることはない）。
+        if shanten(&h) > 0 {
+            continue;
+        }
+        let (mut tenpai, mut good_shape) = (false, false);
+        let mut kinds_done = [false; TILE_MAX];
+        for i in 0..h.len() {
+            let d = (h[i] / 4) as usize;
+            if kinds_done[d] {
+                continue;
+            }
+            kinds_done[d] = true;
+            let mut rest = h.clone();
+            rest.remove(i);
+            // テンパイの形でない手（向聴数が0でない）に、待ちはない。待ちの計算の前に、軽い向聴数でふるう。
+            if shanten(&rest) != 0 {
+                continue;
+            }
+            let w = zan_eval::waits(&rest, melds, rule);
+            if !w.is_empty() {
+                tenpai = true;
+                if is_good_shape(&rest, melds, &w) {
+                    good_shape = true;
+                }
+            }
+        }
+        if tenpai {
+            all += nk as u32;
+            if good_shape {
+                good += nk as u32;
+            }
+        }
+    }
+    Some(if all == 0 {
+        0.0
+    } else {
+        good as f32 / all as f32
+    })
+}
+
+/// 好形テンパイ率の、確かめ用の計算（向聴数でふるわずに、全ての組み合わせで待ちを計算する）。`good_tenpai_rate` と
+/// 同じ値になる。時間の計測（`colab/measure_zan.py`）と試験で、2つを比べる。
+pub fn good_tenpai_rate_reference(
+    hand: &[u8],
+    melds: &[Meld],
+    rule: &SanmaRule,
+    n: &[u8; KINDS],
+) -> Option<f32> {
+    if flowers_in_hand(hand) > 0 || shanten(hand) != 1 {
+        return None;
+    }
+    let (mut all, mut good) = (0u32, 0u32);
+    for (k, &nk) in n.iter().enumerate().take(TILE_MAX) {
+        if nk == 0 || is_absent_kind(k) {
+            continue;
+        }
+        let mut h = hand.to_vec();
+        h.push((k * 4) as u8);
         let (mut tenpai, mut good_shape) = (false, false);
         let mut kinds_done = [false; TILE_MAX];
         for i in 0..h.len() {

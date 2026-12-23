@@ -134,6 +134,10 @@ def measure_play(
                 for k, v in t.env.zan_inputs_profile(t.obs[pid]).items():
                     parts[k] = parts.get(k, 0.0) + v
                 parts["decisions"] = parts.get("decisions", 0) + 1
+                # 速くした好形テンパイ率が、確かめ用の計算と同じ値かを、同じ局面で比べる（時間は、上の1回目の分だけを使う）
+                both = t.env.zan_inputs_profile(t.obs[pid], True)
+                for key in ("good_rate_checked", "good_rate_mismatch"):
+                    parts[key] = parts.get(key, 0) + both[key]
             start += now() - pause
             cpu_start += time.process_time() - cpu_pause
         inferred += len(jobs)
@@ -315,10 +319,13 @@ def main(argv: list[str] | None = None) -> None:
         result["play"].append(row)
         if i == 0 and parts.get("decisions"):
             n_parts = parts.pop("decisions")
+            checked, mismatch = parts.pop("good_rate_checked", 0), parts.pop("good_rate_mismatch", 0)
             total = parts.get("total") or 1.0
             result["inputs_profile"] = {
                 "names": INPUT_PARTS,
                 "decisions": n_parts,
+                "good_rate_checked": checked,
+                "good_rate_mismatch": mismatch,
                 "ms_per_decision": per_decision(parts, n_parts),
                 "share_of_total": {k: round(v / total, 4) for k, v in parts.items()},
             }

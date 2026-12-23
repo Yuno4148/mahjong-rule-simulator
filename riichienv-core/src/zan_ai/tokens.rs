@@ -459,6 +459,9 @@ fn hand_values_body(
     let rate = timed(profile::HV_GOOD_RATE, || {
         hand::good_tenpai_rate(hand_tiles, melds, rule, n)
     });
+    if profile::checking() {
+        profile::checked(rate == hand::good_tenpai_rate_reference(hand_tiles, melds, rule, n));
+    }
     t.push(rate.unwrap_or(0.0));
     flag(&mut t, rate.is_some());
     t.push(hand::flowers_in_hand(hand_tiles) as f32 / 4.0);

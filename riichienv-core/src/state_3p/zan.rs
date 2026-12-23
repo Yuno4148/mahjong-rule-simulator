@@ -623,6 +623,13 @@ impl GameState3P {
     /// 対局AIの入力：アガリの行動（ツモ・ロン・白ポッチのアガリ牌）の、そのアガリの判定。アガる時点で決まる役は含める。
     /// 裏ドラは、白ポッチの場面（表示牌が見えている）だけ数え、それ以外は数えない。
     pub fn zan_win_value(&self, pid: u8, act: &Action) -> Option<ZanWin> {
+        // アガリの行動でなければ、何も調べない（対局の状態を写す前に戻る。候補ごとに呼ばれるので、写しは重い）。
+        if !matches!(
+            act.action_type,
+            ActionType::Tsumo | ActionType::PocchiWin | ActionType::Ron
+        ) {
+            return None;
+        }
         let mut s = self.clone();
         let pocchi = matches!(self.zan.stage, ZanStage::Pocchi { .. });
         s.zan.hide_ura = !pocchi;

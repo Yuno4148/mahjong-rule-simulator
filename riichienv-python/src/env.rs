@@ -1147,11 +1147,15 @@ impl RiichiEnv {
     }
 
     /// ZAN games only: the time `zan_inputs` spends in each part for this observation
-    /// (seconds by part name, plus `total`). For `colab/measure_zan.py`.
+    /// (seconds by part name, plus `total`). With `check`, the fast good-shape tenpai rate is also
+    /// compared with the reference calculation for every hand it is computed for
+    /// (`good_rate_checked`, `good_rate_mismatch`; the times are then longer). For `colab/measure_zan.py`.
+    #[pyo3(signature = (obs, check=false))]
     pub fn zan_inputs_profile<'py>(
         &self,
         py: Python<'py>,
         obs: PyRef<'py, riichienv_core::observation_3p::Observation3P>,
+        check: bool,
     ) -> PyResult<Py<PyAny>> {
         use riichienv_core::zan_ai::{profile, tokens};
         let GameStateVariant::ThreePlayer(s) = &self.variant else {
@@ -1161,12 +1165,16 @@ impl RiichiEnv {
             return Err(zan_only());
         }
         let start = std::time::Instant::now();
-        let (_, times) = profile::run(|| {
+        let (_, times, (checked, mismatch)) = profile::run(check, || {
             let legal = s.zan_legal_actions(obs.player_id);
             tokens::build(s, &obs, &legal)
         });
         let d = pyo3::types::PyDict::new(py);
         d.set_item("total", start.elapsed().as_secs_f64())?;
+        if check {
+            d.set_item("good_rate_checked", checked)?;
+            d.set_item("good_rate_mismatch", mismatch)?;
+        }
         for (name, seconds) in profile::PARTS.iter().zip(times) {
             d.set_item(*name, seconds)?;
         }

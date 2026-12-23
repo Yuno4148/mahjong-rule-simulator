@@ -1100,8 +1100,9 @@ class RiichiEnv:
         """ZAN games only: the wins (and nagashi) of the game."""
     def zan_inputs(self, obs: Observation3P) -> dict[str, Any]:
         """ZAN games only: the AI input tokens for an observation (docs/sanma_zan_ai_design.md)."""
-    def zan_inputs_profile(self, obs: Observation3P) -> dict[str, float]:
-        """ZAN games only: seconds `zan_inputs` spends in each part for this observation (and `total`)."""
+    def zan_inputs_profile(self, obs: Observation3P, check: bool = False) -> dict[str, float]:
+        """ZAN games only: seconds `zan_inputs` spends in each part for this observation (and `total`).
+        With `check`, also `good_rate_checked` and `good_rate_mismatch` (fast and reference calculation compared)."""
     @property
     def game_mode(self) -> int: ...
     @property

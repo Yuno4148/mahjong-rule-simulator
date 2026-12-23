@@ -111,6 +111,9 @@ class ZanValueNet(_Trunk):
         super().__init__(dims, width, layers, heads, ff)
         self.direct = nn.Sequential(nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 1))
         self.gap = nn.Sequential(nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 1))
+        # 学習中だけの補助出力（設計書 5.9。打つときは使わない）。
+        self.aux_opp = nn.Sequential(nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 39))
+        self.aux_outcome = nn.Sequential(nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 13))
         # 最後の層を0で始める（学習前のネットは、全ての候補に0を出す）。
         for head in (self.direct, self.gap):
             nn.init.zeros_(head[-1].weight)
@@ -123,6 +126,17 @@ class ZanValueNet(_Trunk):
         out = h[:, -n_c:]
         direct, gap = self.direct(out).squeeze(-1), self.gap(out).squeeze(-1)
         return compose(direct, gap, batch["cand_kind"], batch["cand_base"], batch["cands_mask"], measured)
+
+    def forward_with_aux(
+        self, batch: dict[str, Tensor], measured: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """学習用：候補ごとの数に加えて、相手2人の手の読み（B × 2 × 39）と候補ごとの結果（B × 候補数 × 13）を返す。"""
+        h, n_c = self.encode(batch)
+        out = h[:, -n_c:]
+        direct, gap = self.direct(out).squeeze(-1), self.gap(out).squeeze(-1)
+        s = compose(direct, gap, batch["cand_kind"], batch["cand_base"], batch["cands_mask"], measured)
+        # 各者トークンは先頭の局トークン（0）の直後に自分（1）・下家（2）・上家（3）の順で並ぶ。
+        return s, self.aux_opp(h[:, 2:4]), self.aux_outcome(out)
 
 
 def best(s: Tensor, tie: Tensor) -> Tensor:

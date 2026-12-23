@@ -22,8 +22,8 @@ import torch
 
 from riichienv import RiichiEnv, SanmaRule, zan_inputs_batch, zan_step_batch
 
+from . import aux_head, endval, luck, play
 from . import model as zm
-from . import play
 from .model import KINDS, ZanValueNet, collate
 
 # 判断の種類ごとの、抜き取りの率（設計書 5.3）。
@@ -41,6 +41,25 @@ SAMPLE_RATES: dict[str, float] = {
     "pocchi": 1.0,
     "all_last": 1.0,
 }
+
+# 手を替えた続き（設計書 5.6）の、手を替える率。
+ROLLIN_RATES: dict[str, float] = {
+    "discard_early": 0.002,
+    "discard_mid": 0.002,
+    "discard_late": 0.002,
+    "discard_attacked": 0.03,
+    "riichi": 0.03,
+    "call": 0.03,
+    "kan": 0.03,
+    "kita": 0.03,
+    "win": 0.03,
+    "win_all_last": 0.03,
+    "pocchi": 0.03,
+    "all_last": 0.03,
+}
+ROLLIN_STEP_RATE = 0.30  # 手を替えた続きの中で、手を替えた席の判断を抜き取る率
+ROLLIN_MAX_STEPS = 2  # 手を替えた続き1本につき、抜き取る判断の上限
+ROLLIN_UNIFORM_MIX = 0.10  # 替える候補を引く重みに混ぜる一様な重み
 
 # 入力のうち、学習のデータファイルに残すキー（そのまま `model.collate` に渡せる）。
 INPUT_KEYS = (
@@ -218,6 +237,21 @@ def select_candidates(
     return sorted(picked)
 
 
+def pick_rollin_candidate(
+    compare: list[int],
+    scores: list[float],
+    tie: list[int],
+    rng: random.Random,
+) -> int:
+    """手を替える候補を、比べる候補の中から数の順位に応じた重みで1つ引く（設計書 5.6）。"""
+    ordered = sorted(compare, key=lambda i: (-scores[i], tie[i]))
+    n = len(ordered)
+    geom = [0.5**r for r in range(n)]
+    g_sum = sum(geom)
+    weights = [(1.0 - ROLLIN_UNIFORM_MIX) * (w / g_sum) + ROLLIN_UNIFORM_MIX / n for w in geom]
+    return rng.choices(ordered, weights=weights, k=1)[0]
+
+
 def initial_round_end_value(env: RiichiEnv) -> list[float]:
     """初めの「局の終わりの値」（設計書 4.4）。
 
@@ -244,14 +278,20 @@ class PendingRecord:
     pid: int
     played: int
     bonus_before: int
+    score_before: int
+    log_start_idx: int
     n_cands: int
     inputs: dict
     compare: list[int]
+    opp: list[dict] = field(default_factory=list)
     values: dict[int, float] = field(default_factory=dict)
+    luck_vecs: dict[int, list[float]] = field(default_factory=dict)
+    outcomes: dict[int, dict] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         measured = [i in self.values for i in range(self.n_cands)]
         vals = [self.values.get(i, 0.0) for i in range(self.n_cands)]
+        lucks = [self.luck_vecs.get(i, luck.empty_luck()) for i in range(self.n_cands)]
         return {
             "game_id": self.game_id,
             "decision_no": self.decision_no,
@@ -261,6 +301,9 @@ class PendingRecord:
             "played": self.played,
             "measured": measured,
             "values": vals,
+            "luck": lucks,
+            "opp": self.opp,
+            "outcomes": self.outcomes,
             "inputs": self.inputs,
         }
 
@@ -278,11 +321,19 @@ class Branch:
     decision_no: int = 0  # 本線での半荘通しの判断の番号
     seat_decision_no: list[int] = field(default_factory=lambda: [0, 0, 0])  # 席ごとの、この局で何回目の判断か
     round_records: list[PendingRecord] = field(default_factory=list)  # 本線：いまの局で抜き取ったデータ
-    # 打ち直し専用：実測値を書き込む先のデータ、候補の番号、止める局の終わりの数、開始時の祝儀・飛び賞。
+    end_states: list[dict] = field(default_factory=list)  # 本線：半荘が続いた各局の終わりの記録（設計書 4.4）
+    # 打ち直し・手を替えた続き専用：実測値を書き込む先のデータ、候補の番号、止める局の終わりの数、開始時の祝儀・飛び賞。
     target_record: PendingRecord | None = None
     target_cand: int = -1
     stop_after_rounds: int = 0
     target_bonus_before: int = 0
+    target_score_before: int = 0
+    target_log_start: int = 0
+    # 手を替えた続き（設計書 5.6）専用。
+    is_rollin: bool = False
+    rollin_seat: int = -1
+    rollin_origin_decision: int = -1
+    rollin_sampled: int = 0
     done: bool = False
 
 
@@ -356,6 +407,10 @@ def _finish_round_for_main(
     end_val = end_value_fn(b.env)
     for rec in b.round_records:
         rec.values[rec.played] = float(bonus_now[rec.pid] - rec.bonus_before) + end_val[rec.pid]
+        rec.luck_vecs[rec.played] = luck.extract_round_luck(b.env, rec.pid, rec.log_start_idx)
+        rec.outcomes[rec.played] = aux_head.extract_outcome_target(
+            b.env, rec.pid, rec.score_before, rec.bonus_before, rec.log_start_idx
+        )
     b.round_records.clear()
 
 
@@ -363,12 +418,16 @@ def _finish_rollout(
     b: Branch,
     end_value_fn: Callable[[RiichiEnv], list[float]],
 ) -> None:
-    """打ち直しの局が終わったとき、実測値を書き込んで終了する。"""
+    """打ち直しの局が終わったとき、実測値・運の記録・結果の正解を書き込んで終了する。"""
     rec = b.target_record
     assert rec is not None
     bonus_now = _bonus(b.env)
     end_val = end_value_fn(b.env)
     rec.values[b.target_cand] = float(bonus_now[rec.pid] - b.target_bonus_before) + end_val[rec.pid]
+    rec.luck_vecs[b.target_cand] = luck.extract_round_luck(b.env, rec.pid, b.target_log_start)
+    rec.outcomes[b.target_cand] = aux_head.extract_outcome_target(
+        b.env, rec.pid, b.target_score_before, b.target_bonus_before, b.target_log_start
+    )
     b.done = True
 
 
@@ -401,11 +460,121 @@ def _decide_branch(
         actions[pid] = first
         if second is not None:
             b.pending[pid] = second
-        if b.is_main:
+        if b.is_main or (b.is_rollin and pid == b.rollin_seat):
             d_no = b.decision_no
             b.decision_no += 1
             chosen_info[pid] = (inp, scores, tie, c, d_no)
     return actions, chosen_info
+
+
+def _make_child_branch(
+    b: Branch,
+    actions: dict,
+    pid: int,
+    inp: dict,
+    alt_c: int,
+    rec: PendingRecord,
+    bonus_before_pid: int,
+    *,
+    is_rollin: bool = False,
+    origin_decision: int = -1,
+) -> tuple[Branch, dict]:
+    alt = Branch(
+        env=b.env.clone(),
+        game_id=b.game_id,
+        is_main=False,
+        obs=b.obs,
+        pending=dict(b.pending),
+        rounds_ended=b.rounds_ended,
+        seat_decision_no=list(b.seat_decision_no),
+        target_record=rec,
+        target_cand=alt_c,
+        stop_after_rounds=b.rounds_ended + 1,
+        target_bonus_before=bonus_before_pid,
+        target_score_before=rec.score_before,
+        target_log_start=rec.log_start_idx,
+        is_rollin=is_rollin,
+        rollin_seat=pid if is_rollin else -1,
+        rollin_origin_decision=origin_decision,
+    )
+    alt_actions = dict(actions)
+    _, first, second = inp["candidates"][alt_c]
+    alt_actions[pid] = first
+    if second is not None:
+        alt.pending[pid] = second
+    else:
+        alt.pending.pop(pid, None)
+    return alt, alt_actions
+
+
+def _maybe_spawn_rollin(
+    b: Branch,
+    actions: dict,
+    pid: int,
+    inp: dict,
+    scores: list[float],
+    tie: list[int],
+    played: int,
+    d_no: int,
+    dtype: str,
+    rollin_rates: dict[str, float],
+    train_seed: int,
+    iteration: int,
+    compare_cache: list[int] | None,
+    opp_cache: list[dict] | None,
+    bonus_before_pid: int,
+    score_before_pid: int,
+    log_start: int,
+    all_records: list[PendingRecord],
+) -> tuple[Branch, dict] | None:
+    """本線の手を替えた続き（設計書 5.6）を判定して、当たれば枝を1本返す。"""
+    r_rate = rollin_rates.get(dtype, 0.0)
+    if r_rate <= 0.0:
+        return None
+    top_cand = min(range(inp["n_cands"]), key=lambda i: (-scores[i], tie[i]))
+    if played != top_cand:
+        return None
+    if r_rate < 1.0 and _hash_u01("rollin", train_seed, iteration, b.game_id, d_no) >= r_rate:
+        return None
+    if compare_cache is None:
+        compare_cache = select_candidates(
+            inp,
+            scores,
+            tie,
+            played,
+            dtype,
+            random.Random(_hash_u64("rollin_cand", train_seed, iteration, b.game_id, d_no)),
+        )
+    alt_c = pick_rollin_candidate(
+        compare_cache,
+        scores,
+        tie,
+        random.Random(_hash_u64("rollin_pick", train_seed, iteration, b.game_id, d_no)),
+    )
+    if alt_c == played:
+        return None
+    opp = aux_head.extract_opp_targets(b.env, pid) if opp_cache is None else opp_cache
+    rec_r = PendingRecord(
+        game_id=b.game_id,
+        decision_no=d_no,
+        kind=dtype,
+        is_val=is_validation_game(b.game_id),
+        source="rollin_root",
+        pid=pid,
+        played=played,
+        bonus_before=bonus_before_pid,
+        score_before=score_before_pid,
+        log_start_idx=log_start,
+        n_cands=inp["n_cands"],
+        inputs={k: inp[k] for k in INPUT_KEYS},
+        compare=[played, alt_c],
+        opp=opp,
+    )
+    b.round_records.append(rec_r)
+    all_records.append(rec_r)
+    return _make_child_branch(
+        b, actions, pid, inp, alt_c, rec_r, bonus_before_pid, is_rollin=True, origin_decision=d_no
+    )
 
 
 def _spawn_rollouts(
@@ -413,65 +582,89 @@ def _spawn_rollouts(
     actions: dict,
     chosen_info: dict[int, tuple[dict, list[float], list[int], int, int]],
     rates: dict[str, float],
+    rollin_rates: dict[str, float],
     train_seed: int,
     iteration: int,
     all_records: list[PendingRecord],
 ) -> list[tuple[Branch, dict]]:
-    """本線の抜き取った判断ごとに、打ち直しの卓と初手の行動を作って返す。"""
+    """本線・手を替えた続きの抜き取った判断ごとに、打ち直しと手を替えた続きの卓を作って返す。"""
     bonus_before = _bonus(b.env)
+    scores_before = [int(x) for x in b.env.scores()]
+    log_start = len(b.env.mjai_log)
     out: list[tuple[Branch, dict]] = []
     for pid, (inp, scores, tie, played, d_no) in chosen_info.items():
         dtype = classify_decision(inp)
         if dtype is None:
             continue
-        rate = rates.get(dtype, 0.0)
-        if rate <= 0.0:
-            continue
-        if rate < 1.0 and _hash_u01("sample", train_seed, iteration, b.game_id, d_no) >= rate:
-            continue
-        rng = random.Random(_hash_u64("select", train_seed, iteration, b.game_id, d_no))
-        compare = select_candidates(inp, scores, tie, played, dtype, rng)
-        if len(compare) < 2:
-            continue
-        rec = PendingRecord(
-            game_id=b.game_id,
-            decision_no=d_no,
-            kind=dtype,
-            is_val=is_validation_game(b.game_id),
-            source="main",
-            pid=pid,
-            played=played,
-            bonus_before=bonus_before[pid],
-            n_cands=inp["n_cands"],
-            inputs={k: inp[k] for k in INPUT_KEYS},
-            compare=compare,
-        )
-        b.round_records.append(rec)
-        all_records.append(rec)
-        for alt_c in compare:
-            if alt_c == played:
-                continue
-            alt = Branch(
-                env=b.env.clone(),
-                game_id=b.game_id,
-                is_main=False,
-                obs=b.obs,
-                pending=dict(b.pending),
-                rounds_ended=b.rounds_ended,
-                seat_decision_no=list(b.seat_decision_no),
-                target_record=rec,
-                target_cand=alt_c,
-                stop_after_rounds=b.rounds_ended + 1,
-                target_bonus_before=bonus_before[pid],
+        opp_cache: list[dict] | None = None
+        if b.is_main:
+            rate = rates.get(dtype, 0.0)
+            hit = rate > 0.0 and (rate >= 1.0 or _hash_u01("sample", train_seed, iteration, b.game_id, d_no) < rate)
+            source = "main"
+            sel_seed = _hash_u64("select", train_seed, iteration, b.game_id, d_no)
+        else:
+            hit = (
+                b.is_rollin
+                and pid == b.rollin_seat
+                and b.rollin_sampled < ROLLIN_MAX_STEPS
+                and _hash_u01("rollin_step", train_seed, iteration, b.game_id, b.rollin_origin_decision, d_no)
+                < ROLLIN_STEP_RATE
             )
-            alt_actions = dict(actions)
-            _, first, second = inp["candidates"][alt_c]
-            alt_actions[pid] = first
-            if second is not None:
-                alt.pending[pid] = second
-            else:
-                alt.pending.pop(pid, None)
-            out.append((alt, alt_actions))
+            source = "rollin_step"
+            sel_seed = _hash_u64("rollin_sel", train_seed, iteration, b.game_id, b.rollin_origin_decision, d_no)
+
+        compare_cache: list[int] | None = None
+        if hit:
+            compare_cache = select_candidates(inp, scores, tie, played, dtype, random.Random(sel_seed))
+            if len(compare_cache) >= 2:
+                if b.is_rollin:
+                    b.rollin_sampled += 1
+                opp_cache = aux_head.extract_opp_targets(b.env, pid)
+                rec = PendingRecord(
+                    game_id=b.game_id,
+                    decision_no=d_no,
+                    kind=dtype,
+                    is_val=is_validation_game(b.game_id),
+                    source=source,
+                    pid=pid,
+                    played=played,
+                    bonus_before=bonus_before[pid],
+                    score_before=scores_before[pid],
+                    log_start_idx=log_start,
+                    n_cands=inp["n_cands"],
+                    inputs={k: inp[k] for k in INPUT_KEYS},
+                    compare=compare_cache,
+                    opp=opp_cache,
+                )
+                b.round_records.append(rec)
+                all_records.append(rec)
+                for alt_c in compare_cache:
+                    if alt_c != played:
+                        out.append(_make_child_branch(b, actions, pid, inp, alt_c, rec, bonus_before[pid]))
+
+        if b.is_main:
+            child = _maybe_spawn_rollin(
+                b,
+                actions,
+                pid,
+                inp,
+                scores,
+                tie,
+                played,
+                d_no,
+                dtype,
+                rollin_rates,
+                train_seed,
+                iteration,
+                compare_cache,
+                opp_cache,
+                bonus_before[pid],
+                scores_before[pid],
+                log_start,
+                all_records,
+            )
+            if child is not None:
+                out.append(child)
     return out
 
 
@@ -479,21 +672,31 @@ def _after_step_branch(
     b: Branch,
     obs: dict,
     end_value_fn: Callable[[RiichiEnv], list[float]],
+    all_end_states: list[dict],
 ) -> None:
     """1手進めた後の、局の終わりと半荘の終わりの処理。"""
     b.obs = obs
     ended = b.env.zan_rounds_ended()
     if b.env.done():
-        if b.is_main:
-            _finish_round_for_main(b, end_value_fn)
-        else:
+        _finish_round_for_main(b, end_value_fn)
+        if b.is_main and b.end_states:
+            final_chips = [int(x) for x in b.env.zan_chips()["total"]]
+            for st in b.end_states:
+                st["target"] = [float(final_chips[i] - st["chips_before"][i]) for i in range(3)]
+                all_end_states.append(st)
+            b.end_states.clear()
+        if not b.is_main:
             _finish_rollout(b, end_value_fn)
         b.done = True
     elif not b.is_main and ended >= b.stop_after_rounds:
+        _finish_round_for_main(b, end_value_fn)
         _finish_rollout(b, end_value_fn)
     elif ended > b.rounds_ended:
+        _finish_round_for_main(b, end_value_fn)
         if b.is_main:
-            _finish_round_for_main(b, end_value_fn)
+            st = endval.extract_end_state(b.env, b.obs if b.obs else b.env.get_observations())
+            st["game_id"] = b.game_id
+            b.end_states.append(st)
         b.rounds_ended = ended
         b.pending.clear()
         b.seat_decision_no = [0, 0, 0]
@@ -515,13 +718,16 @@ def collect_games(
     half: bool = True,
     random_rate: float = DEFAULT_RANDOM_RATE,
     sample_rates: dict[str, float] | None = None,
+    rollin_rates: dict[str, float] | None = None,
     end_value_fn: Callable[[RiichiEnv], list[float]] = initial_round_end_value,
 ) -> tuple[list[dict], dict]:
     """指定した半荘の並び（`game_ids`）を打ち、抜き取ったデータ（実測値つき）と集計を返す。"""
     rates = SAMPLE_RATES if sample_rates is None else sample_rates
+    r_rates = ROLLIN_RATES if rollin_rates is None else rollin_rates
     pending_games = list(game_ids)
     active: list[Branch] = []
     all_records: list[PendingRecord] = []
+    all_end_states: list[dict] = []
     rollouts_started = 0
 
     def refill() -> None:
@@ -541,9 +747,9 @@ def collect_games(
             actions, chosen_info = _decide_branch(b, inferred, random_rate)
             if not actions:
                 continue
-            if b.is_main and chosen_info:
+            if (b.is_main or b.is_rollin) and chosen_info:
                 for alt, alt_actions in _spawn_rollouts(
-                    b, actions, chosen_info, rates, train_seed, iteration, all_records
+                    b, actions, chosen_info, rates, r_rates, train_seed, iteration, all_records
                 ):
                     moving.append(alt)
                     actions_list.append(alt_actions)
@@ -553,7 +759,7 @@ def collect_games(
             actions_list.append(actions)
         if moving:
             for b, obs in zip(moving, zan_step_batch([b.env for b in moving], actions_list, workers)):
-                _after_step_branch(b, obs, end_value_fn)
+                _after_step_branch(b, obs, end_value_fn, all_end_states)
         active = [b for b in active if not b.done] + [b for b in spawned if not b.done]
         refill()
 
@@ -566,6 +772,7 @@ def collect_games(
         "records": len(records),
         "rollouts": rollouts_started,
         "by_kind": by_kind,
+        "end_states": all_end_states,
     }
 
 
@@ -574,12 +781,14 @@ def chunk_paths(out_dir: Path, chunk_idx: int) -> tuple[Path, Path]:
     return out_dir / f"{stem}.pt", out_dir / f"{stem}.done"
 
 
-def save_chunk(out_dir: Path, chunk_idx: int, records: list[dict], stats: dict) -> Path:
+def save_chunk(
+    out_dir: Path, chunk_idx: int, records: list[dict], stats: dict, end_states: list[dict] | None = None
+) -> Path:
     """塊のデータを一時ファイルに書いてから名前を替え、最後に終わった印を書く（設計書 6.2）。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     data_path, done_path = chunk_paths(out_dir, chunk_idx)
     tmp = data_path.with_suffix(".pt.tmp")
-    torch.save({"records": records, "stats": stats}, tmp)
+    torch.save({"records": records, "stats": stats, "end_states": end_states or []}, tmp)
     tmp.replace(data_path)
     done_tmp = done_path.with_suffix(".done.tmp")
     done_tmp.write_text("ok\n", encoding="utf-8")
@@ -599,6 +808,18 @@ def load_chunks(out_dir: Path) -> list[dict]:
     return records
 
 
+def load_chunk_end_states(out_dir: Path) -> list[dict]:
+    """終わった印のある塊の本線の局終了記録を、番号の順に全て読み込む。"""
+    states: list[dict] = []
+    if not out_dir.exists():
+        return states
+    for done_path in sorted(out_dir.glob("chunk_*.done")):
+        data_path = done_path.with_suffix(".pt")
+        payload = torch.load(data_path, map_location="cpu", weights_only=False)
+        states.extend(payload.get("end_states", []))
+    return states
+
+
 def collect_chunks(
     out_dir: Path,
     net: ZanValueNet,
@@ -615,6 +836,7 @@ def collect_chunks(
     half: bool = True,
     random_rate: float = DEFAULT_RANDOM_RATE,
     sample_rates: dict[str, float] | None = None,
+    rollin_rates: dict[str, float] | None = None,
     end_value_fn: Callable[[RiichiEnv], list[float]] = initial_round_end_value,
 ) -> dict:
     """反復1回分の半荘を塊ごとに集めて保存する。終わった印のある塊は飛ばし、続きから再開する（設計書 6.2）。"""
@@ -646,9 +868,11 @@ def collect_chunks(
             half=half,
             random_rate=random_rate,
             sample_rates=sample_rates,
+            rollin_rates=rollin_rates,
             end_value_fn=end_value_fn,
         )
-        save_chunk(out_dir, chunk_idx, records, stats)
+        end_states = stats.pop("end_states", [])
+        save_chunk(out_dir, chunk_idx, records, stats, end_states)
         total_records += stats["records"]
         total_rollouts += stats["rollouts"]
         completed += 1

@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from riichienv import ActionType, RiichiEnv, SanmaRule, zan_inputs_batch, zan_step_batch
-from riichienv.zan_ai import collect, fit, iterate, play
+from riichienv.zan_ai import collect, endval, fit, iterate, luck, play
 from riichienv.zan_ai import model as zm
 from riichienv.zan_ai.model import KINDS, ZanNet, ZanValueNet, adapt_state, best, collate, compose
 from riichienv.zan_ai.play import Decision, gae
@@ -771,3 +771,63 @@ def test_seat_draw_order_preserves_each_seats_draws_across_pon():
                 assert d_pon[:common] == d_pass[:common]
             return
     raise AssertionError("ポンできる場面が見つからなかった")
+
+
+def test_luck_adjustment_reduces_variance_by_cross_fit():
+    # 合成データで、偶数・奇数半荘の交差最小二乗が運の分を引いてぶれを減らすことを確かめる（設計書 5.7）。
+    rng = np.random.default_rng(0)
+    true_w = np.zeros(luck.LUCK_DIM, dtype=np.float64)
+    true_w[0], true_w[4] = 3.0, -2.0
+    recs = []
+    for gid in range(600):
+        x = rng.normal(0.0, 1.0, size=(3, luck.LUCK_DIM))
+        y = x @ true_w + rng.normal(0.0, 0.2, size=3)
+        recs.append(
+            {
+                "game_id": gid,
+                "kind": "discard_mid",
+                "measured": [True, True, True],
+                "values": y.tolist(),
+                "luck": x.tolist(),
+            }
+        )
+    adjusted, eff_r = luck.apply_luck_adjustment(recs)
+    assert len(adjusted) == len(recs)
+    assert eff_r > 0.8
+
+
+def test_rollin_endval_and_aux_work_end_to_end(tmp_path):
+    # 5〜8番目（手を替えた続き・局の終わりの値の学習と切り替え・運の引き算・補助出力）を通して確かめる。
+    cfg = iterate.IterConfig(
+        width=32,
+        layers=1,
+        heads=2,
+        ff=64,
+        seed=11,
+        workers=2,
+        max_active=64,
+        half=False,
+        chunk_size=2,
+        games_override=2,
+        endval_min_games=2,
+        batch_size=16,
+        eval_walls=1,
+        device="cpu",
+    )
+    runner = iterate.IterRunner(tmp_path, cfg)
+    rates = {k: 0.2 for k in collect.SAMPLE_RATES}
+    r_rates = {k: 0.25 for k in collect.ROLLIN_RATES}
+    row = runner.run_iteration(1, sample_rates=rates, rollin_rates=r_rates)
+    assert row["steps"] >= 1 and "luck_r" in row
+    recs = collect.load_chunks(tmp_path / "iter_000001" / "data")
+    assert any(r["source"] == "rollin_root" for r in recs)
+    assert all("luck" in r and "opp" in r and "outcomes" in r for r in recs)
+
+    # 局の終わりの値のネットは3席の和が常に0になり、1段目の学習・切り替えが動く。
+    states = torch.load(tmp_path / "iter_000001" / "end_states.pt", map_location="cpu", weights_only=False)
+    assert len(states) > 0
+    ev_net = endval.train_end_value_net([(3, states)], current_iter=4, device=torch.device("cpu"), seed=0)
+    preds = endval.predict_states(ev_net, states[:4], torch.device("cpu"))
+    assert np.allclose(preds.sum(axis=1), 0.0, atol=1e-4)
+    rate_mono = endval.monotonicity_violation_rate(ev_net, states[:8], torch.device("cpu"))
+    assert 0.0 <= rate_mono <= 1.0

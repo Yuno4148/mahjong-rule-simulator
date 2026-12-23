@@ -26,7 +26,7 @@ import torch
 
 from riichienv import SanmaRule, zan_step_batch
 
-from . import collect, fit, play, stats
+from . import aux_head, collect, endval, fit, luck, play, stats
 from .model import ZanValueNet, best, collate
 from .train import input_dims, pick_device
 
@@ -60,6 +60,9 @@ class IterConfig:
     lr_min: float = 0.00006
     warmup_share: float = 0.05
     max_grad_norm: float = 0.5
+
+    # --- 局の終わりの値の学習（設計書 4.4） ---
+    endval_min_games: int = 8192
 
     # --- 評価（前の版との打ち比べ。設計書 6章） ---
     eval_walls: int = 64
@@ -129,10 +132,11 @@ def train_one_iteration(
     cfg: IterConfig,
     r_prev: float = 0.0,
 ) -> dict:
-    """集めたデータで、版 t の重みから1周ぶん学ぶ（設計書 5.8）。"""
+    """集めたデータで、運の分を引いた実測値と補助出力を使って版 t の重みから1周ぶん学ぶ（設計書 5.7〜5.9）。"""
     k = fit.gain(iteration, r_prev)
-    train_recs = [r for r in records if not r["is_val"]]
-    val_recs = [r for r in records if r["is_val"]]
+    adjusted, eff_r = luck.apply_luck_adjustment(records)
+    train_recs = [r for r in adjusted if not r["is_val"]]
+    val_recs = [r for r in adjusted if r["is_val"]]
     frozen = ZanValueNet(dims, cfg.width, cfg.layers, cfg.heads, cfg.ff).to(device)
     frozen.load_state_dict(net.state_dict())
     frozen.eval()
@@ -140,6 +144,7 @@ def train_one_iteration(
     if not train_recs:
         return {
             "k": k,
+            "luck_r": eff_r,
             "steps": 0,
             "train_records": 0,
             "val_records": len(val_recs),
@@ -165,8 +170,10 @@ def train_one_iteration(
         with torch.no_grad():
             s_frozen = frozen(batch)
             teach = fit.teaching(s_frozen, vals, k)
-        s = net(batch, measured)
-        val = fit.loss(s, teach, measured, lams, k, batch["cand_kind"])
+        s, opp_pred, outcome_pred = net.forward_with_aux(batch, measured)
+        main_l = fit.loss(s, teach, measured, lams, k, batch["cand_kind"])
+        aux_l = aux_head.aux_loss(opp_pred, outcome_pred, mb, measured, batch["cand_kind"], device)
+        val = main_l + k * aux_l
         opt.zero_grad()
         val.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.max_grad_norm)
@@ -190,6 +197,7 @@ def train_one_iteration(
 
     return {
         "k": k,
+        "luck_r": eff_r,
         "steps": total_steps,
         "train_records": len(train_recs),
         "val_records": len(val_recs),
@@ -396,19 +404,59 @@ class IterRunner:
         _write_done(s4)
         self._cleanup_old_data(iteration)
 
-    def run_iteration(self, iteration: int, sample_rates: dict[str, float] | None = None) -> dict:
+    def _load_past_end_states(self, up_to_iter: int) -> list[tuple[int, list[dict]]]:
+        out: list[tuple[int, list[dict]]] = []
+        for t in range(1, up_to_iter):
+            p = self.run / f"iter_{t:06d}" / "end_states.pt"
+            if p.exists():
+                out.append((t, torch.load(p, map_location="cpu", weights_only=False)))
+        return out
+
+    def _prev_luck_r(self, iteration: int, switched_from_initial: bool) -> float:
+        if iteration <= 1 or switched_from_initial:
+            return 0.0
+        p = self.run / f"iter_{iteration - 1:06d}" / "stage3_train.json"
+        if not p.exists():
+            return 0.0
+        return float(json.loads(p.read_text(encoding="utf-8")).get("luck_r", 0.0))
+
+    def _run_stage1(
+        self, iteration: int, t_dir: Path, times: dict[str, float]
+    ) -> tuple[endval.EndValueNet | None, dict]:
+        endval_dir = self.run / "endval"
+        s1 = t_dir / "stage1_endval.done"
+        s1_meta = t_dir / "stage1_endval.json"
+        if not s1.exists():
+            a = time.perf_counter()
+            active_ev, ev_info = endval.step_endval_stage1(
+                endval_dir,
+                iteration,
+                self._load_past_end_states(iteration),
+                self.device,
+                min_games=self.cfg.endval_min_games,
+                seed=self.cfg.seed,
+            )
+            times["stage1_s"] = round(time.perf_counter() - a, 2)
+            _write_done(s1_meta, json.dumps(ev_info, ensure_ascii=False))
+            _write_done(s1)
+            return active_ev, ev_info
+        ev_info = json.loads(s1_meta.read_text(encoding="utf-8"))
+        return endval.load_endval_net(endval_dir, ev_info["active_endval"], self.device), ev_info
+
+    def run_iteration(
+        self,
+        iteration: int,
+        sample_rates: dict[str, float] | None = None,
+        rollin_rates: dict[str, float] | None = None,
+    ) -> dict:
         """反復 `iteration` の4段を実行する（終わった段は飛ばす）。"""
         t_dir = self.run / f"iter_{iteration:06d}"
         t_dir.mkdir(parents=True, exist_ok=True)
         data_dir = t_dir / "data"
         times: dict[str, float] = {}
 
-        # --- 1段目：局の終わりの値を決める（いまは初めの精算値） ---
-        s1 = t_dir / "stage1_endval.done"
-        if not s1.exists():
-            a = time.perf_counter()
-            _write_done(s1, "initial_settlement\n")
-            times["stage1_s"] = round(time.perf_counter() - a, 2)
+        # --- 1段目：局の終わりの値を決める（見張り・採点・切り替え・学習。設計書 4.4） ---
+        active_ev, ev_info = self._run_stage1(iteration, t_dir, times)
 
         # --- 2段目：版 t でデータを集める（塊ごとの再開つき） ---
         s2 = t_dir / "stage2_collect.done"
@@ -431,22 +479,28 @@ class IterRunner:
                 half=self.cfg.half,
                 random_rate=self.cfg.random_rate,
                 sample_rates=sample_rates,
+                rollin_rates=rollin_rates,
+                end_value_fn=endval.make_end_value_fn(active_ev, self.device),
             )
+            es_tmp = (t_dir / "end_states.pt").with_suffix(".pt.tmp")
+            torch.save(collect.load_chunk_end_states(data_dir), es_tmp)
+            es_tmp.replace(t_dir / "end_states.pt")
             times["stage2_s"] = round(time.perf_counter() - a, 2)
             _write_done(s2_meta, json.dumps(c_stats, ensure_ascii=False))
             _write_done(s2)
         else:
             c_stats = json.loads(s2_meta.read_text(encoding="utf-8"))
 
-        # --- 3段目：版 t の重みから学習する ---
+        # --- 3段目：版 t の重みから学習する（運の分の引き算＋補助出力） ---
         s3 = t_dir / "stage3_train.done"
         s3_meta = t_dir / "stage3_train.json"
         trained_path = t_dir / "trained.pt"
         if not s3.exists():
             a = time.perf_counter()
             net = self.load_version(iteration)
+            r_prev = self._prev_luck_r(iteration, bool(ev_info.get("switched_from_initial")))
             t_stats = train_one_iteration(
-                net, collect.load_chunks(data_dir), self.dims, self.device, iteration, self.cfg
+                net, collect.load_chunks(data_dir), self.dims, self.device, iteration, self.cfg, r_prev=r_prev
             )
             tmp = trained_path.with_suffix(".pt.tmp")
             torch.save(net.state_dict(), tmp)
@@ -458,7 +512,7 @@ class IterRunner:
             t_stats = json.loads(s3_meta.read_text(encoding="utf-8"))
 
         # --- 4段目：版 t+1 を保存し、前の版と打ち比べる ---
-        log_row = {"iteration": iteration, **c_stats, **t_stats, "times": times}
+        log_row = {"iteration": iteration, **ev_info, **c_stats, **t_stats, "times": times}
         self._run_stage4(iteration, t_dir, log_row, times)
         return log_row
 

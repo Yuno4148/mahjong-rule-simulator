@@ -8,6 +8,8 @@
 （`zan_inputs_batch`）。卓を進める処理も、進める卓の分をまとめて、本体の側で並列に行う（`zan_step_batch`）。
 選べる行動が1つしかなく、学習のデータにも残さない判断は、入力の計算も推論もせずに、その行動を渡す。
 推論の結果（選んだ候補・その対数確率・価値）は、まとめて1回で取り出す。
+推論は、入力のトークンの数が近い判断どうしをまとめて行う（1回の推論では、いちばん長い入力に合わせて、短い入力の後ろに
+値が0のトークンを足す。長さの近い判断どうしをまとめると、足す分が減り、計算が減る。判断ごとの答えは変わらない）。
 """
 
 from __future__ import annotations
@@ -144,6 +146,18 @@ def pick(logits: torch.Tensor, values: torch.Tensor, greedy: torch.Tensor) -> tu
     return chosen.tolist(), lp.tolist(), values.tolist()
 
 
+INFER_ROWS = 128  # 1回の推論にまとめる判断の数の目安。これより少ない組には、分けない（少ないと、かえって遅い）
+
+
+def _groups(idx: list[int], jobs) -> list[list[int]]:
+    """判断（`jobs` の番号）を、入力のトークンの数の順に並べ、近いものどうしの組に分ける。"""
+    # 局・各者・牌の種類・自分の手のトークンの数は、どの判断も同じ。違うのは、捨て牌・副露・候補の数。
+    order = sorted(idx, key=lambda j: jobs[j][2]["n_discards"] + jobs[j][2]["n_melds"] + jobs[j][2]["n_cands"])
+    n = max(1, len(order) // INFER_ROWS)
+    size = -(-len(order) // n)
+    return [order[i : i + size] for i in range(0, len(order), size)]
+
+
 def _infer(
     jobs, nets: list[ZanNet], dims: list[int], device: torch.device, meter: dict | None = None, half: bool = False
 ) -> dict:
@@ -154,7 +168,7 @@ def _infer(
     for j, (t, pid, _) in enumerate(jobs):
         by_net.setdefault(t.seats[pid], []).append(j)
     with torch.no_grad():
-        for net_id, idx in by_net.items():
+        for net_id, idx in ((net_id, group) for net_id, all_idx in by_net.items() for group in _groups(all_idx, jobs)):
             start = time.perf_counter()
             batch = collate([jobs[j][2] for j in idx], dims, device)
             _tick(meter, "collate", start, device)

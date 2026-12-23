@@ -177,6 +177,22 @@ def _play(record: bool, greedy: bool, n: int, seed: int = 777) -> tuple[list, di
     return [t.env.chips() for t in tables], meter
 
 
+def test_decisions_are_grouped_by_the_number_of_tokens_for_inference():
+    # 推論は、入力のトークンの数が近い判断どうしをまとめて行う。組は、決めた数（INFER_ROWS）より小さくしない。
+    def job(n: int) -> tuple:
+        return None, 0, {"n_discards": n, "n_melds": 0, "n_cands": 1}
+
+    jobs = [job(n) for n in (30, 5, 60, 1, 45, 12)]
+    assert play._groups(list(range(6)), jobs) == [[3, 1, 5, 0, 4, 2]]  # 少ないときは、1組（トークンの数の順）
+    many = [job(n % 97) for n in range(3 * play.INFER_ROWS + 10)]
+    groups = play._groups(list(range(len(many))), many)
+    assert len(groups) == 3 and sorted(j for g in groups for j in g) == list(range(len(many)))
+    assert all(len(g) >= play.INFER_ROWS for g in groups)
+    tops = [max(many[j][2]["n_discards"] for j in g) for g in groups]
+    lows = [min(many[j][2]["n_discards"] for j in g) for g in groups]
+    assert tops[0] <= lows[1] and tops[1] <= lows[2]  # 組の中は、トークンの数が近いものどうし
+
+
 def test_table_seeds_are_not_consecutive_numbers():
     # 本体は、半荘の種に局の通し番号を足して局ごとの山を作る。種が近い半荘は同じ山を使うので、種は続き番号にしない。
     seeds = [play.table_seed(0, i) for i in range(2000)] + [play.table_seed(1_000_000_000_000, i) for i in range(2000)]

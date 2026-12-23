@@ -218,6 +218,31 @@ def tokens_of(inp: dict) -> int:
     return FIXED_TOKENS + max(1, inp["n_discards"]) + max(1, inp["n_melds"]) + inp["n_cands"]
 
 
+def grouping_check(sample: Sample, net, dims, device, size: int = 512) -> dict:
+    """同じ判断を、「抜き取った並びのまま `size` 件ずつ」と「トークンの数の順に、対局の処理と同じ組に分けて」の2通りで
+    推論し、候補ごとの答え（対数確率）の差の最大値と、選ぶ候補（値の最も高い候補）が変わった判断の数を出す。"""
+    items = sample.items
+    idx = list(range(len(items)))
+
+    def run(groups: list[list[int]]) -> dict:
+        out = {}
+        with torch.no_grad():
+            for group in groups:
+                logits, _ = net(collate([items[i] for i in group], dims, device))
+                logp = torch.log_softmax(logits.float(), dim=-1).cpu()
+                for row, i in enumerate(group):
+                    out[i] = logp[row, : items[i]["n_cands"]]
+        return out
+
+    plain = run([idx[i : i + size] for i in range(0, len(idx), size)])
+    grouped = run(play._groups(idx, [(None, None, x) for x in items]))
+    return {
+        "decisions": len(idx),
+        "max_difference": max(float((plain[i] - grouped[i]).abs().max()) for i in idx) if idx else 0.0,
+        "choice_changed": sum(int(plain[i].argmax() != grouped[i].argmax()) for i in idx),
+    }
+
+
 def measure_batches(sample: Sample, net, dims, device, sizes: list[int], seconds: float) -> list[dict]:
     """1回の推論に載せる判断の数ごとの、推論の時間。抜き取った入力を、その数ずつまとめて推論する。
     入力を抜き取った並びのまままとめる場合と、トークンの数が近い入力どうしをまとめる場合（詰め物が減る）を測る。"""
@@ -363,6 +388,10 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(result["inputs_profile"], ensure_ascii=False), flush=True)
         write(args.out, result)
         print(json.dumps(row, ensure_ascii=False), flush=True)
+
+    result["grouping_check"] = grouping_check(sample, net, dims, device)
+    write(args.out, result)
+    print(json.dumps({"grouping_check": result["grouping_check"]}, ensure_ascii=False), flush=True)
 
     sizes = numbers(args.batches)
     result["batches"] = measure_batches(sample, net, dims, device, sizes, args.batch_seconds)

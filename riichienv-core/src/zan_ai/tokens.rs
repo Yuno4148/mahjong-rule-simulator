@@ -967,7 +967,7 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
     }
     let attacked = attackers.iter().any(|&a| a);
     let safest_discard = if attacked {
-        let gen = [
+        let genbutsu = [
             danger::genbutsu_of(obs, 0),
             danger::genbutsu_of(obs, 1),
             danger::genbutsu_of(obs, 2),
@@ -982,7 +982,7 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
                     .filter(|&s| {
                         s != me
                             && (obs.riichi_declared[s] || !obs.open_hands[s].is_empty())
-                            && (k >= TILE_MAX || !gen[s][k])
+                            && (k >= TILE_MAX || !genbutsu[s][k])
                     })
                     .count();
                 let max_danger: u32 = (0..3)

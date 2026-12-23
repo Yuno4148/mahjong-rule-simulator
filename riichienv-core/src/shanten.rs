@@ -183,16 +183,34 @@ fn hash_zipai(tiles: &[u8]) -> usize {
     h
 }
 
+/// 色 `suit`（0：萬子、1：筒子、2：索子、3：字牌）の表引きの番号。その色の合計は14枚以下、各種類は4枚以下。
+#[inline]
+pub(crate) fn suit_key(tiles: &[u8; TILE_MAX], suit: usize) -> usize {
+    match suit {
+        0 => SHUPAI_KEYS[hash_shupai(&tiles[0..9])] as usize,
+        1 => SHUPAI_KEYS[hash_shupai(&tiles[9..18])] as usize,
+        2 => SHUPAI_KEYS[hash_shupai(&tiles[18..27])] as usize,
+        _ => ZIPAI_KEYS[hash_zipai(&tiles[27..34])] as usize,
+    }
+}
+
+/// 4色の表引きの番号から、通常形（`len_div3` 面子1雀頭）の向聴数を出す（アガリの形は -1）。
+#[inline]
+pub(crate) fn combine_normal(keys: &[usize; 4], len_div3: u8) -> i8 {
+    let m = (len_div3 as usize).min(4);
+    let k1 = KEYS1[keys[0] * 126 + keys[1]] as usize;
+    let k2 = KEYS2[k1 * 126 + keys[2]] as usize;
+    (KEYS3[(k2 * 55 + keys[3]) * 5 + m] as i8) - 1
+}
+
 pub(crate) fn calc_normal(tiles: &[u8; TILE_MAX], len_div3: u8) -> i8 {
-    let m = len_div3 as usize;
-    let k0_m = SHUPAI_KEYS[hash_shupai(&tiles[0..9])] as usize;
-    let k0_p = SHUPAI_KEYS[hash_shupai(&tiles[9..18])] as usize;
-    let k1 = KEYS1[k0_m * 126 + k0_p] as usize;
-    let k0_s = SHUPAI_KEYS[hash_shupai(&tiles[18..27])] as usize;
-    let k2 = KEYS2[k1 * 126 + k0_s] as usize;
-    let k0_z = ZIPAI_KEYS[hash_zipai(&tiles[27..34])] as usize;
-    let replacement = KEYS3[(k2 * 55 + k0_z) * 5 + m];
-    (replacement as i8) - 1
+    let keys = [
+        suit_key(tiles, 0),
+        suit_key(tiles, 1),
+        suit_key(tiles, 2),
+        suit_key(tiles, 3),
+    ];
+    combine_normal(&keys, len_div3)
 }
 
 pub(crate) fn calc_chitoi(tiles: &[u8; TILE_MAX]) -> i8 {

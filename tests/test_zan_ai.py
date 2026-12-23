@@ -258,8 +258,9 @@ def test_collate_writes_every_decision_at_its_own_place():
         assert (batch["cand_kind"][i, n:] == -1).all() and (batch["cand_base"][i, n:] == -1).all()
 
 
-def test_fast_good_shape_tenpai_rate_matches_reference():
-    # 速くした好形テンパイ率の計算が、確かめ用の計算と同じ値になることを、対局の判断で確かめる。
+def test_fast_hand_evaluation_matches_reference():
+    # 4色の表引き番号を使い回してまとめて出す手の値（向聴数・受け入れ・待ち・好形・好形テンパイ率）が、
+    # 確かめ用の元の計算とすべて同じ値になることを、対局の判断で確かめる。
     rule = play.make_rule("zan")
     dims = input_dims(rule)
     tables = [play.new_table(rule, "3p-red-half", play.table_seed(7, i), [0, 0, 0], False, False) for i in range(4)]
@@ -272,7 +273,7 @@ def test_fast_good_shape_tenpai_rate_matches_reference():
             checked += got["good_rate_checked"]
             mismatch += got["good_rate_mismatch"]
         play._advance(tables, play._infer(jobs, [net], dims, torch.device("cpu")), 2)
-    assert checked > 20
+    assert checked > 500
     assert mismatch == 0
 
 

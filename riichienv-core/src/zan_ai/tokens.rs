@@ -437,39 +437,36 @@ fn hand_values_body(
     let me = obs.player_id as usize;
     let rule = &st.sanma;
     let mut t = Vec::new();
-    let sh = timed(profile::HV_SHANTEN, || hand::shanten(hand_tiles));
-    t.push((sh as f32 + 1.0) / 7.0);
-    let uk = timed(profile::HV_UKEIRE, || hand::ukeire(hand_tiles));
+    let ev = hand::evaluate(hand_tiles, melds, rule, n, &obs.discards[me]);
+    if profile::checking() {
+        profile::checked(hand::matches_reference(
+            &ev,
+            hand_tiles,
+            melds,
+            rule,
+            n,
+            &obs.discards[me],
+        ));
+    }
+    t.push((ev.shanten as f32 + 1.0) / 7.0);
     let mut mask = [0f32; KINDS];
-    for &k in &uk {
+    for &k in &ev.ukeire {
         mask[k as usize] = 1.0;
     }
     t.extend(mask);
-    t.push(uk.iter().map(|&k| n[k as usize] as f32).sum::<f32>() / 40.0);
-    let waits = timed(profile::HV_WAITS, || hand::waits(hand_tiles, melds, rule));
-    flag(&mut t, !waits.is_empty());
+    t.push(ev.ukeire.iter().map(|&k| n[k as usize] as f32).sum::<f32>() / 40.0);
+    flag(&mut t, !ev.waits.is_empty());
     let mut wmask = [0f32; KINDS];
-    for &w in &waits {
+    for &w in &ev.waits {
         wmask[w as usize] = 1.0;
     }
     t.extend(wmask);
-    let (furiten, good) = timed(profile::HV_SHAPE, || {
-        (
-            hand::furiten(&waits, &obs.discards[me]),
-            hand::is_good_shape(hand_tiles, melds, &waits),
-        )
-    });
-    flag(&mut t, furiten);
-    flag(&mut t, good);
-    let rate = timed(profile::HV_GOOD_RATE, || {
-        hand::good_tenpai_rate(hand_tiles, melds, rule, n)
-    });
-    if profile::checking() {
-        profile::checked(rate == hand::good_tenpai_rate_reference(hand_tiles, melds, rule, n));
-    }
-    t.push(rate.unwrap_or(0.0));
-    flag(&mut t, rate.is_some());
-    t.push(hand::flowers_in_hand(hand_tiles) as f32 / 4.0);
+    flag(&mut t, ev.furiten);
+    flag(&mut t, ev.good_shape);
+    t.push(ev.good_tenpai_rate.unwrap_or(0.0));
+    flag(&mut t, ev.good_tenpai_rate.is_some());
+    t.push(ev.flowers as f32 / 4.0);
+    let waits = ev.waits;
     // 待ちの牌ごとの値：3つのリーチの場合 × （ツモ・ロンのアガリ、翻数、点数、役満）、裏ドラの見込み、相手ごとの飛び。
     let menzen = melds.iter().all(|m| m.meld_type == MeldType::Ankan);
     let can_riichi_cases = !obs.riichi_declared[me] && menzen;

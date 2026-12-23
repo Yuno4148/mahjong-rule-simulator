@@ -196,6 +196,38 @@ def test_decisions_are_grouped_by_the_number_of_tokens_for_inference():
     assert len(play._groups(list(range(len(lots))), lots)) == play.INFER_GROUPS
 
 
+def test_grouping_decisions_for_inference_does_not_change_outputs():
+    # 同じ判断の並びを「まとめずに1回で推論」した場合と「トークンの数の順に組に分けて推論」した場合で、出力が一致する。
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", play.table_seed(11, i), [0, 0, 0], False, False) for i in range(4)]
+    net, items = _net(dims), []
+    for _ in range(40):
+        jobs = play._gather(tables, 2)
+        items += [inp for _, _, inp in jobs]
+        play._advance(tables, play._infer(jobs, [net], dims, torch.device("cpu")), 2)
+    assert len(items) >= 32
+    idx = list(range(len(items)))
+    groups = play._groups(idx, [(None, None, x) for x in items], most=4, rows=8)
+    assert len(groups) >= 2
+
+    def run(chunks: list[list[int]]) -> dict[int, torch.Tensor]:
+        out = {}
+        with torch.no_grad():
+            for group in chunks:
+                logits, _ = net(collate([items[i] for i in group], dims, torch.device("cpu")))
+                logp = torch.log_softmax(logits.float(), dim=-1)
+                for row, i in enumerate(group):
+                    out[i] = logp[row, : items[i]["n_cands"]]
+        return out
+
+    plain = run([idx])
+    grouped = run(groups)
+    for i in idx:
+        assert torch.allclose(plain[i], grouped[i], atol=1e-5)
+        assert int(plain[i].argmax()) == int(grouped[i].argmax())
+
+
 def test_collate_writes_every_decision_at_its_own_place():
     # 入力をまとめる処理（全件のデータをつなげて1回で書き込む）が、判断を1件ずつ書き込んだ場合と同じ結果になる。
     rule = play.make_rule("zan")
@@ -226,25 +258,22 @@ def test_collate_writes_every_decision_at_its_own_place():
         assert (batch["cand_kind"][i, n:] == -1).all() and (batch["cand_base"][i, n:] == -1).all()
 
 
-def test_hand_values_are_reused_between_candidates_that_leave_the_same_hand():
-    # 同じ牌を2枚持っているときの打牌や、リーチして打牌は、後の手が同じになる。その手の値は1回だけ計算して使い回す。
-    # 使い回した値が、その候補の手で計算し直した値と同じことを、対局の判断で確かめる。
+def test_fast_good_shape_tenpai_rate_matches_reference():
+    # 速くした好形テンパイ率の計算が、確かめ用の計算と同じ値になることを、対局の判断で確かめる。
     rule = play.make_rule("zan")
     dims = input_dims(rule)
     tables = [play.new_table(rule, "3p-red-half", play.table_seed(7, i), [0, 0, 0], False, False) for i in range(4)]
     net = _net(dims)
-    counts = {"hand_values": 0, "hand_values_reused": 0, "hand_values_reuse_mismatch": 0, "good_rate_mismatch": 0}
-    for _ in range(200):
+    checked = mismatch = 0
+    for _ in range(120):
         jobs = play._gather(tables, 2)
         for t, pid, _ in jobs:
             got = t.env.zan_inputs_profile(t.obs[pid], True)
-            for key in counts:
-                counts[key] += got[key]
+            checked += got["good_rate_checked"]
+            mismatch += got["good_rate_mismatch"]
         play._advance(tables, play._infer(jobs, [net], dims, torch.device("cpu")), 2)
-    assert counts["hand_values"] > 1000
-    assert counts["hand_values_reused"] > 100
-    assert counts["hand_values_reuse_mismatch"] == 0
-    assert counts["good_rate_mismatch"] == 0
+    assert checked > 20
+    assert mismatch == 0
 
 
 def test_table_seeds_are_not_consecutive_numbers():

@@ -1102,9 +1102,7 @@ class RiichiEnv:
         """ZAN games only: the AI input tokens for an observation (docs/sanma_zan_ai_design.md)."""
     def zan_inputs_profile(self, obs: Observation3P, check: bool = False) -> dict[str, float]:
         """ZAN games only: seconds `zan_inputs` spends in each part for this observation (and `total`).
-        With `check`, also the counts of the comparisons between the fast and the plain calculations:
-        `good_rate_checked`, `good_rate_mismatch`, `hand_values`, `hand_values_reused`,
-        `hand_values_reuse_mismatch`."""
+        With `check`, also `good_rate_checked` and `good_rate_mismatch` (fast and reference calculation compared)."""
     @property
     def game_mode(self) -> int: ...
     @property

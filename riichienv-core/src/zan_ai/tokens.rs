@@ -412,31 +412,7 @@ fn kind_tokens(obs: &Observation3P, danger_now: &[[Combos; TILE_MAX]; 3]) -> Vec
     t
 }
 
-/// 1つの観測の入力を作る間の、手の値の使い回し（手と副露の印 → 手の値）。
-///
-/// 打牌の候補は、手の牌1枚につき1つある。同じ牌を2枚持っていれば、どちらを切っても後の手は同じになる。リーチして
-/// 打牌・オープンリーチして打牌も、同じ牌を切るだけの候補と、後の手が同じになる。同じ手の値は、1回だけ計算する。
-type Reuse = Vec<(Vec<u8>, Vec<f32>)>;
-
-/// 手と副露の印。手の値が同じになる手と副露は、同じ印になる。
-///
-/// 手の値は、手の牌の番号そのものには依らず、牌の種類と、赤の牌かどうかだけで決まる（向聴数・受け入れ・待ち・
-/// 好形テンパイ率・裏ドラの見込みは、牌の種類ごとの枚数から計算する。打点は、それに赤の牌の枚数を加えて計算する）。
-/// 副露は、副露の種類と、その牌の種類・赤の牌かどうかだけで決まる。
-fn hand_key(hand_tiles: &[u8], melds: &[Meld], rule: &crate::rule_3p::SanmaRule) -> Vec<u8> {
-    // 牌の種類（華牌は 34）× 2 ＋ 赤の牌か。69 以下。
-    let class = |t: u8| (t / 4) * 2 + u8::from(crate::rule_3p::is_red(t, rule.red_fives));
-    let mut key: Vec<u8> = hand_tiles.iter().map(|&t| class(t)).collect();
-    key.sort_unstable();
-    for m in melds {
-        key.push(u8::MAX); // 副露の区切り
-        key.push(m.meld_type as u8);
-        key.extend(m.tiles.iter().map(|&t| class(t)));
-    }
-    key
-}
-
-/// 手の値（自分の手のトークンと、候補のトークンに入れる。docs 3.6・3.9）。同じ手の値は、`reuse` から取る。
+/// 手の値（自分の手のトークンと、候補のトークンに入れる。docs 3.6・3.9）。
 fn hand_values(
     st: &GameState3P,
     obs: &Observation3P,
@@ -444,24 +420,10 @@ fn hand_values(
     melds: &[Meld],
     n: &[u8; KINDS],
     total: u32,
-    reuse: &mut Reuse,
 ) -> Vec<f32> {
-    let key = hand_key(hand_tiles, melds, &st.sanma);
-    profile::count(profile::HAND_VALUES);
-    if let Some((_, values)) = reuse.iter().find(|(k, _)| *k == key) {
-        profile::count(profile::HAND_VALUES_REUSED);
-        // 確かめ：使い回す値が、この手で計算し直した値と同じか。
-        if profile::checking() && hand_values_body(st, obs, hand_tiles, melds, n, total) != *values
-        {
-            profile::count(profile::HAND_VALUES_REUSE_MISMATCH);
-        }
-        return values.clone();
-    }
-    let values = timed(profile::HV_TOTAL, || {
+    timed(profile::HV_TOTAL, || {
         hand_values_body(st, obs, hand_tiles, melds, n, total)
-    });
-    reuse.push((key, values.clone()));
-    values
+    })
 }
 
 fn hand_values_body(
@@ -503,10 +465,7 @@ fn hand_values_body(
         hand::good_tenpai_rate(hand_tiles, melds, rule, n)
     });
     if profile::checking() {
-        profile::count(profile::GOOD_RATE_CHECKED);
-        if rate != hand::good_tenpai_rate_reference(hand_tiles, melds, rule, n) {
-            profile::count(profile::GOOD_RATE_MISMATCH);
-        }
+        profile::checked(rate == hand::good_tenpai_rate_reference(hand_tiles, melds, rule, n));
     }
     t.push(rate.unwrap_or(0.0));
     flag(&mut t, rate.is_some());
@@ -583,7 +542,6 @@ fn hand_token(
     total: u32,
     legal: &[Action],
     scene: usize,
-    reuse: &mut Reuse,
 ) -> Vec<f32> {
     let me = obs.player_id as usize;
     let tiles: Vec<u8> = obs.hands[me].iter().map(|&x| x as u8).collect();
@@ -652,7 +610,7 @@ fn hand_token(
         {
             h.remove(i);
         }
-        t.extend(hand_values(st, obs, &h, &obs.melds[me], n, total, reuse));
+        t.extend(hand_values(st, obs, &h, &obs.melds[me], n, total));
     }
     t
 }
@@ -746,7 +704,6 @@ fn cand_token(
     n: &[u8; KINDS],
     total: u32,
     danger_now: &[[Combos; TILE_MAX]; 3],
-    reuse: &mut Reuse,
 ) -> (Vec<f32>, CandOrder) {
     let mut order = CandOrder::default();
     let me = obs.player_id as usize;
@@ -812,7 +769,7 @@ fn cand_token(
     };
     match &after {
         Some(h) => {
-            let hv = hand_values(st, obs, h, &after_melds, n, total, reuse);
+            let hv = hand_values(st, obs, h, &after_melds, n, total);
             // 手の値の並び（hand_values_body）：先頭が（向聴数 + 1）÷ 7、受け入れの印（KINDS 個）の次が、受け入れの枚数 ÷ 40。
             order.shanten = hv[0] * 7.0 - 1.0;
             order.ukeire = hv[1 + KINDS];
@@ -929,14 +886,10 @@ fn cand_base(candidates: &[Candidate]) -> Vec<i16> {
         .collect()
 }
 
-/// 候補ごとの、同点のときの順位（docs 4.3。0 が最も上）。上から順に、次のとおり。どれも、最後は候補の並びの順。
-///
-/// 1. アガリの行動（白ポッチのアガリ牌どうしは、祝儀の多いもの、点数の高いもの）
-/// 2. 華牌を抜く
-/// 3. 打牌（向聴数が小さいもの、受け入れの枚数が多いもの、リーチ・オープンリーチが付かないもの）
-/// 4. 見送り・終える
-/// 5. ポンして打牌（向聴数が小さいもの、受け入れの枚数が多いもの）
-/// 6. そのほか
+/// 候補ごとの、同点のときの順位（docs 4.3。0 が最も上）。
+/// 1. アガリの行動（白ポッチのアガリ牌どうしは、祝儀の多いもの、点数の高いもの）、2. 華牌を抜く、3. 打牌（向聴数が小さい
+/// もの、受け入れの枚数が多いもの、リーチ・オープンリーチが付かないもの）、4. 見送り・終える、5. ポンして打牌（向聴数が
+/// 小さいもの、受け入れの枚数が多いもの）、6. そのほか。どれも、最後は候補の並びの順。
 fn cand_tie(candidates: &[Candidate], orders: &[CandOrder]) -> Vec<u16> {
     let key = |i: usize| -> (u8, [f32; 4]) {
         let (c, o) = (&candidates[i], &orders[i]);
@@ -981,16 +934,13 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
     let (discards, n_discards) = timed(profile::DISCARDS_MELDS, || discard_tokens(obs));
     let (melds, n_melds) = timed(profile::DISCARDS_MELDS, || meld_tokens(obs));
     let kinds = timed(profile::KIND_TOKENS, || kind_tokens(obs, &danger_now));
-    let mut reuse = Reuse::new();
-    let hand = timed(profile::HAND, || {
-        hand_token(st, obs, &n, total, legal, sc, &mut reuse)
-    });
+    let hand = timed(profile::HAND, || hand_token(st, obs, &n, total, legal, sc));
     let candidates = timed(profile::CANDIDATES, || candidates(st, obs, legal));
     let mut cands = Vec::new();
     let mut orders = Vec::with_capacity(candidates.len());
     timed(profile::CAND_TOKENS, || {
         for c in &candidates {
-            let (token, order) = cand_token(st, obs, c, &n, total, &danger_now, &mut reuse);
+            let (token, order) = cand_token(st, obs, c, &n, total, &danger_now);
             cands.extend(token);
             orders.push(order);
         }

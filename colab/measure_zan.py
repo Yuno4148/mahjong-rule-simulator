@@ -64,6 +64,14 @@ INPUT_PARTS = {
     "hv_ura_tobi_ippatsu": "手の値：裏ドラの見込み・飛び・一発",
 }
 PROFILE_EVERY = 4  # 入力の計算の中身は、判断の4件に1件で測る
+# 入力の計算の確かめで数えるもの（本体の `zan_ai::profile::COUNTS` と同じ）。
+CHECK_COUNTS = {
+    "good_rate_checked": "好形テンパイ率：速くした計算を、確かめ用の計算と比べた数",
+    "good_rate_mismatch": "好形テンパイ率：食い違った数",
+    "hand_values": "手の値：求めた数",
+    "hand_values_reused": "手の値：同じ手の結果を使い回した数",
+    "hand_values_reuse_mismatch": "手の値：使い回した値が、計算し直した値と食い違った数",
+}
 FIXED_TOKENS = 40  # 局1・各者3・牌の種類35・自分の手1
 
 
@@ -144,10 +152,10 @@ def measure_play(
                 for k, v in t.env.zan_inputs_profile(t.obs[pid]).items():
                     parts[k] = parts.get(k, 0.0) + v
                 parts["decisions"] = parts.get("decisions", 0) + 1
-                # 速くした好形テンパイ率が、確かめ用の計算と同じ値かを、同じ局面で比べる。
+                # 速くした計算（好形テンパイ率、同じ手の値の使い回し）が、もとの計算と同じ値かを、同じ局面で比べる。
                 # 時間は、上の1回目の分だけを使う。
                 both = t.env.zan_inputs_profile(t.obs[pid], True)
-                for key in ("good_rate_checked", "good_rate_mismatch"):
+                for key in CHECK_COUNTS:
                     parts[key] = parts.get(key, 0) + both[key]
             start += now() - pause
             cpu_start += time.process_time() - cpu_pause
@@ -383,13 +391,13 @@ def main(argv: list[str] | None = None) -> None:
         result["play"].append(row)
         if i == 0 and parts.get("decisions"):
             n_parts = parts.pop("decisions")
-            checked, mismatch = parts.pop("good_rate_checked", 0), parts.pop("good_rate_mismatch", 0)
+            counts = {key: parts.pop(key, 0) for key in CHECK_COUNTS}
             total = parts.get("total") or 1.0
             result["inputs_profile"] = {
                 "names": INPUT_PARTS,
                 "decisions": n_parts,
-                "good_rate_checked": checked,
-                "good_rate_mismatch": mismatch,
+                "check_names": CHECK_COUNTS,
+                **counts,
                 "ms_per_decision": per_decision(parts, n_parts),
                 "share_of_total": {k: round(v / total, 4) for k, v in parts.items()},
             }

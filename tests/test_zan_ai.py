@@ -226,6 +226,27 @@ def test_collate_writes_every_decision_at_its_own_place():
         assert (batch["cand_kind"][i, n:] == -1).all() and (batch["cand_base"][i, n:] == -1).all()
 
 
+def test_hand_values_are_reused_between_candidates_that_leave_the_same_hand():
+    # 同じ牌を2枚持っているときの打牌や、リーチして打牌は、後の手が同じになる。その手の値は1回だけ計算して使い回す。
+    # 使い回した値が、その候補の手で計算し直した値と同じことを、対局の判断で確かめる。
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", play.table_seed(7, i), [0, 0, 0], False, False) for i in range(4)]
+    net = _net(dims)
+    counts = {"hand_values": 0, "hand_values_reused": 0, "hand_values_reuse_mismatch": 0, "good_rate_mismatch": 0}
+    for _ in range(200):
+        jobs = play._gather(tables, 2)
+        for t, pid, _ in jobs:
+            got = t.env.zan_inputs_profile(t.obs[pid], True)
+            for key in counts:
+                counts[key] += got[key]
+        play._advance(tables, play._infer(jobs, [net], dims, torch.device("cpu")), 2)
+    assert counts["hand_values"] > 1000
+    assert counts["hand_values_reused"] > 100
+    assert counts["hand_values_reuse_mismatch"] == 0
+    assert counts["good_rate_mismatch"] == 0
+
+
 def test_table_seeds_are_not_consecutive_numbers():
     # 本体は、半荘の種に局の通し番号を足して局ごとの山を作る。種が近い半荘は同じ山を使うので、種は続き番号にしない。
     seeds = [play.table_seed(0, i) for i in range(2000)] + [play.table_seed(1_000_000_000_000, i) for i in range(2000)]

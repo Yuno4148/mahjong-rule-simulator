@@ -133,6 +133,10 @@ pub struct ZanRound {
     pub rounds_started: u32,
     /// 半荘で結果（アガリ・流局・飛び）が決まった局の数。オーラスの「続ける・終える」を選ぶ手前で増える。
     pub rounds_ended: u32,
+    /// ツモを席ごとの並びから引くか（docs/sanma_zan_ai_design.md 5.5。既定は偽＝山の順に引く）。
+    pub seat_draw_order: bool,
+    /// 席ごとのツモの並び（山の位置の順：(牌, 割り当てた席または端の8枚なら None)）。
+    pub seat_queue: Vec<(u8, Option<u8>)>,
 }
 
 impl ZanRound {
@@ -158,6 +162,7 @@ impl ZanRound {
         self.ura_shown.clear();
         self.renchan = false;
         self.pending_pass = None;
+        self.seat_queue.clear();
     }
 }
 
@@ -885,8 +890,22 @@ impl GameState3P {
         if self.wall.drawable_count == 0 {
             return self.zan_exhaustive_draw();
         }
-        let Some(t) = self.wall.tiles.pop() else {
-            return self.zan_stop("山に牌がない".into());
+        let t = if self.zan.seat_draw_order {
+            if self.zan.seat_queue.is_empty() {
+                return self.zan_stop("山に牌がない".into());
+            }
+            let pos = self
+                .zan
+                .seat_queue
+                .iter()
+                .position(|&(_, owner)| owner == Some(pid))
+                .unwrap_or(0);
+            self.zan.seat_queue.remove(pos).0
+        } else {
+            let Some(t) = self.wall.tiles.pop() else {
+                return self.zan_stop("山に牌がない".into());
+            };
+            t
         };
         self.wall.drawable_count -= 1;
         self.current_player = pid;
@@ -1994,6 +2013,17 @@ impl GameState3P {
             p.hand.sort();
         }
         self.wall.drawable_count = (self.wall.tiles.len() as u8) - self.wall.dead_wall_size();
+        self.zan.seat_queue.clear();
+        if self.zan.seat_draw_order {
+            let dead = self.wall.dead_wall_size() as usize;
+            let live_count = self.wall.tiles.len().saturating_sub(dead);
+            let split_count = live_count.saturating_sub(8);
+            for i in 0..live_count {
+                let tile = self.wall.tiles.pop().expect("wall has live tiles");
+                let owner = (i < split_count).then_some(((oya as usize + i) % NP) as u8);
+                self.zan.seat_queue.push((tile, owner));
+            }
+        }
         if !self.skip_mjai_logging {
             let tehais: Vec<Vec<String>> = self
                 .players

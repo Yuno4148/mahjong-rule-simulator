@@ -293,6 +293,7 @@ def _bonus(env: RiichiEnv) -> list[int]:
 
 def _new_main(rule: SanmaRule, mode: str, train_seed: int, game_id: int) -> Branch:
     env = RiichiEnv(game_mode=mode, seed=play.table_seed(train_seed, game_id), rule=rule)
+    env.set_zan_seat_draw_order(True)
     b = Branch(env=env, game_id=game_id, is_main=True)
     b.obs = env.reset()
     b.rounds_ended = env.zan_rounds_ended()

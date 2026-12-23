@@ -207,7 +207,12 @@ impl GameState3P {
     pub fn reset(&mut self) {
         if self.is_zan() {
             // ザンルール：半荘の状態（チップ、アガリの記録、順位、起親）と、最後のエラーも新しくする。
-            self.zan = ZanRound::default();
+            // 席ごとのツモの並びの設定だけは、reset 後も引き継ぐ。
+            let seat_draw_order = self.zan.seat_draw_order;
+            self.zan = ZanRound {
+                seat_draw_order,
+                ..ZanRound::default()
+            };
             self.last_error = None;
         }
         self.mjai_log = Vec::new();

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from riichienv import SanmaRule, zan_inputs_batch, zan_step_batch
+from riichienv import ActionType, RiichiEnv, SanmaRule, zan_inputs_batch, zan_step_batch
 from riichienv.zan_ai import collect, fit, iterate, play
 from riichienv.zan_ai import model as zm
 from riichienv.zan_ai.model import KINDS, ZanNet, ZanValueNet, adapt_state, best, collate, compose
@@ -697,3 +697,77 @@ def test_iteration_runs_all_four_stages_and_resumes(tmp_path):
     assert runner.next_iteration() == 1
     runner.run_iteration(1, sample_rates=rates)
     assert runner.next_iteration() == 2
+
+
+def _step_plain(env: RiichiEnv, obs: dict) -> dict:
+    acts = {}
+    for pid, o in obs.items():
+        la = o.legal_actions()
+        if la:
+            acts[pid] = next((a for a in la if a.action_type in (ActionType.PASS, ActionType.DISCARD)), la[0])
+    return env.step(acts)
+
+
+def test_seat_draw_order_matches_normal_without_calls():
+    # 鳴き・カンがない局では、席ごとの並びと普通の山の順で、3席とも全く同じツモ牌になる。
+    rule = play.make_rule("zan")
+    seed = play.table_seed(99, 0)
+    e_norm = RiichiEnv(game_mode="3p-red-half", seed=seed, rule=rule)
+    e_seat = RiichiEnv(game_mode="3p-red-half", seed=seed, rule=rule)
+    assert not e_norm.zan_seat_draw_order()
+    e_seat.set_zan_seat_draw_order(True)
+    obs_n, obs_s = e_norm.reset(), e_seat.reset()
+    assert e_seat.zan_seat_draw_order()
+    for _ in range(80):
+        if e_norm.zan_rounds_ended() > 0 or e_norm.done():
+            break
+        obs_n, obs_s = _step_plain(e_norm, obs_n), _step_plain(e_seat, obs_s)
+    tsumo_n = [(e["actor"], e["pai"]) for e in e_norm.mjai_log if e["type"] == "tsumo"]
+    tsumo_s = [(e["actor"], e["pai"]) for e in e_seat.mjai_log if e["type"] == "tsumo"]
+    assert len(tsumo_n) > 10 and tsumo_n == tsumo_s
+
+
+def test_seat_draw_order_preserves_each_seats_draws_across_pon():
+    # ポンが起きたとき、他家のツモ牌の並びは、見送った枝とポンした枝で変わらない。
+    rule = play.make_rule("zan")
+    for k in range(30):
+        env = RiichiEnv(game_mode="3p-red-half", seed=play.table_seed(2026, k), rule=rule)
+        env.set_zan_seat_draw_order(True)
+        obs = env.reset()
+        for _ in range(40):
+            if env.done() or env.zan_rounds_ended() > 0:
+                break
+            pon_seat = next(
+                (pid for pid, o in obs.items() if any(a.action_type == ActionType.PON for a in o.legal_actions())),
+                None,
+            )
+            if pon_seat is None:
+                obs = _step_plain(env, obs)
+                continue
+            e_pon, e_pass = env.clone(), env.clone()
+            a_pon, a_pass = {}, {}
+            for pid, o in obs.items():
+                la = o.legal_actions()
+                if not la:
+                    continue
+                if pid == pon_seat:
+                    a_pon[pid] = next(a for a in la if a.action_type == ActionType.PON)
+                    a_pass[pid] = next(a for a in la if a.action_type == ActionType.PASS)
+                else:
+                    p = next((a for a in la if a.action_type == ActionType.PASS), la[0])
+                    a_pon[pid] = a_pass[pid] = p
+            for branch_env, b_obs in ((e_pon, e_pon.step(a_pon)), (e_pass, e_pass.step(a_pass))):
+                cur = b_obs
+                for _ in range(6):
+                    if branch_env.done() or branch_env.zan_rounds_ended() > 0:
+                        break
+                    cur = _step_plain(branch_env, cur)
+            for other in range(3):
+                if other == pon_seat:
+                    continue
+                d_pon = [e["pai"] for e in e_pon.mjai_log if e["type"] == "tsumo" and e["actor"] == other]
+                d_pass = [e["pai"] for e in e_pass.mjai_log if e["type"] == "tsumo" and e["actor"] == other]
+                common = min(len(d_pon), len(d_pass))
+                assert d_pon[:common] == d_pass[:common]
+            return
+    raise AssertionError("ポンできる場面が見つからなかった")

@@ -1046,6 +1046,29 @@ impl RiichiEnv {
         )
     }
 
+    /// ザンルール：ツモを席ごとの並びから引くかを設定する（docs/sanma_zan_ai_design.md 5.5。reset の前に呼ぶ）。
+    pub fn set_zan_seat_draw_order(&mut self, enabled: bool) -> PyResult<()> {
+        let GameStateVariant::ThreePlayer(s) = &mut self.variant else {
+            return Err(zan_only());
+        };
+        if !s.is_zan() {
+            return Err(zan_only());
+        }
+        s.zan.seat_draw_order = enabled;
+        Ok(())
+    }
+
+    /// ザンルール：ツモを席ごとの並びから引く設定になっているか。
+    pub fn zan_seat_draw_order(&self) -> PyResult<bool> {
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(zan_only());
+        };
+        if !s.is_zan() {
+            return Err(zan_only());
+        }
+        Ok(s.zan.seat_draw_order)
+    }
+
     /// ザンルールの半荘のアガリ（流しを含む）の記録。1つごとに dict：winner、loser（ツモ・流しは None）、yaku
     /// （役の番号の並び）、han、yakuman、tezumari、ippatsu、ura、pocchi、flowers、points、chips。
     pub fn zan_wins<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {

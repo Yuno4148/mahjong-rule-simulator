@@ -37,7 +37,7 @@ class _Trunk(nn.Module):
         self.proj = nn.ModuleList([nn.Linear(d, width) for d in dims])
         self.type_emb = nn.Embedding(len(KINDS), width)
         layer = nn.TransformerEncoderLayer(width, heads, ff, dropout=0.0, batch_first=True)
-        self.encoder = nn.TransformerEncoder(layer, layers)
+        self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
 
     def encode(self, batch: dict[str, Tensor]) -> tuple[Tensor, int]:
         """トークンごとの出力（B × トークンの数 × 幅）と、候補の数（候補は、並びの最後にある）。"""

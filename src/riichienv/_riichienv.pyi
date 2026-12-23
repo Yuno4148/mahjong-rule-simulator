@@ -1100,6 +1100,10 @@ class RiichiEnv:
         """ZAN games only: number of rounds whose result has been decided (increments before all-last continue/end)."""
     def zan_settlement_now(self) -> list[int] | None:
         """ZAN games only: settlement chips by seat if the game ended with current scores, or None if out of table."""
+    def set_zan_seat_draw_order(self, enabled: bool) -> None:
+        """ZAN games only: enable or disable per-seat draw queues (call before reset)."""
+    def zan_seat_draw_order(self) -> bool:
+        """ZAN games only: whether per-seat draw queues are enabled."""
     def zan_wins(self) -> list[dict[str, Any]]:
         """ZAN games only: the wins (and nagashi) of the game."""
     def zan_inputs(self, obs: Observation3P) -> dict[str, Any]:

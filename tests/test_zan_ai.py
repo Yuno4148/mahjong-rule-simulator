@@ -9,8 +9,9 @@ import numpy as np
 import torch
 
 from riichienv import SanmaRule, zan_inputs_batch, zan_step_batch
-from riichienv.zan_ai import play
-from riichienv.zan_ai.model import KINDS, ZanNet, adapt_state
+from riichienv.zan_ai import fit, play
+from riichienv.zan_ai import model as zm
+from riichienv.zan_ai.model import KINDS, ZanNet, ZanValueNet, adapt_state, best, collate, compose
 from riichienv.zan_ai.play import Decision, gae
 from riichienv.zan_ai.stats import _wins
 from riichienv.zan_ai.train import input_dims, main
@@ -278,3 +279,131 @@ def test_pick_takes_the_best_candidate_when_greedy_and_a_legal_one_otherwise():
     for _ in range(20):  # 確率で選ぶときも、選べない候補（-inf）は選ばない。greedy の行は、値の最も高い候補のまま
         cs, _, _ = play.pick(logits, values, torch.tensor([False, False, True]))
         assert cs[0] in (0, 1) and cs[1] == 0 and cs[2] == 2
+
+
+def test_values_are_built_from_the_direct_number_and_the_gap_by_candidate_kind():
+    # 設計書 4.2。1行目：自分の番（打牌2つ、同じ牌のリーチ、オープンリーチ、暗槓、ツモ、華牌）。2行目：応答（見送り、
+    # ロン、ポンして打牌、大明槓）。3行目：白ポッチのアガリ牌2つ。4行目：オーラスの終える・続ける。
+    k = zm
+    kind = torch.tensor(
+        [
+            [k.DISCARD, k.DISCARD, k.RIICHI, k.OPEN_RIICHI, k.ANKAN, k.TSUMO, k.KITA],
+            [k.PASS, k.RON, k.PON, k.DAIMINKAN, -1, -1, -1],
+            [k.POCCHI, k.POCCHI, -1, -1, -1, -1, -1],
+            [k.END, k.CONTINUE, -1, -1, -1, -1, -1],
+        ]
+    )
+    valid = kind >= 0
+    base = torch.full_like(kind, -1)
+    base[0, 2], base[0, 3] = 1, 0  # リーチは2つ目の打牌、オープンリーチは1つ目の打牌と同じ牌を切る
+    direct = torch.tensor([[0.3, 0.1, 9.0, 9.0, 9.0, 9.0, 9.0]]).repeat(4, 1)
+    gap = torch.tensor([[7.0, 7.0, 0.5, -0.2, 0.01, 1.0, -1.0]]).repeat(4, 1)
+    s = compose(direct, gap, kind, base, valid)
+    # 打牌は直接の数。リーチは同じ牌の打牌 + 差。暗槓・ツモ・華牌は、打牌とリーチの中で最も高い数（0.1 + 0.5）+ 差。
+    assert torch.allclose(s[0], torch.tensor([0.3, 0.1, 0.6, 0.1, 0.61, 1.6, -0.4]))
+    # 見送りは 0。ロン・ポンして打牌・大明槓は、差そのもの。
+    assert torch.allclose(s[1, :4], torch.tensor([0.0, 7.0, 0.5, -0.2]))
+    assert torch.allclose(s[2, :2], torch.tensor([0.3, 0.1]))  # 白ポッチのアガリ牌は、直接の数
+    assert torch.allclose(s[3, :2], torch.tensor([0.0, 7.0]))  # 終えるは 0、続けるは差
+    assert torch.isinf(s[~valid]).all()
+
+
+def test_base_values_do_not_move_unless_the_base_candidate_was_measured():
+    kind = torch.tensor([[zm.DISCARD, zm.DISCARD, zm.RIICHI, zm.TSUMO]])
+    valid = kind >= 0
+    base = torch.tensor([[-1, -1, 0, -1]])
+
+    def grads(measured):
+        direct = torch.tensor([[0.2, 0.5, 0.0, 0.0]], requires_grad=True)
+        gap = torch.zeros(1, 4, requires_grad=True)
+        s = compose(direct, gap, kind, base, valid, torch.tensor([measured]))
+        (s[0, 2] + s[0, 3]).backward()  # リーチ（もとは打牌0）と、ツモ（もとは最も高い打牌1）
+        return direct.grad[0].tolist()
+
+    assert grads([True, True, True, True])[:2] == [1.0, 1.0]
+    assert grads([False, True, True, True])[:2] == [0.0, 1.0]  # 打牌0を測っていない：リーチのもとの数は動かさない
+    assert grads([True, False, True, True])[:2] == [1.0, 0.0]  # 最も高い打牌1を測っていない：ツモのもとの数は動かさない
+
+
+def test_best_takes_the_highest_number_and_then_the_tie_order():
+    inf = float("-inf")
+    s = torch.tensor([[0.0, 0.0, 0.0, inf], [0.1, 0.3, 0.3, inf], [0.5, 0.2, 0.1, 0.0]])
+    tie = torch.tensor([[2, 0, 1, 0], [0, 2, 1, 0], [3, 2, 1, 0]])
+    assert best(s, tie).tolist() == [1, 2, 0]
+
+
+def test_the_value_net_starts_at_zero_and_plays_by_the_tie_order():
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", play.table_seed(9, i), [0, 0, 0], False, True) for i in range(2)]
+    torch.manual_seed(0)
+    net = ZanValueNet(dims, 32, 1, 2, 64).eval()
+    seen = 0
+    for _ in range(40):
+        jobs = play._gather(tables, 2)
+        if jobs:
+            inputs = [inp for _, _, inp in jobs]
+            batch = collate(inputs, dims, torch.device("cpu"))
+            with torch.no_grad():
+                s = net(batch)
+            assert (s[batch["cands_mask"]] == 0).all() and torch.isinf(s[~batch["cands_mask"]]).all()
+            chosen = best(s, batch["cand_tie"])
+            for inp, kinds, bases, ties, c in zip(
+                inputs, batch["cand_kind"], batch["cand_base"], batch["cand_tie"], chosen.tolist()
+            ):
+                n = inp["n_cands"]
+                assert kinds[:n].tolist() == [cand[0] for cand in inp["candidates"]]
+                assert sorted(ties[:n].tolist()) == list(range(n))  # 同点のときの順位は、候補に1つずつ
+                assert ties[c] == 0  # 学習前は全て同点なので、順位が最も上の候補を選ぶ
+                for i in range(n):
+                    if kinds[i] in (zm.RIICHI, zm.OPEN_RIICHI):  # もとになる候補は、同じ種類の牌を切るだけの候補
+                        b = int(bases[i])
+                        assert kinds[b] == zm.DISCARD
+                        assert inp["candidates"][b][1].tile // 4 == inp["candidates"][i][2] // 4
+                    else:
+                        assert bases[i] == -1
+                seen += 1
+        # 対局は、いまの進め方（確率で選ぶ PPO のネット）で進める。ここで確かめるのは、入力と、新しいネットの出力だけ。
+        chosen = play._infer(jobs, [_net(dims)], dims, torch.device("cpu"))
+        play._advance(tables, chosen, 2)
+    assert seen > 40
+
+
+def test_the_error_is_smallest_when_differences_match_the_teaching_values():
+    # 設計書 5.8。測った候補の間で、ネットが出す数の差が、教える値の差と同じなら、誤差は 0（高さを留める項を除く）。
+    kind = torch.tensor([[zm.DISCARD, zm.DISCARD, zm.DISCARD, zm.RIICHI], [zm.PASS, zm.RON, -1, -1]])
+    measured = torch.tensor([[True, True, True, False], [True, True, False, False]])
+    teach = torch.tensor([[0.25, 0.125, -0.5, 0.0], [0.0, 0.25, 0.0, 0.0]])
+    lam = torch.tensor([fit.LAMBDA_DISCARD, fit.LAMBDA_OTHER])
+    inf = float("-inf")
+    same = torch.tensor([[1.25, 1.125, 0.5, 5.0], [-0.5, -0.25, inf, inf]], requires_grad=True)
+    value = fit.loss(same, teach, measured, lam, 0.0, kind)
+    value.backward()
+    assert value.item() < 1e-9 and same.grad.abs().max().item() < 1e-6
+    # ずれがあれば、ネットが出す数を、教える値の差に近づける向きに直す。測っていない候補は、直さない。
+    s = torch.tensor([[0.0, 0.0, 0.0, 5.0], [0.0, 0.0, inf, inf]], requires_grad=True)
+    fit.loss(s, teach, measured, lam, 0.0, kind).backward()
+    g = s.grad
+    assert g[0, 0] < 0 < g[0, 2] and g[0, 3] == 0
+    assert g[1, 1] < 0 < g[1, 0]
+    # 測った候補が1つ以下のデータは、誤差に入れない。
+    one = torch.tensor([[True, False, False, False], [False, False, False, False]])
+    assert fit.loss(s.detach(), teach, one, lam, 1.0, kind).item() == 0.0
+
+
+def test_the_height_term_holds_the_mean_of_measured_discards_at_zero():
+    kind = torch.tensor([[zm.DISCARD, zm.DISCARD, zm.TSUMO]])
+    measured = torch.tensor([[True, True, True]])
+    teach = torch.tensor([[0.4, 0.2, 0.9]])
+    lam = torch.tensor([fit.LAMBDA_DISCARD])
+    s = torch.tensor([[0.4, 0.2, 0.9]])
+    assert fit.loss(s, teach, measured, lam, 0.0, kind).item() < 1e-9
+    assert np.isclose(fit.loss(s, teach, measured, lam, 0.5, kind).item(), 0.5 * 0.3**2)  # 打牌の平均 0.3 の2乗 × K
+
+
+def test_the_share_of_measured_values_falls_with_the_iteration():
+    assert np.isclose(fit.gain(1), 0.9)
+    assert np.isclose(fit.gain(5), 0.9 * 2 ** (-2 / 3))
+    assert fit.gain(17) < fit.gain(5) < fit.gain(1)
+    assert fit.gain(5, 0.5) > fit.gain(5)  # 運の分を引いた効き目が大きいほど、実測の割合を上げる
+    assert torch.allclose(fit.teaching(torch.tensor([1.0]), torch.tensor([0.0]), 0.25), torch.tensor([0.75]))

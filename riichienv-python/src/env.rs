@@ -89,6 +89,9 @@ struct ZanPacked {
     hand: Vec<u8>,
     cands: Vec<u8>,
     candidates: Vec<riichienv_core::zan_ai::tokens::Candidate>,
+    cand_kind: Vec<u8>,
+    cand_base: Vec<u8>,
+    cand_tie: Vec<u8>,
     progress: f32,
     scene: usize,
 }
@@ -112,6 +115,9 @@ fn zan_pack(inp: riichienv_core::zan_ai::tokens::ZanInputs) -> ZanPacked {
         kinds: bytes(&inp.kinds),
         hand: bytes(&inp.hand),
         cands: bytes(&inp.cands),
+        cand_kind: inp.candidates.iter().map(|c| c.kind as u8).collect(),
+        cand_base: inp.base.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        cand_tie: inp.tie.iter().flat_map(|x| x.to_le_bytes()).collect(),
         candidates: inp.candidates,
         progress: inp.progress,
         scene: inp.scene,
@@ -136,6 +142,11 @@ fn zan_inputs_dict(py: Python<'_>, inp: &ZanPacked) -> PyResult<Py<PyAny>> {
         cands.append((c.kind as u8, c.first.clone(), c.second))?;
     }
     d.set_item("candidates", cands)?;
+    // 候補ごとの、種類（uint8）、数のもとになる候補の番号（little-endian の int16。なければ -1）、同点のときの順位
+    //（little-endian の uint16。0 が最も上）。
+    d.set_item("cand_kind", PyBytes::new(py, &inp.cand_kind))?;
+    d.set_item("cand_base", PyBytes::new(py, &inp.cand_base))?;
+    d.set_item("cand_tie", PyBytes::new(py, &inp.cand_tie))?;
     d.set_item("progress", inp.progress)?;
     d.set_item("scene", inp.scene)?;
     d.set_item("dims", riichienv_core::zan_ai::tokens::dims().to_vec())?;

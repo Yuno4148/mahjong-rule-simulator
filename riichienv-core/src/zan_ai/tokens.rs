@@ -67,6 +67,11 @@ pub struct ZanInputs {
     pub hand: Vec<f32>,
     pub cands: Vec<f32>,
     pub candidates: Vec<Candidate>,
+    /// 候補ごとの、数のもとになる候補の番号（docs 4.2）。リーチして打牌・オープンリーチして打牌は、同じ牌を切るだけの
+    /// 候補。もとになる候補がなければ -1。
+    pub base: Vec<i16>,
+    /// 候補ごとの、同点のときの順位（docs 4.3。0 が最も上）。
+    pub tie: Vec<u16>,
     /// 精算の有利さの重み（いまの局の番号 + 1）÷ 半荘の局の数（半荘戦は東1局 1/6 〜 オーラス 1）。
     pub progress: f32,
     /// 場面（0：自分の番、1：他家の打牌への応答、2：搶槓・暗槓への応答、3：白ポッチの選択、4：オーラスの選択）。
@@ -678,7 +683,19 @@ pub fn candidates(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> Ve
     out
 }
 
-/// 候補のトークン。
+/// 候補の、同点のときの順（docs 4.3）に使う値。
+#[derive(Debug, Clone, Copy, Default)]
+struct CandOrder {
+    /// 行動の後の手の、向聴数（割る前の値に戻したもの）と、受け入れの枚数（40 で割った値）。
+    shanten: f32,
+    ukeire: f32,
+    /// アガリの行動の、役満か、裏ドラの枚数、翻数。
+    yakuman: bool,
+    ura: f32,
+    han: f32,
+}
+
+/// 候補のトークンと、同点のときの順に使う値。
 #[allow(clippy::too_many_arguments)]
 fn cand_token(
     st: &GameState3P,
@@ -687,7 +704,8 @@ fn cand_token(
     n: &[u8; KINDS],
     total: u32,
     danger_now: &[[Combos; TILE_MAX]; 3],
-) -> Vec<f32> {
+) -> (Vec<f32>, CandOrder) {
+    let mut order = CandOrder::default();
     let me = obs.player_id as usize;
     let tiles: Vec<u8> = obs.hands[me].iter().map(|&x| x as u8).collect();
     let melds = &obs.melds[me];
@@ -750,7 +768,13 @@ fn cand_token(
         CandKind::Tsumo | CandKind::Ron | CandKind::PocchiWin => (None, melds.clone(), None),
     };
     match &after {
-        Some(h) => t.extend(hand_values(st, obs, h, &after_melds, n, total)),
+        Some(h) => {
+            let hv = hand_values(st, obs, h, &after_melds, n, total);
+            // 手の値の並び（hand_values_body）：先頭が（向聴数 + 1）÷ 7、受け入れの印（KINDS 個）の次が、受け入れの枚数 ÷ 40。
+            order.shanten = hv[0] * 7.0 - 1.0;
+            order.ukeire = hv[1 + KINDS];
+            t.extend(hv);
+        }
         None => t.extend(std::iter::repeat_n(0.0, hand_values_len())),
     }
     // アガリの行動：そのアガリの値。
@@ -805,6 +829,9 @@ fn cand_token(
                 0.0
             };
             t.push(ura / 4.0);
+            order.yakuman = w.yakuman;
+            order.ura = ura;
+            order.han = w.han as f32;
             // 一発の祝儀は、一発の巡目なら役満でも付く（本体の精算と同じ）。
             flag(&mut t, obs.ippatsu[me]);
             flag(&mut t, c.kind == CandKind::PocchiWin);
@@ -834,7 +861,64 @@ fn cand_token(
             .count();
         t.push(safe as f32 / 14.0);
     }
-    t
+    (t, order)
+}
+
+/// 候補ごとの、数のもとになる候補の番号（docs 4.2）。リーチして打牌・オープンリーチして打牌は、同じ牌を切るだけの候補
+/// （同じ牌がなければ、同じ種類の牌を切る候補）。ほかの候補と、もとになる候補がないときは -1。
+fn cand_base(candidates: &[Candidate]) -> Vec<i16> {
+    let plain = |tile: u8, exact: bool| {
+        candidates.iter().position(|c| {
+            c.kind == CandKind::Discard
+                && c.first
+                    .tile
+                    .is_some_and(|t| if exact { t == tile } else { t / 4 == tile / 4 })
+        })
+    };
+    candidates
+        .iter()
+        .map(|c| match (c.kind, c.second) {
+            (CandKind::RiichiDiscard | CandKind::OpenRiichiDiscard, Some(d)) => plain(d, true)
+                .or_else(|| plain(d, false))
+                .map_or(-1, |i| i as i16),
+            _ => -1,
+        })
+        .collect()
+}
+
+/// 候補ごとの、同点のときの順位（docs 4.3。0 が最も上）。
+/// 1. アガリの行動（白ポッチのアガリ牌どうしは、祝儀の多いもの、点数の高いもの）、2. 華牌を抜く、3. 打牌（向聴数が小さい
+/// もの、受け入れの枚数が多いもの、リーチ・オープンリーチが付かないもの）、4. 見送り・終える、5. ポンして打牌（向聴数が
+/// 小さいもの、受け入れの枚数が多いもの）、6. そのほか。どれも、最後は候補の並びの順。
+fn cand_tie(candidates: &[Candidate], orders: &[CandOrder]) -> Vec<u16> {
+    let key = |i: usize| -> (u8, [f32; 4]) {
+        let (c, o) = (&candidates[i], &orders[i]);
+        match c.kind {
+            CandKind::Tsumo | CandKind::Ron => (0, [0.0; 4]),
+            CandKind::PocchiWin => (0, [if o.yakuman { 0.0 } else { 1.0 }, -o.ura, -o.han, 0.0]),
+            CandKind::Kita => (1, [0.0; 4]),
+            CandKind::Discard => (2, [o.shanten, -o.ukeire, 0.0, 0.0]),
+            CandKind::RiichiDiscard => (2, [o.shanten, -o.ukeire, 1.0, 0.0]),
+            CandKind::OpenRiichiDiscard => (2, [o.shanten, -o.ukeire, 2.0, 0.0]),
+            CandKind::Pass | CandKind::EndGame => (3, [0.0; 4]),
+            CandKind::PonDiscard => (4, [o.shanten, -o.ukeire, 0.0, 0.0]),
+            CandKind::Ankan | CandKind::Kakan | CandKind::Daiminkan | CandKind::ContinueGame => {
+                (5, [0.0; 4])
+            }
+        }
+    };
+    let mut idx: Vec<usize> = (0..candidates.len()).collect();
+    idx.sort_by(|&a, &b| {
+        let (ka, kb) = (key(a), key(b));
+        ka.0.cmp(&kb.0)
+            .then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.cmp(&b))
+    });
+    let mut rank = vec![0u16; candidates.len()];
+    for (r, &i) in idx.iter().enumerate() {
+        rank[i] = r as u16;
+    }
+    rank
 }
 
 /// 1つの観測の入力を作る。`legal` はその席の選べる行動。
@@ -853,11 +937,16 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
     let hand = timed(profile::HAND, || hand_token(st, obs, &n, total, legal, sc));
     let candidates = timed(profile::CANDIDATES, || candidates(st, obs, legal));
     let mut cands = Vec::new();
+    let mut orders = Vec::with_capacity(candidates.len());
     timed(profile::CAND_TOKENS, || {
         for c in &candidates {
-            cands.extend(cand_token(st, obs, c, &n, total, &danger_now));
+            let (token, order) = cand_token(st, obs, c, &n, total, &danger_now);
+            cands.extend(token);
+            orders.push(order);
         }
     });
+    let base = cand_base(&candidates);
+    let tie = cand_tie(&candidates, &orders);
     let (total_rounds, idx) = round_index(st);
     ZanInputs {
         round,
@@ -870,6 +959,8 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
         hand,
         cands,
         candidates,
+        base,
+        tie,
         // 精算の重み：半荘の局の数で等分し、東1局で 1/6、1局進むごとに 1/6 ずつ増やして、オーラスで1（半荘戦の場合）。
         // 連荘では局の番号が変わらないので、重みも変わらない。
         progress: (idx + 1) as f32 / total_rounds as f32,

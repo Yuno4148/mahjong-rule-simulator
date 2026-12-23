@@ -27,7 +27,7 @@ from riichienv import RiichiEnv
 from . import stats
 from .config import ZanConfig, add_arguments, apply_arguments
 from .model import ZanNet, adapt_state, collate
-from .play import gae, make_rule, new_table, play, returns, seat_models
+from .play import gae, make_rule, new_table, play, returns, seat_models, table_seed
 
 
 def pick_device(name: str) -> torch.device:
@@ -120,7 +120,7 @@ class Runner:
             tables = []
             for _ in range(self.cfg.n_envs):
                 seats = seat_models(self.rng, len(gens), self.cfg.p_latest)
-                seed = self.cfg.seed * 10**7 + self.games
+                seed = table_seed(self.cfg.seed, self.games)
                 self.games += 1
                 tables.append(new_table(self.rule, self.cfg.game_mode, seed, seats, True, False))
             play(tables, nets, self.dims, self.device, self.rng, self.cfg.workers)
@@ -202,7 +202,7 @@ class Runner:
         groups = []
         by_setup: list[list] = [[], []]  # 打ち方（新1人・新2人）ごとの卓
         for w in range(self.cfg.eval_walls):
-            seed = self.cfg.eval_seed + w
+            seed = table_seed(self.cfg.eval_seed, w)
             tables = []
             for setup in ([0, 1, 1], [0, 0, 1]):
                 for rot in range(3):

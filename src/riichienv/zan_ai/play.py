@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 import time
 from dataclasses import dataclass, field
@@ -66,6 +67,12 @@ def _bonus(env: RiichiEnv) -> list[int]:
 
 def _key(env: RiichiEnv) -> tuple:
     return (env.round_wind, env.oya, env.honba)
+
+
+def table_seed(base: int, index: int) -> int:
+    """半荘の山の種を、（もとの種、番号）から作る。種を続き番号にしない：本体は、半荘の種に局の通し番号を足して
+    局ごとの山を作るので、種が1つ違いの半荘は、1局ずれで同じ山を使う。"""
+    return int.from_bytes(hashlib.blake2b(f"{base}:{index}".encode(), digest_size=8).digest(), "little")
 
 
 def new_table(rule: SanmaRule, mode: str, seed: int, seats: list[int], record: bool, greedy: bool) -> Table:

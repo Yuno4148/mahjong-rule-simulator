@@ -176,6 +176,16 @@ def _play(record: bool, greedy: bool, n: int, seed: int = 777) -> tuple[list, di
     return [t.env.chips() for t in tables], meter
 
 
+def test_table_seeds_are_not_consecutive_numbers():
+    # 本体は、半荘の種に局の通し番号を足して局ごとの山を作る。種が近い半荘は同じ山を使うので、種は続き番号にしない。
+    seeds = [play.table_seed(0, i) for i in range(2000)] + [play.table_seed(1_000_000_000_000, i) for i in range(2000)]
+    assert len(set(seeds)) == len(seeds)
+    assert all(0 <= x < 2**64 for x in seeds)
+    ordered = sorted(seeds)
+    assert min(b - a for a, b in zip(ordered, ordered[1:])) > 1000  # 1半荘の局の数より、ずっと離れている
+    assert play.table_seed(0, 5) == play.table_seed(0, 5)
+
+
 def test_inputs_computed_together_equal_inputs_computed_one_by_one():
     # 対局の途中のいろいろな場面で、まとめて（並列に）計算した入力が、1件ずつ計算した入力と同じ。
     rule = play.make_rule("zan")

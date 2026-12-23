@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from riichienv import SanmaRule, zan_inputs_batch, zan_step_batch
-from riichienv.zan_ai import fit, play
+from riichienv.zan_ai import collect, fit, play
 from riichienv.zan_ai import model as zm
 from riichienv.zan_ai.model import KINDS, ZanNet, ZanValueNet, adapt_state, best, collate, compose
 from riichienv.zan_ai.play import Decision, gae
@@ -507,3 +507,139 @@ def test_the_share_of_measured_values_falls_with_the_iteration():
     assert fit.gain(17) < fit.gain(5) < fit.gain(1)
     assert fit.gain(5, 0.5) > fit.gain(5)  # 運の分を引いた効き目が大きいほど、実測の割合を上げる
     assert torch.allclose(fit.teaching(torch.tensor([1.0]), torch.tensor([0.0]), 0.25), torch.tensor([0.75]))
+
+
+def test_rounds_ended_and_settlement_now_work_through_a_game():
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    t = play.new_table(rule, "3p-red-half", play.table_seed(3, 0), [0, 0, 0], False, True)
+    assert t.env.zan_rounds_ended() == 0
+    s0 = t.env.zan_settlement_now()
+    assert s0 is not None and len(s0) == 3 and sum(s0) == 0
+    play.play([t], [_net(dims)], dims, torch.device("cpu"), None, 2)
+    assert t.env.done()
+    assert t.env.zan_rounds_ended() >= 1
+    assert t.env.zan_settlement_now() == t.env.zan_chips()["settle"]
+
+
+def test_classify_decision_and_select_candidates_follow_the_design():
+    class _A:
+        def __init__(self, tile: int | None = None):
+            self.tile = tile
+
+    def make_inp(kinds: list[int], **kw) -> dict:
+        cands = [(k, _A(i), None) for i, k in enumerate(kinds)]
+        base = {
+            "n_cands": len(kinds),
+            "candidates": cands,
+            "all_last": False,
+            "attacked": False,
+            "wall_remaining": 50,
+            "safest_discard": None,
+            "scene": 0,
+        }
+        return base | kw
+
+    assert collect.classify_decision(make_inp([zm.DISCARD])) is None
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.DISCARD], wall_remaining=46)) == "discard_early"
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.DISCARD], wall_remaining=45)) == "discard_mid"
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.DISCARD], wall_remaining=22)) == "discard_late"
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.DISCARD], attacked=True)) == "discard_attacked"
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.RIICHI, zm.KITA])) == "riichi"
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.TSUMO, zm.RIICHI])) == "win"
+    assert collect.classify_decision(make_inp([zm.DISCARD, zm.TSUMO], all_last=True)) == "win_all_last"
+    assert collect.classify_decision(make_inp([zm.PASS, zm.PON])) == "call"
+    assert collect.classify_decision(make_inp([zm.PASS, zm.DAIMINKAN, zm.PON])) == "kan"
+    assert collect.classify_decision(make_inp([zm.POCCHI, zm.POCCHI])) == "pocchi"
+    assert collect.classify_decision(make_inp([zm.END, zm.CONTINUE])) == "all_last"
+
+    # 打牌（序盤）は、選べる打牌の全てを比べる。
+    inp = make_inp([zm.DISCARD] * 8)
+    got = collect.select_candidates(inp, [0.0] * 8, list(range(8)), 0, "discard_early", __import__("random").Random(0))
+    assert got == list(range(8))
+    # 攻められているときは最大6つ＋打った候補で、最も安全な打牌も含まれる。
+    inp_att = make_inp([zm.DISCARD] * 10, attacked=True, safest_discard=9)
+    got_att = collect.select_candidates(
+        inp_att,
+        [float(10 - i) for i in range(10)],
+        list(range(10)),
+        8,
+        "discard_attacked",
+        __import__("random").Random(0),
+    )
+    assert 0 in got_att and 9 in got_att and 8 in got_att and len(got_att) <= 7
+
+
+def test_collect_chunks_saves_measured_values_and_resumes(tmp_path):
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    torch.manual_seed(0)
+    net = ZanValueNet(dims, 32, 1, 2, 64).eval()
+    rates = {k: 0.25 for k in collect.SAMPLE_RATES}
+    summary1 = collect.collect_chunks(
+        tmp_path,
+        net,
+        rule,
+        dims,
+        torch.device("cpu"),
+        iteration=1,
+        n_games=2,
+        chunk_size=1,
+        train_seed=123,
+        workers=2,
+        max_active=64,
+        half=False,
+        sample_rates=rates,
+    )
+    assert summary1["chunks"] == 2 and summary1["completed_chunks"] == 2 and summary1["skipped_chunks"] == 0
+    assert summary1["records"] > 0 and summary1["rollouts"] > 0
+    recs = collect.load_chunks(tmp_path)
+    assert len(recs) == summary1["records"]
+    for rec in recs:
+        assert sum(rec["measured"]) >= 2
+        assert rec["measured"][rec["played"]]
+    # 集めたデータがそのまま collate → ZanValueNet → fit.loss に通る。
+    batch = collate([r["inputs"] for r in recs[:8]], dims, torch.device("cpu"))
+    n_c = batch["cands"].shape[1]
+    measured = torch.zeros(len(recs[:8]), n_c, dtype=torch.bool)
+    teach = torch.zeros(len(recs[:8]), n_c, dtype=torch.float32)
+    for i, r in enumerate(recs[:8]):
+        m = len(r["measured"])
+        measured[i, :m] = torch.tensor(r["measured"], dtype=torch.bool)
+        teach[i, :m] = torch.tensor(r["values"], dtype=torch.float32) / fit.SCALE
+    s = net(batch, measured)
+    lam = torch.full((len(recs[:8]),), fit.LAMBDA_DISCARD)
+    val = fit.loss(s, teach, measured, lam, 0.9, batch["cand_kind"])
+    assert torch.isfinite(val)
+    # 再開：終わった印のある塊は飛ばす。1塊だけ消せば、その塊だけ作り直す。
+    summary2 = collect.collect_chunks(
+        tmp_path,
+        net,
+        rule,
+        dims,
+        torch.device("cpu"),
+        iteration=1,
+        n_games=2,
+        chunk_size=1,
+        train_seed=123,
+        workers=2,
+        half=False,
+        sample_rates=rates,
+    )
+    assert summary2["skipped_chunks"] == 2 and summary2["completed_chunks"] == 0
+    collect.chunk_paths(tmp_path, 1)[1].unlink()
+    summary3 = collect.collect_chunks(
+        tmp_path,
+        net,
+        rule,
+        dims,
+        torch.device("cpu"),
+        iteration=1,
+        n_games=2,
+        chunk_size=1,
+        train_seed=123,
+        workers=2,
+        half=False,
+        sample_rates=rates,
+    )
+    assert summary3["skipped_chunks"] == 1 and summary3["completed_chunks"] == 1

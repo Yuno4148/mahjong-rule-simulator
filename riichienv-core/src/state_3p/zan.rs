@@ -131,6 +131,8 @@ pub struct ZanRound {
     pub pending_pass: Option<(u8, u8)>,
     /// 半荘で始めた局の数。
     pub rounds_started: u32,
+    /// 半荘で結果（アガリ・流局・飛び）が決まった局の数。オーラスの「続ける・終える」を選ぶ手前で増える。
+    pub rounds_ended: u32,
 }
 
 impl ZanRound {
@@ -1812,6 +1814,7 @@ impl GameState3P {
     }
 
     fn zan_round_over(&mut self, renchan: bool, next_honba: u8) {
+        self.zan.rounds_ended += 1;
         self.zan_log(vec![("type", Value::String("end_kyoku".into()))]);
         self.round_end_scores = Some(self.players.iter().map(|p| p.score).collect());
         // トビ

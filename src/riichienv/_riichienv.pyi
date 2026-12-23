@@ -1096,6 +1096,10 @@ class RiichiEnv:
         """ZAN games only: chip changes of the game by seat."""
     def zan_chips(self) -> dict[str, list[int]]:
         """ZAN games only: chips by seat, split into total, bonus, tobi and settle."""
+    def zan_rounds_ended(self) -> int:
+        """ZAN games only: number of rounds whose result has been decided (increments before all-last continue/end)."""
+    def zan_settlement_now(self) -> list[int] | None:
+        """ZAN games only: settlement chips by seat if the game ended with current scores, or None if out of table."""
     def zan_wins(self) -> list[dict[str, Any]]:
         """ZAN games only: the wins (and nagashi) of the game."""
     def zan_inputs(self, obs: Observation3P) -> dict[str, Any]:

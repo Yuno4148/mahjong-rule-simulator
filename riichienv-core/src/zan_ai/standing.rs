@@ -131,16 +131,25 @@ pub fn settlement_band(obs: &Observation3P) -> Option<(usize, Option<i32>, Optio
 }
 
 /// いまの持ち点で半荘が終わったとしたときの、各席の精算のチップ。表にない帯なら None。
-pub fn settlement_now(obs: &Observation3P, rule: &SanmaRule) -> Option<[i32; 3]> {
-    let p = places(&obs.scores, obs.start_oya);
+pub fn settlement_from_scores(
+    scores: &[i32; 3],
+    start_oya: u8,
+    rule: &SanmaRule,
+) -> Option<[i32; 3]> {
+    let p = places(scores, start_oya);
     let mut out = [0i32; 3];
     let mut first = 0;
     for q in 0..3 {
         match p[q] {
             1 => first = q,
-            place => out[q] = rule.chip_end(place, obs.scores[q]).ok()?,
+            place => out[q] = rule.chip_end(place, scores[q]).ok()?,
         }
     }
     out[first] = -(out.iter().sum::<i32>());
     Some(out)
+}
+
+/// いまの持ち点で半荘が終わったとしたときの、各席の精算のチップ。表にない帯なら None。
+pub fn settlement_now(obs: &Observation3P, rule: &SanmaRule) -> Option<[i32; 3]> {
+    settlement_from_scores(&obs.scores, obs.start_oya, rule)
 }

@@ -94,6 +94,10 @@ struct ZanPacked {
     cand_tie: Vec<u8>,
     progress: f32,
     scene: usize,
+    wall_remaining: u8,
+    all_last: bool,
+    attacked: bool,
+    safest_discard: Option<usize>,
 }
 
 /// 入力を、Python に渡す形に詰める（Python のオブジェクトには触らないので、スレッドの中で呼べる）。
@@ -121,6 +125,10 @@ fn zan_pack(inp: riichienv_core::zan_ai::tokens::ZanInputs) -> ZanPacked {
         candidates: inp.candidates,
         progress: inp.progress,
         scene: inp.scene,
+        wall_remaining: inp.wall_remaining,
+        all_last: inp.all_last,
+        attacked: inp.attacked,
+        safest_discard: inp.safest_discard,
     }
 }
 
@@ -149,6 +157,10 @@ fn zan_inputs_dict(py: Python<'_>, inp: &ZanPacked) -> PyResult<Py<PyAny>> {
     d.set_item("cand_tie", PyBytes::new(py, &inp.cand_tie))?;
     d.set_item("progress", inp.progress)?;
     d.set_item("scene", inp.scene)?;
+    d.set_item("wall_remaining", inp.wall_remaining)?;
+    d.set_item("all_last", inp.all_last)?;
+    d.set_item("attacked", inp.attacked)?;
+    d.set_item("safest_discard", inp.safest_discard)?;
     d.set_item("dims", riichienv_core::zan_ai::tokens::dims().to_vec())?;
     Ok(d.unbind().into())
 }
@@ -1005,6 +1017,33 @@ impl RiichiEnv {
         d.set_item("tobi", s.zan.chips_tobi.to_vec())?;
         d.set_item("settle", s.zan.chips_settle.to_vec())?;
         Ok(d.unbind().into())
+    }
+
+    /// ザンルールの半荘で、結果（アガリ・流局・飛び）が決まった局の数。オーラスの「続ける・終える」を選ぶ手前で増える。
+    pub fn zan_rounds_ended(&self) -> PyResult<u32> {
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(zan_only());
+        };
+        if !s.is_zan() {
+            return Err(zan_only());
+        }
+        Ok(s.zan.rounds_ended)
+    }
+
+    /// ザンルールの卓で、いまの持ち点のまま半荘が終わったとしたときの各席の精算のチップ。表にない持ち点なら None。
+    pub fn zan_settlement_now(&self) -> PyResult<Option<Vec<i32>>> {
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(zan_only());
+        };
+        if !s.is_zan() {
+            return Err(zan_only());
+        }
+        let scores = [s.players[0].score, s.players[1].score, s.players[2].score];
+        let start_oya = s.zan.start.map_or(0, |(o, _)| o);
+        Ok(
+            riichienv_core::zan_ai::standing::settlement_from_scores(&scores, start_oya, &s.sanma)
+                .map(|v| v.to_vec()),
+        )
     }
 
     /// ザンルールの半荘のアガリ（流しを含む）の記録。1つごとに dict：winner、loser（ツモ・流しは None）、yaku

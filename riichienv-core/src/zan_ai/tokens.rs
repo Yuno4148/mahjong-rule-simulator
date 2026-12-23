@@ -76,6 +76,14 @@ pub struct ZanInputs {
     pub progress: f32,
     /// 場面（0：自分の番、1：他家の打牌への応答、2：搶槓・暗槓への応答、3：白ポッチの選択、4：オーラスの選択）。
     pub scene: usize,
+    /// ツモれる山の残り枚数（docs 5.3：打牌の序盤・中盤・終盤の境目に使う）。
+    pub wall_remaining: u8,
+    /// オーラスの局か（docs 5.3：オーラスのアガリの判定に使う）。
+    pub all_last: bool,
+    /// 攻められているか（docs 5.1：自分以外に、リーチした席か、暗槓以外の副露が2つ以上の席がある）。
+    pub attacked: bool,
+    /// 攻められているときの、最も安全な打牌の候補番号（docs 5.4）。攻められていないか打牌候補がなければ None。
+    pub safest_discard: Option<usize>,
 }
 
 fn onehot(out: &mut Vec<f32>, n: usize, i: Option<usize>) {
@@ -945,6 +953,55 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
     let base = cand_base(&candidates);
     let tie = cand_tie(&candidates, &orders);
     let (total_rounds, idx) = round_index(st);
+    let me = obs.player_id as usize;
+    let mut attackers = [false; 3];
+    for (s, att) in attackers.iter_mut().enumerate() {
+        if s == me {
+            continue;
+        }
+        let open_melds = obs.melds[s]
+            .iter()
+            .filter(|m| m.meld_type != MeldType::Ankan)
+            .count();
+        *att = obs.riichi_declared[s] || !obs.open_hands[s].is_empty() || open_melds >= 2;
+    }
+    let attacked = attackers.iter().any(|&a| a);
+    let safest_discard = if attacked {
+        let gen = [
+            danger::genbutsu_of(obs, 0),
+            danger::genbutsu_of(obs, 1),
+            danger::genbutsu_of(obs, 2),
+        ];
+        candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.kind == CandKind::Discard)
+            .min_by_key(|&(i, c)| {
+                let k = c.first.tile.map_or(0, |x| (x / 4) as usize);
+                let non_gen_riichi: usize = (0..3)
+                    .filter(|&s| {
+                        s != me
+                            && (obs.riichi_declared[s] || !obs.open_hands[s].is_empty())
+                            && (k >= TILE_MAX || !gen[s][k])
+                    })
+                    .count();
+                let max_danger: u32 = (0..3)
+                    .filter(|&s| attackers[s])
+                    .map(|s| {
+                        if k < TILE_MAX {
+                            danger_now[s][k].iter().map(|&v| v as u32).sum::<u32>()
+                        } else {
+                            0
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0);
+                (non_gen_riichi, max_danger, tie[i])
+            })
+            .map(|(i, _)| i)
+    } else {
+        None
+    };
     ZanInputs {
         round,
         players,
@@ -962,6 +1019,10 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
         // 連荘では局の番号が変わらないので、重みも変わらない。
         progress: (idx + 1) as f32 / total_rounds as f32,
         scene: sc,
+        wall_remaining: obs.wall_remaining as u8,
+        all_last: idx + 1 == total_rounds,
+        attacked,
+        safest_discard,
     }
 }
 

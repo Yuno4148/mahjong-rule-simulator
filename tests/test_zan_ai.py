@@ -70,7 +70,7 @@ def test_a_tiny_run_trains_evaluates_and_resumes(tmp_path):
         assert kind in ("rate", "num") and 1 <= len(items) <= 6 and len(scale) <= 1, title
         assert all(key in ev[0] and name for key, name in items), title
     keys = [key for _, _, items, *_ in groups for key, _ in items]
-    assert len(keys) == len(set(keys)) == 34
+    assert len(keys) == len(set(keys)) == 15
 
 
 def test_stats_count_nagashi_yakuman_but_not_as_a_win():
@@ -684,9 +684,9 @@ def test_iteration_runs_all_four_stages_and_resumes(tmp_path):
     assert runner.next_iteration() == 2
 
     ev_rows = [json.loads(x) for x in (tmp_path / "eval.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert len(ev_rows) == 1 and ev_rows[0]["update"] == 1
+    assert len(ev_rows) == 1 and ev_rows[0]["update"] == 1 and ev_rows[0]["games"] == 3
     assert np.isclose(ev_rows[0]["chips"], ev_rows[0]["chips_per_new_seat"])
-    # 進み具合の画面（progress.html）が読む34項目すべてがそろっている。
+    # 進み具合の画面（progress.html）が読む全項目がそろっている。
     html = (Path(__file__).parents[1] / "src/riichienv/zan_ai/progress.html").read_text(encoding="utf-8")
     groups = json.loads(re.search(r'<script type="application/json" id="groups">(.*?)</script>', html, re.S)[1])
     for title, _, items, *_ in groups:

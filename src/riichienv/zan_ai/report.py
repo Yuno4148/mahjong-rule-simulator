@@ -19,7 +19,8 @@ def main(argv: list[str] | None = None) -> None:
     run = Path(args.run)
     rows = [json.loads(x) for x in (run / "log.jsonl").read_text().splitlines() if x.strip()]
     if rows:
-        print(f"更新の回数\t{rows[-1]['update']}")
+        n = rows[-1].get("iteration", rows[-1].get("update"))
+        print(f"更新の回数\t{n}")
     ev_path = run / "eval.jsonl"
     if ev_path.exists():
         evs = [json.loads(x) for x in ev_path.read_text().splitlines() if x.strip()]

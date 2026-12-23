@@ -65,7 +65,7 @@ class IterConfig:
     endval_min_games: int = 8192
 
     # --- 評価（前の版との打ち比べ。設計書 6章） ---
-    eval_walls: int = 64
+    eval_walls: int = 341
     eval_seed: int = 1_000_000_000_000
     device: str = "auto"
 
@@ -275,33 +275,26 @@ def evaluate_against_prev(
     device: torch.device,
     cfg: IterConfig,
 ) -> dict:
-    """新しい版と前の版で、同じ山で席を回して打ち比べる（設計書 6章）。"""
+    """新しい版と前の版で、同じ山で新1人・旧2人の3席を回して打ち比べる（設計書 6章）。"""
     new_net.eval()
     prev_net.eval()
     nets = [new_net, prev_net]
     all_tables: list[play.Table] = []
     for w in range(cfg.eval_walls):
         seed = play.table_seed(cfg.eval_seed, w)
-        for setup in ([0, 1, 1], [0, 0, 1]):
-            for rot in range(3):
-                seats = setup[rot:] + setup[:rot]
-                all_tables.append(play.new_table(rule, cfg.game_mode, seed, seats, False, True))
+        setup = [0, 1, 1]
+        for rot in range(3):
+            seats = setup[rot:] + setup[:rot]
+            all_tables.append(play.new_table(rule, cfg.game_mode, seed, seats, False, True))
     # メモリ上限（max_active）ごとにまとめて並列に対局する。
-    for start in range(0, len(all_tables), max(6, cfg.max_active)):
-        play_value(all_tables[start : start + max(6, cfg.max_active)], nets, dims, device, cfg.workers, cfg.half)
+    for start in range(0, len(all_tables), max(3, cfg.max_active)):
+        play_value(all_tables[start : start + max(3, cfg.max_active)], nets, dims, device, cfg.workers, cfg.half)
 
     groups = []
-    by_setup: list[list[play.Table]] = [[], []]
     for w in range(cfg.eval_walls):
-        chunk = all_tables[w * 6 : (w + 1) * 6]
-        vals = []
-        for t in chunk:
-            chips = t.env.chips()
-            new_seats = [i for i in range(3) if t.seats[i] == 0]
-            vals.append(sum(chips[i] for i in new_seats) / len(new_seats))
+        chunk = all_tables[w * 3 : (w + 1) * 3]
+        vals = [t.env.chips()[t.seats.index(0)] for t in chunk]
         groups.append(float(np.mean(vals)))
-        by_setup[0].extend(chunk[:3])
-        by_setup[1].extend(chunk[3:])
     g = np.array(groups, dtype=np.float64)
     half_ci = 1.96 * g.std(ddof=1) / math.sqrt(len(g)) if len(g) > 1 else float("nan")
     out = {
@@ -312,9 +305,7 @@ def evaluate_against_prev(
         "ci95_low": float(g.mean() - half_ci),
         "ci95_high": float(g.mean() + half_ci),
     }
-    one, two = (stats.collect(ts, rule) for ts in by_setup)
-    out.update({k: (one[k] + two[k]) / 2 for k in one})
-    out["games"] = one["games"] + two["games"]
+    out.update(stats.collect(all_tables, rule))
     return out
 
 

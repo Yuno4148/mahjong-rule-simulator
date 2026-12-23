@@ -6,7 +6,7 @@ use super::GameState3P;
 use crate::action::{Action, ActionType};
 use crate::rule_3p::SanmaRule;
 
-/// 流しの5項目に値を渡したザンルール（流しは保留のため、試験が値を渡す。設計書 7.2）。
+/// 流しの5項目に、プリセットと違う値も渡せるザンルール（どの値の組み合わせでも動くことを確かめる。設計書 7.2）。
 pub(crate) fn zan_rule(nagashi: [bool; 5]) -> SanmaRule {
     let mut r = SanmaRule::default_zan();
     r.nagashi_dealer_renchan = Some(nagashi[0]);
@@ -67,6 +67,15 @@ pub(crate) fn play_random(seed: u64, rule: SanmaRule) -> GameState3P {
         }
     }
     assert_eq!(st.zan.chips.iter().sum::<i32>(), 0, "seed {} chips", seed);
+    // チップの内訳の和が、合計と同じ。
+    for q in 0..3 {
+        assert_eq!(
+            st.zan.chips[q],
+            st.zan.chips_bonus[q] + st.zan.chips_tobi[q] + st.zan.chips_settle[q],
+            "seed {} chips breakdown",
+            seed
+        );
+    }
     st
 }
 
@@ -109,11 +118,18 @@ fn missing_or_illegal_action_is_an_error_without_change() {
 
 #[test]
 fn nagashi_without_values_stops_the_game() {
-    // 流しの値がないプリセットで、流しが起きた対局は、エラーで止まる（設計書 7.2）。
+    // 流しの項目に値がない設定で、流しが起きた対局は、エラーで止まる（設計書 7.2）。
     let mut stopped = 0;
+    let undecided = SanmaRule {
+        nagashi_dealer_renchan: None,
+        nagashi_honba_increases: None,
+        nagashi_takes_sticks: None,
+        nagashi_tenpai_payments: None,
+        nagashi_adds_honba: None,
+        ..SanmaRule::default_zan()
+    };
     for seed in 0..60u64 {
-        let mut st =
-            GameState3P::new_sanma(5, true, Some(seed), 0, SanmaRule::default_zan()).unwrap();
+        let mut st = GameState3P::new_sanma(5, true, Some(seed), 0, undecided.clone()).unwrap();
         let mut rs = seed | 1;
         let mut n = 0;
         while !st.is_done && n < 100_000 {
@@ -539,9 +555,9 @@ fn kuikae_is_not_selectable_after_pon() {
 }
 
 #[test]
-fn exhaustive_draw_declaration_payments_and_houtei() {
-    // ルール表4章・7章・13章：河底牌はポンできない。海底牌をツモった人はリーチできない。流局のとき、
-    // テンパイの人は宣言を選べる。テンパイ1人なら、ノーテンの2人が1,000点ずつ払う。
+fn exhaustive_draw_tenpai_payments_and_houtei() {
+    // ルール表4章・7章・13章：河底牌はポンできない。海底牌をツモった人はリーチできない。流局時のテンパイは、
+    // 手の形で決まる（宣言の場面はない）。テンパイ2人なら、ノーテンの1人が、2人に1,000点ずつ払う。
     let mut a = Alloc::new();
     let h0 = a.take("123p456p789p11s23s9m");
     let h1 = a.take("99m234p567p345s68s");
@@ -560,26 +576,11 @@ fn exhaustive_draw_declaration_payments_and_houtei() {
         .find(|t| t / 4 == 8)
         .unwrap();
     discard(&mut st, 0, nine_m);
-    // 席1は9萬を2枚持つが、河底牌はポンできない。応える人がいないので流局。
-    assert_eq!(st.zan.stage, ZanStage::Declare);
-    // 東家（席0）はリーチしていないテンパイなので、宣言を聞かれる。
-    assert_eq!(st.current_player, 0);
-    act(
-        &mut st,
-        0,
-        Action::new(ActionType::DeclareNoten, None, vec![], Some(0)),
-    );
-    assert_eq!(st.current_player, 1);
-    act(
-        &mut st,
-        1,
-        Action::new(ActionType::DeclareTenpai, None, vec![], Some(1)),
-    );
-    // 席2はノーテンなので聞かれない。精算して、次の局へ。
-    assert_eq!(st.draw_log.last().unwrap(), &vec![false, true, false]);
-    assert_eq!(scores(&st), vec![49_000, 52_000, 49_000]);
-    // 親がノーテン：親は流れ、積み棒は増える。
-    assert_eq!((st.oya, st.honba), (1, 1));
+    // 席1は9萬を2枚持つが、河底牌はポンできない。応える人がいないので流局。席0・席1がテンパイ、席2がノーテン。
+    assert_eq!(st.draw_log.last().unwrap(), &vec![true, true, false]);
+    assert_eq!(scores(&st), vec![51_000, 51_000, 48_000]);
+    // 親がテンパイ：連荘し、積み棒が増える。
+    assert_eq!((st.oya, st.honba), (0, 1));
 }
 
 #[test]
@@ -599,10 +600,10 @@ fn kan_flips_indicator_at_once_and_last_two_rule() {
     assert_eq!(st.wall.drawable_count, 0);
     assert!(st.zan.draw_rinshan);
     assert_eq!(st.zan.kan_count, 1);
+    // 補充の牌の後の打牌が、局の最後の打牌（河底牌）。応える人がいないので、そのまま流局する。
+    assert!(st.draw_log.is_empty());
     tsumogiri(&mut st);
-    assert!(st.zan.houtei_discard);
-    pass_all(&mut st);
-    assert_eq!(st.zan.stage, ZanStage::Declare);
+    assert_eq!(st.draw_log.len(), 1);
 
     let mut a = Alloc::new();
     let h0 = a.take("2222p456p789p11s23s");
@@ -989,4 +990,69 @@ fn pon_leaving_only_kuikae_tiles_in_open_waits_is_not_offered() {
     );
     let st = kuikae_only_scene(true);
     assert!(!has(&st, 1, ActionType::Pon));
+}
+
+#[test]
+fn zan_preset_plays_through_nagashi() {
+    // 流しの扱いはプリセットの値（いまの本体の流し満貫と同じ扱い。利用者の指示「ほかのルールに準拠で一旦」）。
+    // 流しが起きても、対局は止まらない。
+    for seed in 0..30u64 {
+        play_random(seed, SanmaRule::default_zan());
+    }
+}
+
+#[test]
+fn preset_nagashi_is_settled_like_the_engines_nagashi_mangan() {
+    // プリセットの流しの扱い（ルール表15章の当面の扱い）：子の流しはツモアガリの役満の点数（親20,000・子12,000）と
+    // 役満祝儀5枚オール。積み棒の分は足さず、供託は場に残り、テンパイ料はない。連荘は流局時の親のテンパイで決まり、
+    // 積み棒は増える。
+    let mut a = Alloc::new();
+    let h0 = a.take("123p456p789p11s23s9m");
+    let h1 = a.take("99m234p567p345s68s");
+    let h2 = a.take(OTHER1);
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], vec![], dead);
+    st.sanma = SanmaRule::default_zan();
+    st.honba = 1;
+    st.riichi_sticks = 1;
+    st.players[2].score -= 1000;
+    st.players[1].discards = a.take("1z");
+    st.players[1].nagashi_eligible = true;
+    let nine_m = st.players[0]
+        .hand
+        .iter()
+        .copied()
+        .find(|t| t / 4 == 8)
+        .unwrap();
+    discard(&mut st, 0, nine_m);
+    let w = st.zan.wins.last().unwrap();
+    assert_eq!(w.winner, 1);
+    assert_eq!(w.points, [-20_000, 32_000, -12_000]);
+    assert_eq!(w.chips, [-5, 10, -5]);
+    assert_eq!(scores(&st), vec![30_000, 82_000, 37_000]);
+    assert_eq!((st.oya, st.honba, st.riichi_sticks), (0, 2, 1));
+}
+
+#[test]
+fn discard_records_danger_and_genbutsu() {
+    // 対局AIの入力（設計書 3.3・6.1）：捨て牌ごとに、切られた時点の危険度を記録する。現物は、その席が捨てた牌、
+    // リーチの後に通った牌、最後の打牌の後に通った牌（次にツモるまで）。
+    let mut a = Alloc::new();
+    let mut h0 = a.take("1m9m1p9p1s9s1z2z3z4z5z6z2p");
+    let x = a.kind(13); // 5筒
+    h0.push(x);
+    let (h1, h2) = idle_hands(&mut a);
+    let draws = a.take("6z3z3z");
+    let dead = dead_default(&mut a);
+    let mut st = scene([h0, h1, h2], draws, dead);
+    discard(&mut st, 0, x);
+    pass_all(&mut st);
+    let d = &st.zan.river[0];
+    assert_eq!((d.seat, d.tile, d.order), (0, x, 0));
+    assert_eq!(d.danger[0], [0; 5], "切った本人の所は0");
+    assert!(d.danger[1][0] > 0, "5筒は、席1に両面で当たりうる");
+    // 5筒は、席0の現物（捨てた）で、席1・2にとっては通った牌（席1はツモしたので消え、席2はまだ残る）。
+    assert!(st.zan_genbutsu(0)[13]);
+    assert!(!st.zan_genbutsu(1)[13]);
+    assert!(st.zan_genbutsu(2)[13]);
 }

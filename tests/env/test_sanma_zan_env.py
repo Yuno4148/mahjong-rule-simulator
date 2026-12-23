@@ -8,7 +8,7 @@ from riichienv import ActionType, RiichiEnv, SanmaRule, WallKind
 
 
 def zan_rule() -> SanmaRule:
-    # 流しの扱いは決まっていない（ルール表15章）。試験が値を渡す（設計書 7.2）。
+    # 流しの項目に、プリセットと違う値を渡す（どの値の組み合わせでも動くことを確かめる。設計書 7.2）。
     return SanmaRule(
         preset="zan",
         nagashi_dealer_renchan=False,
@@ -31,7 +31,7 @@ def play(seed: int) -> RiichiEnv:
             legal = o.legal_actions()
             if not legal:
                 continue
-            assert o.zan and len(o.mask()) == 92
+            assert o.zan and len(o.mask()) == 90
             pref = [a for a in legal if a.action_type in (ActionType.TSUMO, ActionType.RON, ActionType.RIICHI)]
             actions[pid] = rng.choice(pref) if pref and rng.random() < 0.7 else rng.choice(legal)
         obs = env.step(actions)
@@ -53,7 +53,7 @@ def test_zan_env_starts_with_the_rule_values():
     env = RiichiEnv(game_mode="3p-red-half", seed=1, rule=zan_rule())
     obs = env.reset()
     assert env.scores() == [50_000] * 3
-    assert env.action_space_size == 92
+    assert env.action_space_size == 90
     assert env.sanma_rule.starting_score == 50_000
     o = obs[0]
     assert o.zan_stage == "play" and o.chips == [0, 0, 0]

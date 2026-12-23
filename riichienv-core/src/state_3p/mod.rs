@@ -314,15 +314,44 @@ impl GameState3P {
                 h.sort();
                 h
             });
-            obs.declared = std::array::from_fn(|i| match self.zan.declared[i] {
-                Some(true) => 1,
-                Some(false) => 0,
-                None => -1,
+            obs.start_oya = self.zan.start.map_or(0, |(o, _)| o);
+            obs.wall_remaining = self.wall.drawable_count;
+            obs.kan_count = self.zan.kan_count;
+            obs.replacement_left = 8u8.saturating_sub(self.wall.rinshan_draw_count);
+            obs.ippatsu = std::array::from_fn(|i| {
+                self.players[i].riichi_declared && self.players[i].ippatsu_cycle
             });
+            obs.double_riichi = std::array::from_fn(|i| {
+                self.players[i].riichi_declared && self.players[i].double_riichi_declared
+            });
+            obs.river_zan = self
+                .zan
+                .river
+                .iter()
+                .map(|d| {
+                    let mut row = vec![
+                        d.seat as i32,
+                        d.tile as i32,
+                        d.order as i32,
+                        d.tsumogiri as i32,
+                        d.riichi_declaration as i32,
+                        d.called as i32,
+                    ];
+                    for c in &d.danger {
+                        row.extend(c.iter().map(|&v| v as i32));
+                    }
+                    row
+                })
+                .collect();
+            obs.genbutsu = (0..NP).map(|t| self.zan_genbutsu(t).to_vec()).collect();
+            obs.chips_bonus = self.zan.chips_bonus;
+            obs.chips_tobi = self.zan.chips_tobi;
+            obs.chips_settle = self.zan.chips_settle;
+            obs.ura_shown = self.zan.ura_shown.iter().map(|&t| t as u32).collect();
+            obs.renchan = self.zan.renchan;
             obs.zan_stage = match self.zan.stage {
                 zan::ZanStage::Play => "play",
                 zan::ZanStage::Pocchi { .. } => "pocchi",
-                zan::ZanStage::Declare => "declare",
                 zan::ZanStage::AllLast => "all_last",
             }
             .to_string();

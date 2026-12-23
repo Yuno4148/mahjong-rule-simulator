@@ -282,8 +282,6 @@ pub struct SanmaRule {
 
     // ---- 流局 ----
     pub abortive_draws: bool,
-    /// 流局時に、テンパイの人が、宣言するかを選べるか（選べなければ、自動）。
-    pub declare_tenpai: bool,
     pub tenpai_shape: TenpaiShape,
     pub nagashi: Nagashi,
     /// 流し（役満）で、親が連荘するか。値なしは、決まっていない（流しが起きたらエラー）。
@@ -393,7 +391,6 @@ impl SanmaRule {
             riichi_when: RiichiWhen::ThreeDrawable,
             double_ron_renchan: DoubleRonRenchan::AnyDealer,
             abortive_draws: true,
-            declare_tenpai: false,
             tenpai_shape: TenpaiShape::Current,
             nagashi: Nagashi::Mangan,
             nagashi_dealer_renchan: None,
@@ -420,7 +417,7 @@ impl SanmaRule {
         }
     }
 
-    /// ザンルール（docs/sanma_zan_rules.md）。流しの5つの項目は、値を持たない（ルール表15章で保留）。
+    /// ザンルール（docs/sanma_zan_rules.md）。流しの5つの項目は、仮の値（いまの本体の流し満貫と同じ扱い。ルール表15章）。
     pub fn default_zan() -> Self {
         Self {
             kuikae_forbidden: true,
@@ -462,14 +459,16 @@ impl SanmaRule {
             riichi_when: RiichiWhen::NotHaiteiDrawer,
             double_ron_renchan: DoubleRonRenchan::HeadWinner,
             abortive_draws: false,
-            declare_tenpai: true,
             tenpai_shape: TenpaiShape::ExcludeSelfUsed,
             nagashi: Nagashi::Yakuman,
-            nagashi_dealer_renchan: None,
-            nagashi_honba_increases: None,
-            nagashi_takes_sticks: None,
-            nagashi_tenpai_payments: None,
-            nagashi_adds_honba: None,
+            // 流しのアガリとしての扱いは、利用者の指示（2026-12-10「ほかのルールに準拠で一旦」）で、いまの本体
+            // （天鳳・雀魂の設定）の流し満貫と同じ扱いにする：アガリとしない（連荘は親のテンパイだけで決まる）、
+            // 流局として積み棒が増える、供託は場に残る、テンパイ料の受け渡しはしない、点数に積み棒の分を足さない。
+            nagashi_dealer_renchan: Some(false),
+            nagashi_honba_increases: Some(true),
+            nagashi_takes_sticks: Some(false),
+            nagashi_tenpai_payments: Some(false),
+            nagashi_adds_honba: Some(false),
             bust: Bust::ZeroOrBelow,
             west_round: false,
             all_last_dealer: AllLastDealer::Choose,
@@ -601,7 +600,7 @@ impl SanmaRule {
     /// - 役の表が `Current`（いまの進行）：新しい項目は、どれも「いまの動き」の値でなければならない（いまの
     ///   進行は、新しい項目を読まない）。
     /// - 役の表が `Zan`（ザンルールの進行、state_3p/zan.rs）：進行が1つずつ読む項目（点数表、積み棒、持ち点、
-    ///   テンパイ料、オープンリーチ、ダブロンの連荘、テンパイの宣言、トビ、残ったリーチ棒、流しの5項目、
+    ///   テンパイ料、オープンリーチ、ダブロンの連荘、トビ、残ったリーチ棒、流しの5項目、
     ///   チップ、精算の表、赤、白ポッチ、七対子の4枚使い、食い換え、国士無双の暗槓へのロン）のほかは、
     ///   プリセット `zan` の値でなければならない。
     fn validate_flow(&self) -> Result<(), String> {
@@ -617,7 +616,6 @@ impl SanmaRule {
                     "noten_pool",
                     "open_riichi",
                     "double_ron_renchan",
-                    "declare_tenpai",
                     "bust",
                     "leftover_sticks_to_top",
                     "nagashi_dealer_renchan",
@@ -1008,8 +1006,13 @@ mod tests {
         for (i, &r) in han_to_row.iter().enumerate() {
             assert_eq!(table[i], rows[r], "{} 翻", i + 1);
         }
-        // 流しのアガリとしての扱いは、決まっていない。値を入れれば使える。
-        assert!(z.nagashi_terms().is_err());
+        // 流しのアガリとしての扱いは、いまの本体の流し満貫と同じ（利用者の指示「ほかのルールに準拠で一旦」）。
+        assert_eq!(z.nagashi_terms(), Ok([false, true, false, false, false]));
+        let undecided = SanmaRule {
+            nagashi_dealer_renchan: None,
+            ..z.clone()
+        };
+        assert!(undecided.nagashi_terms().is_err());
         let decided = SanmaRule {
             nagashi_dealer_renchan: Some(true),
             nagashi_honba_increases: Some(true),
@@ -1115,14 +1118,12 @@ mod tests {
         // いまの進行（役の表が Current）では、新しい項目は変えられない。
         let mixed = SanmaRule {
             open_riichi: true,
-            declare_tenpai: true,
             ..SanmaRule::default()
         };
         assert!(mixed.validate().is_err());
         // ザンルールの進行では、進行が1つずつ読む項目は変えられる。読まない項目は変えられない。
         let zan_variant = SanmaRule {
             open_riichi: false,
-            declare_tenpai: false,
             starting_score: 40000,
             bust: Bust::BelowZero,
             ..SanmaRule::default_zan()

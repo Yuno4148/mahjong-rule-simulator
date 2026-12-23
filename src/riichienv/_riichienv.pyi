@@ -141,7 +141,6 @@ class SanmaRule:
     riichi_when: RiichiWhen
     double_ron_renchan: DoubleRonRenchan
     abortive_draws: bool
-    declare_tenpai: bool
     tenpai_shape: TenpaiShape
     nagashi: Nagashi
     nagashi_dealer_renchan: bool | None
@@ -292,8 +291,6 @@ class ActionType:
     KYUSHU_KYUHAI: ActionType
     KITA: ActionType
     OPEN_RIICHI: ActionType
-    DECLARE_TENPAI: ActionType
-    DECLARE_NOTEN: ActionType
     CONTINUE_GAME: ActionType
     END_GAME: ActionType
     POCCHI_WIN: ActionType
@@ -753,12 +750,24 @@ class Observation3P:
     last_tedashis: list[int | None]
     last_discard: int | None
     zan: bool
-    """ザンルールの進行の観測か（行動の番号の表は 92 個）。"""
+    """ザンルールの進行の観測か（行動の番号の表は 90 個）。"""
     chips: list[int]
     flowers: list[list[int]]
     open_hands: list[list[int]]
-    declared: list[int]
     zan_stage: str
+    start_oya: int
+    wall_remaining: int
+    kan_count: int
+    replacement_left: int
+    ippatsu: list[bool]
+    double_riichi: list[bool]
+    river_zan: list[list[int]]
+    genbutsu: list[list[bool]]
+    chips_bonus: list[int]
+    chips_tobi: list[int]
+    chips_settle: list[int]
+    ura_shown: list[int]
+    renchan: bool
     @property
     def hand(self) -> list[int]:
         """Shorthand for ``hands[player_id]``."""
@@ -1085,6 +1094,12 @@ class RiichiEnv:
     def last_error(self) -> str | None: ...
     def chips(self) -> list[int]:
         """ZAN games only: chip changes of the game by seat."""
+    def zan_chips(self) -> dict[str, list[int]]:
+        """ZAN games only: chips by seat, split into total, bonus, tobi and settle."""
+    def zan_wins(self) -> list[dict[str, Any]]:
+        """ZAN games only: the wins (and nagashi) of the game."""
+    def zan_inputs(self, obs: Observation3P) -> dict[str, Any]:
+        """ZAN games only: the AI input tokens for an observation (docs/sanma_zan_ai_design.md)."""
     @property
     def game_mode(self) -> int: ...
     @property

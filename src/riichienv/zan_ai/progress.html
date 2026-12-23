@@ -1,0 +1,262 @@
+<title>ザンの学習の進み具合</title>
+<meta name="claude:search" content="ザンルール（三人打ち麻雀）の対局AIの学習の進み具合を、グラフで見る画面。前の世代との打ち比べ（評価）での、チップ、着順、アガリ率・放銃率・副露率、局ごとの数字の移り変わりを、見出しごとに1つのグラフにして、更新の回数を横軸に縦に並べる。数字は、Google ドライブにある評価の記録から、開くたびに読む。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 並び：上に状態、その下に評価の記録の見出しごとのグラフ。縦1列。線と点だけ。
+   見た目は、4人打ちの学習の画面（riichienv/ai/solo_report.html）に合わせる。
+   線の色（--s1〜--s6）は、見出しの中の項目の順。明るい画面と暗い画面で、それぞれ見分けられることを確かめた組 */
+:root{--bg:#f8f8f6;--fg:#101414;--fg2:#4a5354;--muted:#8a9192;--rule:#e6e7e3;--axis:#8a9192;
+--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;
+--sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;
+--muted:#7f8886;--rule:#232726;--axis:#7f8886;
+--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121413;--fg:#eef0ee;--fg2:#b4bbb9;--muted:#7f8886;--rule:#232726;--axis:#7f8886;
+--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);padding-block:20px 64px;
+padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:32px}
+h1{font-size:17px;font-weight:600;margin:0 0 8px}h2{font-size:16px;font-weight:600;margin:0 0 4px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 14px;margin:0}
+dt{color:var(--fg2)}dd{margin:0;font-weight:600}
+.key{font-size:13px;color:var(--fg2);margin:0}
+header .key{margin-top:6px}
+.legend{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:13px;margin:0 0 6px}
+.legend i{display:inline-block;width:14px;height:3px;margin:0 5px 3px 0;vertical-align:middle}
+.legend b,.rowhead b{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.legend b{margin-left:5px}
+.rowhead{display:flex;justify-content:flex-end;font-size:13px;margin:0 0 6px}
+button{font:inherit;font-size:12px;line-height:1;margin-top:8px;padding:9px 14px;color:var(--fg2);background:none;
+border:1px solid var(--axis);border-radius:3px}
+svg{display:block;width:100%;height:auto}
+svg text{fill:var(--muted);font-size:10px;font-family:var(--sans)}
+</style>
+<main id="page"><p class="key">記録を読んでいます</p></main>
+<!-- どの見出しに、記録のどの項目を出すか：[見出し, 数字の種類, [[記録の項目, 画面での名前], …], 掛ける数（省くと1）]。
+     見出し1つが、グラフ1つ。項目ごとに、線を1本ずつ重ねる（だから、1つの見出しには同じ単位の項目だけを入れる。
+     線の色は6つなので、項目は6つまで）。種類：rate＝割合（画面では%）、num＝そのままの数。
+     画面での名前は、見出しと重ならない短いものにする（項目が1つの見出しでは、名前は画面に出さない）。
+     項目は、評価が記録するものだけ（試験で確かめる）。半荘の数と、役満・華牌4枚のチップは、グラフにしない
+     （役満と華牌4枚のチップは、1回あたりの枚数がルールで決まっていて、回数のグラフと同じ形になる）。
+     「合計」は、打ち比べの平均チップ（成績を記録する前の評価にもある。成績の chips と同じ値）。 -->
+<script type="application/json" id="groups">
+[
+  ["1半荘あたりのチップ", "num", [["chips_per_new_seat", "合計"], ["settle_chips", "精算"]]],
+  ["祝儀のチップ（1半荘あたり）", "num",
+    [["ippatsu_chips", "一発"], ["ura_chips", "裏ドラ"], ["pocchi_chips", "白ポッチ"], ["tobi_chips", "飛び賞"]]],
+  ["着順", "rate", [["rank1", "1着"], ["rank2", "2着"], ["rank3", "3着"]]],
+  ["最終持ち点（1半荘あたり）", "num", [["score", "最終持ち点"]]],
+  ["トビの回数（1半荘あたり）", "num", [["tobi", "トビの回数"]]],
+  ["局の結果（1局あたり）", "rate",
+    [["win", "アガリ率"], ["deal_in", "放銃率"], ["riichi", "リーチ率"], ["open_riichi", "オープンリーチ率"],
+      ["call", "副露率"], ["tenpai", "テンパイ率"]]],
+  ["祝儀の回数（1半荘あたり）", "num", [["ippatsu_n", "一発"], ["ura_n", "裏ドラの枚数"], ["pocchi_n", "白ポッチ"]]],
+  ["役満と華牌4枚（1000半荘あたりの回数）", "num", [["yakuman_n", "役満"], ["flowers4_n", "華牌4枚"]], 1000],
+  ["局ごとの副露率", "rate",
+    [["call_r0", "東1局"], ["call_r1", "東2局"], ["call_r2", "東3局"], ["call_r3", "南1局"], ["call_r4", "南2局"],
+      ["call_r5", "南3局"]]],
+  ["局ごとのアガリ率", "rate",
+    [["win_r0", "東1局"], ["win_r1", "東2局"], ["win_r2", "東3局"], ["win_r3", "南1局"], ["win_r4", "南2局"],
+      ["win_r5", "南3局"]]]
+]
+</script>
+<script>
+"use strict";
+{
+// ザンの学習の進み具合の画面。数字は、学習が書いている評価の記録（eval.jsonl。前の世代との打ち比べでの、新しい世代の
+// 席の成績）そのものを、Google ドライブから読む。開いたときに読み、開いている間は5分おきに読み直す。
+// 画面のための数字のファイルは作らない。
+
+// 記録の置き場所：Google ドライブの、学習の置き場所（runs/zan1）の eval.jsonl。置き場所を変えたら、file を書き換える
+const SOURCE = { server: "Google Drive", tool: "download_file_content", file: "1t2FWrBZrTkoP65IUUNJiu7bjUKAgrxNr" };
+const REREAD = 5 * 60 * 1000; // 開いている間に読み直す間隔
+
+// どの見出しに、記録のどの項目を出すかは、下の JSON（id="groups"）に書く。
+const GROUPS = JSON.parse(document.getElementById("groups").textContent);
+
+const W = 358, LEFT = 40, RIGHT = 6, HEIGHT = 130; // グラフの幅と高さ、左右の余白（左は縦の目盛りの数字）
+const INKS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)"]; // 項目の順の線の色
+const page = document.getElementById("page");
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const f1 = (v) => v.toFixed(1);
+const last = (a) => a[a.length - 1];
+
+// lo〜hi を、切りのいい数で、about 個ほどに刻んだ目盛り
+function ticks(lo, hi, about) {
+  const raw = Math.max(hi - lo, 1e-9) / about;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw);
+  const first = Math.ceil(lo / step) * step;
+  const out = [];
+  for (let i = 0; i <= Math.floor((hi - first) / step + 1e-9); i++) out.push(first + i * step);
+  return out;
+}
+
+// 数字の書き方：割合は%、大きな数は整数、0.1未満は有効数字2桁、それ以外は小数2桁
+function fmt(kind, v) {
+  if (kind === "rate") return (v * 100).toFixed(Math.abs(v) < 0.01 && v !== 0 ? 2 : 1) + "%";
+  if (Math.abs(v) >= 100) return Math.round(v).toLocaleString("ja-JP");
+  if (v !== 0 && Math.abs(v) < 0.1) return String(+v.toPrecision(2));
+  return v.toFixed(2);
+}
+
+// 記録の文字（1行が評価1回ぶんの JSON）を、評価の並びにする。更新の順。同じ更新が2行あれば、後の行
+// （止めて再開すると、同じ更新の評価が2回記録されることがある）。読めない行は飛ばして、その数を bad に入れる
+// （書き足している途中に読むと、最後の行が切れていることがある）。読める行が1つもなければ null
+function rowsOf(text) {
+  const byUpdate = new Map();
+  let bad = 0;
+  for (const line of String(text).split("\n")) {
+    if (!line.trim()) continue;
+    let row = null;
+    try { row = JSON.parse(line.replace(/-?\b(?:NaN|Infinity)\b/g, "null")); } catch (e) { /* 下で数える */ }
+    if (row && typeof row === "object" && Number.isFinite(row.update)) byUpdate.set(row.update, row);
+    else bad += 1;
+  }
+  return byUpdate.size ? { rows: [...byUpdate.values()].sort((x, y) => x.update - y.update), bad } : null;
+}
+
+// ドライブの返事から、記録を取り出す。ファイルの中身は、返事の中に、そのままの文字か、base64 で入っている
+function rowsFrom(result) {
+  const found = [];
+  const take = (v) => { if (typeof v === "string" && v) found.push(v); };
+  for (const block of (result && result.content) || []) {
+    if (!block || typeof block !== "object") continue;
+    take(block.text);
+    if (block.resource && typeof block.resource === "object") { take(block.resource.text); take(block.resource.blob); }
+  }
+  const body = result && (result.structuredContent ?? result.payload);
+  if (body && typeof body === "object") take(body.content);
+  else take(body);
+  for (const s of found) {
+    const plain = rowsOf(s);
+    if (plain) return plain;
+    try {
+      const bytes = Uint8Array.from(atob(s.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+      const decoded = rowsOf(new TextDecoder("utf-8").decode(bytes));
+      if (decoded) return decoded;
+    } catch (e) { /* base64 でなければ、次を試す */ }
+  }
+  return null;
+}
+
+// 記録を、見出しごとのグラフにして描く。extra は、状態の下に足す HTML（読めなかったときの1行と、読み直しのボタン）
+function draw(rows, extra) {
+  const x1 = Math.max(last(rows).update, 10);
+  const px = (x) => LEFT + (x / x1) * (W - LEFT - RIGHT); // 更新 x の横の位置
+
+  // グラフの下の、横の目盛り（更新の回数）
+  function axis() {
+    const out = ticks(0, x1, 4).filter((x) => x < x1 * 0.9).map((x) => `<text x="${f1(px(x))}" y="10" text-anchor="middle">${x}</text>`);
+    out.push(`<text x="${f1(px(x1))}" y="10" text-anchor="end">${x1}</text>`);
+    return `<svg viewBox="0 0 ${W} 12" role="img" aria-label="更新の回数">${out.join("")}</svg>`;
+  }
+
+  // 見出し1つぶんのグラフ：項目ごとに、線と点を1本ずつ重ねる（色は項目の順）。点は、評価1回につき1つ（その項目の記録が
+  // ない評価は、点にしない）。縦の目盛りは0から（負の値があれば、0をはさんで下にものばし、0の線を太く引く）。
+  // グラフの上に、項目が2つ以上なら色・名前・最新の値、1つなら最新の値
+  function chart([title, kind, keys, scale = 1]) {
+    const items = keys.map(([key, name]) => ({
+      name,
+      cols: rows.filter((r) => Number.isFinite(r[key])).map((r) => [r.update, r[key] * scale]),
+    }));
+    const latest = (it) => (it.cols.length ? fmt(kind, last(it.cols)[1]) : "—");
+    const head = items.length === 1
+      ? `<div class="rowhead"><b>${latest(items[0])}</b></div>`
+      : `<p class="legend">${items.map((it, i) =>
+        `<span><i style="background:${INKS[i]}"></i>${esc(it.name)}<b>${latest(it)}</b></span>`).join("")}</p>`;
+    const all = items.flatMap((it) => it.cols.map(([, v]) => v));
+    if (!all.length) return `<section><h2>${esc(title)}</h2>${head}</section>`;
+    let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+    if (hi - lo < 1e-9) hi = 1; // どれも0
+    const pad = (hi - lo) * 0.08;
+    if (hi > 0) hi += pad;
+    if (lo < 0) lo -= pad;
+    const top = 5, floor = HEIGHT - 4;
+    const py = (v) => top + ((hi - v) / (hi - lo)) * (floor - top);
+    const out = [`<svg viewBox="0 0 ${W} ${HEIGHT}" role="img" aria-label="${esc(title)}">`];
+    for (const y of ticks(lo, hi, 3)) {
+      out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(py(y))}" y2="${f1(py(y))}" stroke="var(--rule)"/>`);
+      out.push(`<text x="${LEFT - 4}" y="${f1(py(y) + 3.5)}" text-anchor="end">${fmt(kind, +y.toPrecision(6))}</text>`);
+    }
+    if (lo < 0)
+      out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(py(0))}" y2="${f1(py(0))}" stroke="var(--axis)" stroke-width="1.5"/>`);
+    items.forEach((it, i) => {
+      if (it.cols.length > 1) {
+        const path = it.cols.map(([x, v], k) => `${k ? "L" : "M"}${f1(px(x))},${f1(py(v))}`).join(" ");
+        out.push(`<path d="${path}" fill="none" stroke="${INKS[i]}" stroke-width="2" stroke-linejoin="round"/>`);
+      }
+      for (const [x, v] of it.cols) out.push(`<circle cx="${f1(px(x))}" cy="${f1(py(v))}" r="2.4" fill="${INKS[i]}"/>`);
+    });
+    return `<section><h2>${esc(title)}</h2>${head}${out.join("")}</svg>${axis()}</section>`;
+  }
+
+  const state = `<dt>最後の評価</dt><dd>更新 ${esc(last(rows).update)}</dd>`;
+  page.innerHTML = `<header><h1>ザンルールの対局AI</h1><dl>${state}</dl>${extra}</header>` + GROUPS.map(chart).join("");
+}
+
+// 読めなかったときの1行。理由ごとに、直し方がちがうので分ける
+function why(error) {
+  const code = error && error.code;
+  const said = String((error && error.message) || "").slice(0, 120);
+  if (code === "needs_reauth" || code === "server_not_connected" || code === "selection_required")
+    return "Google ドライブがつながっていません（claude.ai の設定 → コネクタ）";
+  if (["not_in_manifest", "approval_required", "not_granted", "consent_required", "blocked_by_policy"].includes(code))
+    return "Google ドライブを読む許可がありません";
+  if (code === "held_export" && said) return said;
+  if (code === "capability_disabled" || code === "capability_removed" || code === "held_export")
+    return "この開き方では、Google ドライブを読めません";
+  if (code === "tool_error") return `Google ドライブが失敗を返しました（${said || "理由不明"}）`;
+  return `Google ドライブから読めませんでした（${code || "理由不明"}）`;
+}
+// 読むことを断られた理由。出していた数字も消す（approval_required は入れない：読み直しのたびに許可が要る設定だと、
+// 開いている間の読み直しだけが断られる。そのときは、許可を得て読んだ数字は残し、ボタンで読み直せるようにする）
+const DENIED = ["needs_reauth", "server_not_connected", "not_in_manifest", "blocked_by_policy", "not_granted", "consent_required"];
+
+let mcp = null; // ドライブを読む口
+let rows = null; // いま描いている記録
+let note = ""; // 読めなかったときの1行
+let retry = false; // 読み直しのボタンを出すか
+function paint() {
+  const extra = (note ? `<p class="key">${esc(note)}</p>` : "") + (retry ? '<button type="button" id="again">もう一度読む</button>' : "");
+  if (rows) draw(rows, extra);
+  else page.innerHTML = `<header>${extra || '<p class="key">記録を読んでいます</p>'}</header>`;
+  const button = document.getElementById("again");
+  if (button) button.addEventListener("click", read);
+}
+function show(result) {
+  const got = rowsFrom(result);
+  if (got) {
+    rows = got.rows;
+    note = got.bad ? `記録に、読めない行が${got.bad}行ありました` : "";
+    retry = false;
+  } else {
+    const shape = ((result && result.content) || []).map((b) => (b && b.type) || "?").join("・") || "なし";
+    note = `記録を読み取れませんでした（返事の形：${shape}）`;
+    retry = true;
+  }
+  paint();
+}
+function fail(error) {
+  if (DENIED.includes(error && error.code)) rows = null;
+  note = (rows ? "読み直せませんでした。" : "") + why(error);
+  retry = true;
+  paint();
+}
+// 1回読む。許可を求める表示が出せる呼び方（開いたときと、ボタンを押したとき）
+async function read() {
+  try { show(await mcp.callTool(SOURCE.server, SOURCE.tool, { fileId: SOURCE.file })); } catch (error) { fail(error); }
+}
+
+async function start() {
+  mcp = window.claude && typeof window.claude.use === "function" ? await window.claude.use("mcp") : null;
+  if (!mcp) { note = "この開き方では、Google ドライブを読めません"; paint(); return; }
+  await read();
+  // 開いている間は、REREAD ごとに読み直す。最初に読めなかったときも、ここで読めれば描く
+  mcp.watchTool(SOURCE.server, SOURCE.tool, { fileId: SOURCE.file },
+    (ev) => (ev.type === "data" ? show(ev.result) : fail(ev.error)), { refetchInterval: REREAD });
+}
+start();
+}
+</script>

@@ -806,8 +806,6 @@ impl Observation {
             ActionType::Kita => None, // 3P only, not supported
             // 三人打ちの設定の行動（四人打ちの特徴量にはない）。
             ActionType::OpenRiichi
-            | ActionType::DeclareTenpai
-            | ActionType::DeclareNoten
             | ActionType::ContinueGame
             | ActionType::EndGame
             | ActionType::PocchiWin => None,

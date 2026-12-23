@@ -8,6 +8,7 @@ mod tests;
 pub mod types;
 pub mod yaku;
 mod yaku_3p;
+pub mod zan_ai;
 pub mod zan_eval;
 
 pub mod action;

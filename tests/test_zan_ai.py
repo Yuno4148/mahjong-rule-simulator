@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from riichienv import SanmaRule, zan_inputs_batch
+from riichienv import SanmaRule, zan_inputs_batch, zan_step_batch
 from riichienv.zan_ai import play
 from riichienv.zan_ai.model import KINDS, ZanNet, adapt_state
 from riichienv.zan_ai.play import Decision, gae
@@ -200,11 +200,37 @@ def test_inputs_computed_together_equal_inputs_computed_one_by_one():
                         assert x[k] == y[k], k
         seen += len(one)
         chosen = play._infer(play._gather(tables, 2), [net], dims, torch.device("cpu"))
-        for t in tables:
-            if not t.done:
-                play._act(t, chosen)
+        play._advance(tables, chosen, 2)
     assert seen > 60
     assert zan_inputs_batch([], [], 0) == []
+
+
+def test_tables_advanced_together_equal_tables_advanced_one_by_one():
+    # 卓をまとめて（並列に）進めた結果が、対局の写しを1卓ずつ進めた結果と同じ。
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", 5151 + i, [0, 0, 0], False, True) for i in range(3)]
+    net = _net(dims)
+
+    def view(env, obs) -> tuple:
+        legal = {pid: [a.to_dict() for a in o.legal_actions()] for pid, o in obs.items()}
+        return legal, env.done(), play._key(env), env.zan_chips()
+
+    for _ in range(80):
+        chosen = play._infer(play._gather(tables, 2), [net], dims, torch.device("cpu"))
+        live = [t for t in tables if not t.done]
+        actions = [play._actions(t, chosen) for t in live]
+        assert all(actions)
+        one = []
+        for t, a in zip(live, actions):
+            copy = t.env.clone()
+            one.append(view(copy, copy.step(a)))
+        together = zan_step_batch([t.env for t in live], actions, 3)
+        assert [view(t.env, obs) for t, obs in zip(live, together)] == one
+        for t, obs in zip(live, together):
+            t.obs = obs
+            play._after_step(t)
+    assert zan_step_batch([], [], 0) == []
 
 
 def test_skipping_forced_decisions_does_not_change_the_game():

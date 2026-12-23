@@ -38,29 +38,98 @@ fn f32_bytes<'py>(py: Python<'py>, values: impl IntoIterator<Item = f32>) -> Bou
     PyBytes::new(py, &bytes)
 }
 
-/// `zan_inputs` の1件分を、Python の dict にする。
-fn zan_inputs_dict(
-    py: Python<'_>,
-    inp: &riichienv_core::zan_ai::tokens::ZanInputs,
-) -> PyResult<Py<PyAny>> {
-    use riichienv_core::zan_ai::tokens;
-    let bytes = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+/// 仕事を1件ずつ、手の空いたスレッドに配って片付ける（件数で等分して配ると、重い仕事が片寄った組を、ほかの
+/// スレッドが待つことになる）。結果は、仕事の並びの順に返す。`threads` が 0 なら、使えるコアの全部を使う。
+/// スレッドは、Python のオブジェクトには触らない。
+fn run_parallel<T: Send, R: Send>(
+    items: Vec<T>,
+    threads: usize,
+    f: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let n = items.len();
+    let cores = std::thread::available_parallelism().map_or(1, |x| x.get());
+    let threads = if threads == 0 { cores } else { threads }.min(n);
+    if threads <= 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let work = std::sync::Mutex::new(items.into_iter().enumerate());
+    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let next = work.lock().unwrap().next();
+                        let Some((i, item)) = next else { break };
+                        done.push((i, f(item)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        for h in handles {
+            for (i, r) in h.join().unwrap() {
+                out[i] = Some(r);
+            }
+        }
+    });
+    out.into_iter().map(|r| r.unwrap()).collect()
+}
+
+/// `zan_inputs` の1件分を、Python に渡す形（little-endian の float32 の bytes）に詰めたもの。
+struct ZanPacked {
+    round: Vec<u8>,
+    players: Vec<u8>,
+    discards: Vec<u8>,
+    n_discards: usize,
+    melds: Vec<u8>,
+    n_melds: usize,
+    kinds: Vec<u8>,
+    hand: Vec<u8>,
+    cands: Vec<u8>,
+    candidates: Vec<riichienv_core::zan_ai::tokens::Candidate>,
+    progress: f32,
+    scene: usize,
+}
+
+/// 入力を、Python に渡す形に詰める（Python のオブジェクトには触らないので、スレッドの中で呼べる）。
+fn zan_pack(inp: riichienv_core::zan_ai::tokens::ZanInputs) -> ZanPacked {
+    let bytes = |v: &[f32]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(v.len() * 4);
+        for x in v {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        out
+    };
+    ZanPacked {
+        round: bytes(&inp.round),
+        players: bytes(&inp.players),
+        discards: bytes(&inp.discards),
+        n_discards: inp.n_discards,
+        melds: bytes(&inp.melds),
+        n_melds: inp.n_melds,
+        kinds: bytes(&inp.kinds),
+        hand: bytes(&inp.hand),
+        cands: bytes(&inp.cands),
+        candidates: inp.candidates,
+        progress: inp.progress,
+        scene: inp.scene,
+    }
+}
+
+/// 詰めた入力の1件分を、Python の dict にする。
+fn zan_inputs_dict(py: Python<'_>, inp: &ZanPacked) -> PyResult<Py<PyAny>> {
     let d = pyo3::types::PyDict::new(py);
-    d.set_item("round", pyo3::types::PyBytes::new(py, &bytes(&inp.round)))?;
-    d.set_item(
-        "players",
-        pyo3::types::PyBytes::new(py, &bytes(&inp.players)),
-    )?;
-    d.set_item(
-        "discards",
-        pyo3::types::PyBytes::new(py, &bytes(&inp.discards)),
-    )?;
+    d.set_item("round", PyBytes::new(py, &inp.round))?;
+    d.set_item("players", PyBytes::new(py, &inp.players))?;
+    d.set_item("discards", PyBytes::new(py, &inp.discards))?;
     d.set_item("n_discards", inp.n_discards)?;
-    d.set_item("melds", pyo3::types::PyBytes::new(py, &bytes(&inp.melds)))?;
+    d.set_item("melds", PyBytes::new(py, &inp.melds))?;
     d.set_item("n_melds", inp.n_melds)?;
-    d.set_item("kinds", pyo3::types::PyBytes::new(py, &bytes(&inp.kinds)))?;
-    d.set_item("hand", pyo3::types::PyBytes::new(py, &bytes(&inp.hand)))?;
-    d.set_item("cands", pyo3::types::PyBytes::new(py, &bytes(&inp.cands)))?;
+    d.set_item("kinds", PyBytes::new(py, &inp.kinds))?;
+    d.set_item("hand", PyBytes::new(py, &inp.hand))?;
+    d.set_item("cands", PyBytes::new(py, &inp.cands))?;
     d.set_item("n_cands", inp.candidates.len())?;
     let cands = pyo3::types::PyList::empty(py);
     for c in &inp.candidates {
@@ -69,8 +138,12 @@ fn zan_inputs_dict(
     d.set_item("candidates", cands)?;
     d.set_item("progress", inp.progress)?;
     d.set_item("scene", inp.scene)?;
-    d.set_item("dims", tokens::dims().to_vec())?;
+    d.set_item("dims", riichienv_core::zan_ai::tokens::dims().to_vec())?;
     Ok(d.unbind().into())
+}
+
+fn zan_only() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err("ZAN three-player games only")
 }
 
 /// ZAN games only: `RiichiEnv.zan_inputs` for many observations at once, computed on `threads` threads
@@ -81,56 +154,81 @@ fn zan_inputs_dict(
 pub fn zan_inputs_batch<'py>(
     py: Python<'py>,
     envs: Vec<PyRef<'py, RiichiEnv>>,
-    obs: Vec<riichienv_core::observation_3p::Observation3P>,
+    obs: Vec<PyRef<'py, riichienv_core::observation_3p::Observation3P>>,
     threads: usize,
 ) -> PyResult<Py<PyAny>> {
     use riichienv_core::observation_3p::Observation3P;
     use riichienv_core::state_3p::GameState3P;
-    use riichienv_core::zan_ai::tokens::{self, ZanInputs};
+    use riichienv_core::zan_ai::tokens;
     if envs.len() != obs.len() {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "zan_inputs_batch needs one game for each observation",
         ));
     }
-    let mut states: Vec<&GameState3P> = Vec::with_capacity(envs.len());
-    for e in &envs {
+    let mut work: Vec<(&GameState3P, &Observation3P)> = Vec::with_capacity(envs.len());
+    for (e, o) in envs.iter().zip(&obs) {
         match &e.variant {
-            GameStateVariant::ThreePlayer(s) if s.is_zan() => states.push(s),
-            _ => {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "zan_inputs supports ZAN three-player games only",
-                ));
-            }
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => work.push((s, &**o)),
+            _ => return Err(zan_only()),
         }
     }
-    let one = |s: &GameState3P, o: &Observation3P| -> ZanInputs {
-        tokens::build(s, o, &s.zan_legal_actions(o.player_id))
-    };
-    let n = states.len();
-    let cores = std::thread::available_parallelism().map_or(1, |x| x.get());
-    let threads = if threads == 0 { cores } else { threads }.min(n.max(1));
-    let mut out: Vec<ZanInputs> = vec![ZanInputs::default(); n];
-    if threads <= 1 {
-        for i in 0..n {
-            out[i] = one(states[i], &obs[i]);
-        }
-    } else {
-        // 件数をほぼ同じに分けて、スレッドごとに計算する。スレッドは、Python のオブジェクトには触らない。
-        let chunk = n.div_ceil(threads);
-        std::thread::scope(|scope| {
-            let parts = states.chunks(chunk).zip(obs.chunks(chunk));
-            for ((st, ob), dst) in parts.zip(out.chunks_mut(chunk)) {
-                scope.spawn(move || {
-                    for i in 0..st.len() {
-                        dst[i] = one(st[i], &ob[i]);
-                    }
-                });
-            }
-        });
-    }
+    let packed = run_parallel(work, threads, |(s, o)| {
+        zan_pack(tokens::build(s, o, &s.zan_legal_actions(o.player_id)))
+    });
     let list = pyo3::types::PyList::empty(py);
-    for inp in &out {
+    for inp in &packed {
         list.append(zan_inputs_dict(py, inp)?)?;
+    }
+    Ok(list.unbind().into())
+}
+
+/// ZAN games only: `RiichiEnv.step` for many games at once, advanced on `threads` threads (0: every core
+/// this process may use). `actions[i]` are the actions for `envs[i]`. Returns the observations each `step`
+/// would return, in the same order. An illegal action raises, as `step` does; the other games of the call
+/// have then been advanced.
+#[pyfunction]
+#[pyo3(signature = (envs, actions, threads=0))]
+pub fn zan_step_batch<'py>(
+    py: Python<'py>,
+    mut envs: Vec<PyRefMut<'py, RiichiEnv>>,
+    actions: Vec<HashMap<u8, AnyAction>>,
+    threads: usize,
+) -> PyResult<Py<PyAny>> {
+    use riichienv_core::observation_3p::Observation3P;
+    use riichienv_core::state_3p::GameState3P;
+    if envs.len() != actions.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "zan_step_batch needs the actions of each game",
+        ));
+    }
+    let mut work: Vec<(&mut GameState3P, HashMap<u8, Action>)> = Vec::with_capacity(envs.len());
+    for (e, a) in envs.iter_mut().zip(actions) {
+        match &mut e.variant {
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => {
+                work.push((s, a.into_iter().map(|(k, v)| (k, v.0)).collect()));
+            }
+            _ => return Err(zan_only()),
+        }
+    }
+    let stepped = run_parallel(work, threads, |(s, a)| {
+        s.step(&a);
+        if let Some(e) = &s.last_error {
+            return Err(e.clone());
+        }
+        let active = s.active_players.clone();
+        let obs: Vec<(u8, Observation3P)> = active
+            .into_iter()
+            .map(|p| (p, s.get_observation(p)))
+            .collect();
+        Ok(obs)
+    });
+    let list = pyo3::types::PyList::empty(py);
+    for r in stepped {
+        let obs: HashMap<u8, Observation3P> = r
+            .map_err(pyo3::exceptions::PyValueError::new_err)?
+            .into_iter()
+            .collect();
+        list.append(obs.into_pyobject(py)?)?;
     }
     Ok(list.unbind().into())
 }
@@ -1045,7 +1143,7 @@ impl RiichiEnv {
             ));
         }
         let legal = s.zan_legal_actions(obs.player_id);
-        zan_inputs_dict(py, &tokens::build(s, &obs, &legal))
+        zan_inputs_dict(py, &zan_pack(tokens::build(s, &obs, &legal)))
     }
 
     /// Phase-1 AI tokens for an observation this game gave to a player.

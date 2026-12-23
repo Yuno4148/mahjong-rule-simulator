@@ -47,6 +47,7 @@ from ._riichienv import (
     parse_hand,
     parse_tile,
     zan_inputs_batch,
+    zan_step_batch,
 )
 from .action import Action, Action3P, ActionType
 from .game_mode import GameType
@@ -88,6 +89,7 @@ __all__ = [
     "parse_hand",
     "parse_tile",
     "zan_inputs_batch",
+    "zan_step_batch",
     "Action",
     "Action3P",
     "ActionType",

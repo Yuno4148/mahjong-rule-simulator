@@ -5,8 +5,9 @@
 最新の重みの席の判断を、学習のデータとして残す。
 
 速さのための作り：入力の計算は、判断の要る席の分をまとめて、本体の側でコアの数だけ並列に計算する
-（`zan_inputs_batch`）。選べる行動が1つしかなく、学習のデータにも残さない判断は、入力の計算も推論もせずに、その
-行動を渡す。推論の結果（選んだ候補・その対数確率・価値）は、まとめて1回で取り出す。
+（`zan_inputs_batch`）。卓を進める処理も、進める卓の分をまとめて、本体の側で並列に行う（`zan_step_batch`）。
+選べる行動が1つしかなく、学習のデータにも残さない判断は、入力の計算も推論もせずに、その行動を渡す。
+推論の結果（選んだ候補・その対数確率・価値）は、まとめて1回で取り出す。
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from riichienv import ActionType, RiichiEnv, SanmaRule, zan_inputs_batch
+from riichienv import ActionType, RiichiEnv, SanmaRule, zan_inputs_batch, zan_step_batch
 
 from .model import ZanNet, collate
 
@@ -160,8 +161,8 @@ def _infer(jobs, nets: list[ZanNet], dims: list[int], device: torch.device, mete
     return chosen
 
 
-def _act(t: Table, chosen: dict, meter: dict | None = None) -> None:
-    """1つの卓に行動を渡し、局の区切りと終わりを記録する。"""
+def _actions(t: Table, chosen: dict, meter: dict | None = None) -> dict:
+    """1つの卓の、いま渡す行動を決める（選んだ候補、2段の行動の2つ目、1つしか選べない行動）。残す判断は、記録する。"""
     actions = {}
     for pid in sorted(t.obs):
         legal = t.obs[pid].legal_actions()
@@ -187,10 +188,11 @@ def _act(t: Table, chosen: dict, meter: dict | None = None) -> None:
             t.traces[pid].decisions.append(
                 Decision(inp, c, lp, (v[0], v[1]), inp["progress"], t.kyoku, _bonus(t.env)[pid])
             )
-    if actions:
-        start = time.perf_counter()
-        t.obs = t.env.step(actions)
-        _tick(meter, "step", start)
+    return actions
+
+
+def _after_step(t: Table) -> None:
+    """卓を進めた後：局の区切りと終わりを記録する。"""
     if t.env.done():
         t.kyoku_end_bonus.append(_bonus(t.env))
         t.done = True
@@ -206,6 +208,24 @@ def _act(t: Table, chosen: dict, meter: dict | None = None) -> None:
         t.obs = t.env.get_observations()
 
 
+def _advance(tables: list[Table], chosen: dict, workers: int = 0, meter: dict | None = None) -> None:
+    """終わっていない卓に行動を渡して進め、局の区切りと終わりを記録する。卓を進める処理は、本体の側でまとめて、
+    コアの数だけ並列に行う。"""
+    live = [t for t in tables if not t.done]
+    moving, actions = [], []
+    for t in live:
+        a = _actions(t, chosen, meter)
+        if a:
+            moving.append(t)
+            actions.append(a)
+    start = time.perf_counter()
+    for t, obs in zip(moving, zan_step_batch([t.env for t in moving], actions, workers)):
+        t.obs = obs
+    _tick(meter, "step", start)
+    for t in live:
+        _after_step(t)
+
+
 def play(
     tables: list[Table],
     nets: list[ZanNet],
@@ -215,12 +235,11 @@ def play(
     workers: int = 0,
     meter: dict | None = None,
 ) -> None:
-    """卓をすべて終わりまで進める。`workers` は、入力の計算を並列にする数（0 なら、使えるコアの全部）。"""
+    """卓をすべて終わりまで進める。`workers` は、入力の計算と卓を進める処理を並列にする数
+    （0 なら、使えるコアの全部）。"""
     while not all(t.done for t in tables):
         chosen = _infer(_gather(tables, workers, meter), nets, dims, device, meter)
-        for t in tables:
-            if not t.done:
-                _act(t, chosen, meter)
+        _advance(tables, chosen, workers, meter)
 
 
 def returns(t: Table, pid: int, cfg) -> list[tuple]:

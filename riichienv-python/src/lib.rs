@@ -108,6 +108,7 @@ fn _riichienv(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ai_truth::ai_round_schedule, m)?)?;
     m.add_function(wrap_pyfunction!(ai_inputs_layout, m)?)?;
     m.add_function(wrap_pyfunction!(env::zan_inputs_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(env::zan_step_batch, m)?)?;
     m.add_function(wrap_pyfunction!(parse_hand_py, m)?)?;
     m.add_function(wrap_pyfunction!(parse_tile_py, m)?)?;
     m.add_function(wrap_pyfunction!(check_riichi_candidates_py, m)?)?;

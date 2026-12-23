@@ -4,7 +4,7 @@
 
 測るものは2つ。
 
-1. 対局の進め方の内訳。play.py の対局の進め方そのもの（`_gather`・`_infer`・`_act`）を、区間ごとの時間を足しながら
+1. 対局の進め方の内訳。play.py の対局の進め方そのもの（`_gather`・`_infer`・`_advance`）を、区間ごとの時間を足しながら
    回す。決めた数の卓（`--tables`）を、それぞれ半荘の終わりまで打つ（途中で止めると、局の序盤だけを測ることになり、
    入力の計算が実際より軽く出る）。手は、学習の対局と同じく確率で選ぶ。3席とも同じ重みで打つ。判断の記録
    （学習のデータ）は残さず、学習の部分は測らない。
@@ -39,7 +39,7 @@ SECTIONS = {
     "collate": "入力をまとめて計算の場所へ送る",
     "forward": "推論",
     "pick": "推論の結果から手を選んで取り出す",
-    "step": "卓を進める（step）",
+    "step": "卓を進める（zan_step_batch。本体の側で並列）",
     "other": "そのほか（Python の処理）",
     "forward_half": "推論（半精度。GPU のときだけ）",
 }
@@ -64,6 +64,20 @@ class Sample:
         j = self.rng.randrange(self.seen)
         if j < self.size:
             self.items[j] = inp
+
+
+def physical_cores() -> int | None:
+    """実際にあるコアの数（1つのコアを2本に見せている分は、1つと数える）。読めなければ None。"""
+    try:
+        text = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        return None
+    cores = set()
+    for block in text.split("\n\n"):
+        fields = {k.strip(): v.strip() for k, v in (line.split(":", 1) for line in block.splitlines() if ":" in line)}
+        if "core id" in fields:
+            cores.add((fields.get("physical id", "0"), fields["core id"]))
+    return len(cores) or None
 
 
 def clone_ms(env) -> float:
@@ -94,9 +108,7 @@ def measure_play(net, cfg, rule, dims, device, n_tables: int, workers: int, seco
         inferred += len(jobs)
         inferences += bool(jobs)
         chosen = play._infer(jobs, [net], dims, device, meter)
-        for t in tables:
-            if not t.done:
-                play._act(t, chosen, meter)
+        play._advance(tables, chosen, workers, meter)
         loops += 1
         if loops % 50 == 0:  # 写しの時間は、局の進み具合のいろいろな所で測る（上の区間には入れない）
             live = [t for t in tables if not t.done]
@@ -231,9 +243,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--run", type=Path, default=None, help="学習のフォルダ（設定と重みを読むだけ）")
     p.add_argument("--out", type=Path, default=None, help="結果を書くファイル（JSON）")
     p.add_argument(
-        "--tables", default="32,256", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
+        "--tables", default="32,256,1024", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
     )
-    p.add_argument("--workers", type=int, default=0, help="入力の計算を並列にする数（0 なら、使えるコアの全部）")
+    p.add_argument("--workers", type=int, default=0, help="並列の数（0 なら、使えるコアの全部）")
     p.add_argument("--seconds", type=float, default=900.0, help="卓の数1つあたりの、対局を進める秒数の上限")
     p.add_argument("--sample", type=int, default=2048, help="推論の時間を測るために抜き取る入力の数")
     p.add_argument("--batches", default="32,128,512,2048", help="1回の推論に載せる判断の数（コンマ区切り）")
@@ -251,6 +263,7 @@ def main(argv: list[str] | None = None) -> None:
             "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else None,
             "cpu_count": os.cpu_count(),
             "cpu_usable": usable,
+            "cpu_physical": physical_cores(),
             "memory_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1),
             "torch_threads": torch.get_num_threads(),
             "torch": torch.__version__,

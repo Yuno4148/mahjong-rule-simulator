@@ -144,8 +144,11 @@ def pick(logits: torch.Tensor, values: torch.Tensor, greedy: torch.Tensor) -> tu
     return chosen.tolist(), lp.tolist(), values.tolist()
 
 
-def _infer(jobs, nets: list[ZanNet], dims: list[int], device: torch.device, meter: dict | None = None) -> dict:
-    """モデルごとにまとめて推論し、選んだ候補・その対数確率・価値を返す。"""
+def _infer(
+    jobs, nets: list[ZanNet], dims: list[int], device: torch.device, meter: dict | None = None, half: bool = False
+) -> dict:
+    """モデルごとにまとめて推論し、選んだ候補・その対数確率・価値を返す。`half` が真なら、GPU の推論を半精度で行う。"""
+    half = half and device.type == "cuda"
     chosen: dict[tuple[int, int], tuple] = {}
     by_net: dict[int, list[int]] = {}
     for j, (t, pid, _) in enumerate(jobs):
@@ -156,7 +159,9 @@ def _infer(jobs, nets: list[ZanNet], dims: list[int], device: torch.device, mete
             batch = collate([jobs[j][2] for j in idx], dims, device)
             _tick(meter, "collate", start, device)
             start = time.perf_counter()
-            logits, values = nets[net_id](batch)
+            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=half):
+                logits, values = nets[net_id](batch)
+            logits, values = logits.float(), values.float()
             _tick(meter, "forward", start, device)
             start = time.perf_counter()
             greedy = torch.tensor([jobs[j][0].greedy for j in idx], device=device)
@@ -241,11 +246,12 @@ def play(
     rng: random.Random,
     workers: int = 0,
     meter: dict | None = None,
+    half: bool = False,
 ) -> None:
     """卓をすべて終わりまで進める。`workers` は、入力の計算と卓を進める処理を並列にする数
     （0 なら、使えるコアの全部）。"""
     while not all(t.done for t in tables):
-        chosen = _infer(_gather(tables, workers, meter), nets, dims, device, meter)
+        chosen = _infer(_gather(tables, workers, meter), nets, dims, device, meter, half)
         _advance(tables, chosen, workers, meter)
 
 

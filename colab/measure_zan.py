@@ -113,7 +113,17 @@ def per_decision(seconds: dict, decisions: int) -> dict:
 
 
 def measure_play(
-    net, cfg, rule, dims, device, n_tables: int, workers: int, seconds: float, sample: Sample, parts: dict | None = None
+    net,
+    cfg,
+    rule,
+    dims,
+    device,
+    n_tables: int,
+    workers: int,
+    seconds: float,
+    sample: Sample,
+    parts: dict | None = None,
+    half: bool = False,
 ) -> dict:
     """対局の進め方の内訳。`n_tables` 卓を、半荘の終わりまで（長くても `seconds` 秒）打つ。
     `parts` を渡すと、入力の計算の中の部分ごとの時間を、判断の何件かに1件で測って足す（対局の時間には入れない）。"""
@@ -134,7 +144,8 @@ def measure_play(
                 for k, v in t.env.zan_inputs_profile(t.obs[pid]).items():
                     parts[k] = parts.get(k, 0.0) + v
                 parts["decisions"] = parts.get("decisions", 0) + 1
-                # 速くした好形テンパイ率が、確かめ用の計算と同じ値かを、同じ局面で比べる（時間は、上の1回目の分だけを使う）
+                # 速くした好形テンパイ率が、確かめ用の計算と同じ値かを、同じ局面で比べる。
+                # 時間は、上の1回目の分だけを使う。
                 both = t.env.zan_inputs_profile(t.obs[pid], True)
                 for key in ("good_rate_checked", "good_rate_mismatch"):
                     parts[key] = parts.get(key, 0) + both[key]
@@ -142,7 +153,7 @@ def measure_play(
             cpu_start += time.process_time() - cpu_pause
         inferred += len(jobs)
         inferences += bool(jobs)
-        chosen = play._infer(jobs, [net], dims, device, meter)
+        chosen = play._infer(jobs, [net], dims, device, meter, half)
         play._advance(tables, chosen, workers, meter)
         loops += 1
         if loops % 50 == 0:  # 写しの時間は、局の進み具合のいろいろな所で測る（上の区間には入れない）
@@ -160,6 +171,7 @@ def measure_play(
     done = [t for t in tables if t.done]
     return {
         "tables": n_tables,
+        "half": half and device.type == "cuda",
         "workers": workers,
         "seconds": round(wall, 1),
         "stopped_by_limit": len(done) < n_tables,
@@ -201,40 +213,54 @@ def infer_once(items: list[dict], net, dims, device, spent: dict, half: bool = F
     return sum(batch[k].shape[1] for k in KINDS)
 
 
+def tokens_of(inp: dict) -> int:
+    """入力1件の、トークンの数（詰め物を含めない）。"""
+    return FIXED_TOKENS + max(1, inp["n_discards"]) + max(1, inp["n_melds"]) + inp["n_cands"]
+
+
 def measure_batches(sample: Sample, net, dims, device, sizes: list[int], seconds: float) -> list[dict]:
-    """1回の推論に載せる判断の数ごとの、推論の時間。抜き取った入力を、その数ずつまとめて推論する。"""
+    """1回の推論に載せる判断の数ごとの、推論の時間。抜き取った入力を、その数ずつまとめて推論する。
+    入力を抜き取った並びのまままとめる場合と、トークンの数が近い入力どうしをまとめる場合（詰め物が減る）を測る。"""
+    orders = {"抜き取った並びのまま": sample.items, "トークンの数の順": sorted(sample.items, key=tokens_of)}
     out = []
-    for size in sizes:
-        if size > len(sample.items):
-            out.append({"decisions_per_inference": size, "error": f"抜き取った入力が {len(sample.items)} 個しかない"})
-            continue
-        chunks = [sample.items[i : i + size] for i in range(0, len(sample.items) - size + 1, size)]
-        spent: dict = {}
-        n = padded = 0
-        try:
-            infer_once(chunks[0], net, dims, device, {})  # 1回目は準備の時間が入るので、数えない
-            start = now()
-            while now() - start < seconds:
-                for chunk in chunks:
-                    padded += len(chunk) * infer_once(chunk, net, dims, device, spent)
-                    n += len(chunk)
-            row = {
-                "decisions_per_inference": size,
-                "decisions": n,
-                "padded_tokens_per_decision": round(padded / n, 1),
-                "ms_per_decision": per_decision(spent, n),
-            }
-            if device.type == "cuda":
-                infer_once(chunks[0], net, dims, device, {}, half=True)
-                half: dict = {}
-                for chunk in chunks:
-                    infer_once(chunk, net, dims, device, half, half=True)
-                row["ms_per_decision"]["forward_half"] = round(half["forward_half"] / (len(chunks) * size) * 1000, 4)
-        except RuntimeError as e:  # GPU のメモリが足りないときなど。ほかの数の結果は残す
-            row = {"decisions_per_inference": size, "error": f"{type(e).__name__}: {e}"}
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-        out.append(row)
+    for order, items in orders.items():
+        for size in sizes:
+            head = {"order": order, "decisions_per_inference": size}
+            if size > len(items):
+                out.append(head | {"error": f"抜き取った入力が {len(items)} 個しかない"})
+                continue
+            chunks = [items[i : i + size] for i in range(0, len(items) - size + 1, size)]
+            spent: dict = {}
+            n = padded = 0
+            try:
+                infer_once(chunks[0], net, dims, device, {})  # 1回目は準備の時間が入るので、数えない
+                start = now()
+                while now() - start < seconds:
+                    for chunk in chunks:
+                        padded += len(chunk) * infer_once(chunk, net, dims, device, spent)
+                        n += len(chunk)
+                row = head | {
+                    "decisions": n,
+                    "tokens_per_decision": round(
+                        sum(tokens_of(x) for c in chunks for x in c) / (len(chunks) * size), 1
+                    ),
+                    "padded_tokens_per_decision": round(padded / n, 1),
+                    "ms_per_decision": per_decision(spent, n),
+                }
+                if device.type == "cuda":
+                    infer_once(chunks[0], net, dims, device, {}, half=True)
+                    half: dict = {}
+                    for _ in range(3):
+                        for chunk in chunks:
+                            infer_once(chunk, net, dims, device, half, half=True)
+                    row["ms_per_decision"]["forward_half"] = round(
+                        half["forward_half"] / (3 * len(chunks) * size) * 1000, 4
+                    )
+            except RuntimeError as e:  # GPU のメモリが足りないときなど。ほかの数の結果は残す
+                row = head | {"error": f"{type(e).__name__}: {e}"}
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+            out.append(row)
     return out
 
 
@@ -278,8 +304,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--run", type=Path, default=None, help="学習のフォルダ（設定と重みを読むだけ）")
     p.add_argument("--out", type=Path, default=None, help="結果を書くファイル（JSON）")
     p.add_argument(
-        "--tables", default="32,256", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
+        "--tables", default="32,256,1024", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
     )
+    p.add_argument("--half_tables", default="256,1024", help="半精度の推論で測る、同時に進める卓の数（コンマ区切り）")
     p.add_argument("--workers", type=int, default=0, help="並列の数（0 なら、使えるコアの全部）")
     p.add_argument("--seconds", type=float, default=900.0, help="卓の数1つあたりの、対局を進める秒数の上限")
     p.add_argument("--sample", type=int, default=2048, help="推論の時間を測るために抜き取る入力の数")
@@ -311,10 +338,14 @@ def main(argv: list[str] | None = None) -> None:
 
     sample = Sample(args.sample)
     parts: dict = {}
-    for i, n in enumerate(int(x) for x in args.tables.split(",") if x.strip()):
+    numbers = lambda text: [int(x) for x in text.split(",") if x.strip()]  # noqa: E731
+    runs = [(n, False) for n in numbers(args.tables)]
+    if device.type == "cuda":  # 半精度の推論は、GPU のときだけ
+        runs += [(n, True) for n in numbers(args.half_tables)]
+    for i, (n, half) in enumerate(runs):
         # 入力の計算の中身は、最初の卓の数のときだけ測る
         row = measure_play(
-            net, cfg, rule, dims, device, n, args.workers, args.seconds, sample, parts if i == 0 else None
+            net, cfg, rule, dims, device, n, args.workers, args.seconds, sample, parts if i == 0 else None, half
         )
         result["play"].append(row)
         if i == 0 and parts.get("decisions"):
@@ -333,7 +364,7 @@ def main(argv: list[str] | None = None) -> None:
         write(args.out, result)
         print(json.dumps(row, ensure_ascii=False), flush=True)
 
-    sizes = [int(x) for x in args.batches.split(",") if x.strip()]
+    sizes = numbers(args.batches)
     result["batches"] = measure_batches(sample, net, dims, device, sizes, args.batch_seconds)
     write(args.out, result)
     for row in result["batches"]:

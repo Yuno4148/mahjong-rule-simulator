@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from riichienv import SanmaRule, zan_inputs_batch, zan_step_batch
-from riichienv.zan_ai import collect, fit, play
+from riichienv.zan_ai import collect, fit, iterate, play
 from riichienv.zan_ai import model as zm
 from riichienv.zan_ai.model import KINDS, ZanNet, ZanValueNet, adapt_state, best, collate, compose
 from riichienv.zan_ai.play import Decision, gae
@@ -355,17 +355,31 @@ def test_skipping_forced_decisions_does_not_change_the_game():
 
 
 def test_forced_decisions_are_played_without_inference():
-    # 確率で選ぶ打ち方では、学習前の重みでもリーチが起こり、その後のツモ切りは選べる行動が1つになる
-    # （起こるまで、山を替えて打つ）。残す卓では、その判断も推論する。
-    forced = 0
-    for k in range(6):
-        _, meter = _play(record=False, greedy=False, n=4, seed=777 + 10 * k)
-        forced = meter.get("forced", 0)
-        if forced:
-            break
-    assert forced > 0
-    _, meter = _play(record=True, greedy=False, n=1)
-    assert "forced" not in meter
+    # 牌効率で進めてリーチできるときは必ずリーチする打ち手なら、リーチ後のツモ切りで選べる行動が1つだけの
+    # 判断が必ず起こる。記録を残さない卓ではそれを推論せず、残す卓では推論する。
+    class _RiichiNet:
+        def __call__(self, batch):
+            logits = -batch["cand_tie"].float()
+            is_riichi = (batch["cand_kind"] == zm.RIICHI) | (batch["cand_kind"] == zm.OPEN_RIICHI)
+            logits = torch.where(is_riichi, torch.full_like(logits, 1000.0), logits)
+            logits = logits.masked_fill(~batch["cands_mask"], float("-inf"))
+            values = torch.zeros((logits.shape[0], 2), device=logits.device)
+            return logits, values
+
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    net = _RiichiNet()
+    tables_skip = [
+        play.new_table(rule, "3p-red-half", play.table_seed(777, i), [0, 0, 0], False, True) for i in range(2)
+    ]
+    meter_skip: dict = {}
+    play.play(tables_skip, [net], dims, torch.device("cpu"), None, 2, meter_skip)
+    assert meter_skip.get("forced", 0) > 0
+
+    tables_rec = [play.new_table(rule, "3p-red-half", play.table_seed(777, 0), [0, 0, 0], True, True)]
+    meter_rec: dict = {}
+    play.play(tables_rec, [net], dims, torch.device("cpu"), None, 2, meter_rec)
+    assert "forced" not in meter_rec
 
 
 def test_pick_takes_the_best_candidate_when_greedy_and_a_legal_one_otherwise():
@@ -643,3 +657,43 @@ def test_collect_chunks_saves_measured_values_and_resumes(tmp_path):
         sample_rates=rates,
     )
     assert summary3["skipped_chunks"] == 1 and summary3["completed_chunks"] == 1
+
+
+def test_iteration_runs_all_four_stages_and_resumes(tmp_path):
+    cfg = iterate.IterConfig(
+        width=32,
+        layers=1,
+        heads=2,
+        ff=64,
+        seed=5,
+        workers=2,
+        max_active=64,
+        half=False,
+        chunk_size=1,
+        games_override=2,
+        batch_size=16,
+        eval_walls=1,
+        device="cpu",
+    )
+    runner = iterate.IterRunner(tmp_path, cfg)
+    assert runner.next_iteration() == 1
+    rates = {k: 0.25 for k in collect.SAMPLE_RATES}
+    row1 = runner.run_iteration(1, sample_rates=rates)
+    assert row1["iteration"] == 1 and row1["steps"] >= 1
+    assert runner.version_path(1).exists() and runner.version_path(2).exists()
+    assert runner.next_iteration() == 2
+
+    ev_rows = [json.loads(x) for x in (tmp_path / "eval.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(ev_rows) == 1 and ev_rows[0]["update"] == 1
+    assert np.isclose(ev_rows[0]["chips"], ev_rows[0]["chips_per_new_seat"])
+    # 進み具合の画面（progress.html）が読む34項目すべてがそろっている。
+    html = (Path(__file__).parents[1] / "src/riichienv/zan_ai/progress.html").read_text(encoding="utf-8")
+    groups = json.loads(re.search(r'<script type="application/json" id="groups">(.*?)</script>', html, re.S)[1])
+    for title, _, items, *_ in groups:
+        assert all(key in ev_rows[0] for key, _ in items), title
+
+    # 反復1の4段目の印だけ消して再開すると、1〜3段目を飛ばして4段目からやり直せる。
+    (tmp_path / "iter_000001" / "stage4_eval.done").unlink()
+    assert runner.next_iteration() == 1
+    runner.run_iteration(1, sample_rates=rates)
+    assert runner.next_iteration() == 2

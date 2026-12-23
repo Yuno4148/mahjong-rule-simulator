@@ -191,6 +191,39 @@ def test_decisions_are_grouped_by_the_number_of_tokens_for_inference():
     tops = [max(many[j][2]["n_discards"] for j in g) for g in groups]
     lows = [min(many[j][2]["n_discards"] for j in g) for g in groups]
     assert tops[0] <= lows[1] and tops[1] <= lows[2]  # 組の中は、トークンの数が近いものどうし
+    # 組の数は、決めた数（INFER_GROUPS）まで。
+    lots = [job(n % 97) for n in range(10 * play.INFER_ROWS * play.INFER_GROUPS)]
+    assert len(play._groups(list(range(len(lots))), lots)) == play.INFER_GROUPS
+
+
+def test_collate_writes_every_decision_at_its_own_place():
+    # 入力をまとめる処理（全件のデータをつなげて1回で書き込む）が、判断を1件ずつ書き込んだ場合と同じ結果になる。
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", play.table_seed(5, i), [0, 0, 0], False, False) for i in range(4)]
+    net, items = _net(dims), []
+    for _ in range(60):
+        jobs = play._gather(tables, 2)
+        items += [inp for _, _, inp in jobs]
+        play._advance(tables, play._infer(jobs, [net], dims, torch.device("cpu")), 2)
+    assert len({(x["n_discards"], x["n_melds"], x["n_cands"]) for x in items}) > 10  # 長さの違う判断が混ざっている
+    batch = collate(items, dims, torch.device("cpu"))
+    counts = {"round": 1, "players": 3, "kinds": 35, "hand": 1}
+    for i, it in enumerate(items):
+        for k, d in zip(KINDS, dims):
+            rows = np.frombuffer(it[k], dtype="<f4").reshape(-1, d)
+            c = counts.get(k, len(rows))
+            assert len(rows) == c == it.get("n_" + k, c)
+            assert np.array_equal(batch[k][i, :c].numpy(), rows), k
+            assert not batch[k][i, c:].any(), k  # 足した分は、値が0
+            seen = batch[k + "_mask"][i].tolist()
+            # 本当のトークンがある所だけが見える。捨て牌・副露がない判断は、1つ目だけを見える所にする。
+            assert seen == [j < max(c, 1) for j in range(len(seen))], k
+        n = it["n_cands"]
+        assert batch["cand_kind"][i, :n].tolist() == list(it["cand_kind"])
+        assert batch["cand_base"][i, :n].tolist() == np.frombuffer(it["cand_base"], dtype="<i2").tolist()
+        assert batch["cand_tie"][i, :n].tolist() == np.frombuffer(it["cand_tie"], dtype="<u2").tolist()
+        assert (batch["cand_kind"][i, n:] == -1).all() and (batch["cand_base"][i, n:] == -1).all()
 
 
 def test_table_seeds_are_not_consecutive_numbers():

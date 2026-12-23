@@ -192,7 +192,8 @@ def measure_play(
 
 
 def infer_once(items: list[dict], net, dims, device, spent: dict, half: bool = False) -> int:
-    """入力をまとめて推論し、手を選んで取り出す。区間ごとの時間を足し、詰め物を含めたトークンの数を返す。"""
+    """入力をまとめて推論し、手を選んで取り出す。区間ごとの時間を足し、計算したトークンの数（長さをそろえるために
+    足した、値が0のトークンを含む）を返す。"""
 
     def tick(key: str, a: float) -> None:
         if device.type == "cuda":
@@ -214,7 +215,7 @@ def infer_once(items: list[dict], net, dims, device, spent: dict, half: bool = F
 
 
 def tokens_of(inp: dict) -> int:
-    """入力1件の、トークンの数（詰め物を含めない）。"""
+    """入力1件の、トークンの数（長さをそろえるために足す分を含めない）。"""
     return FIXED_TOKENS + max(1, inp["n_discards"]) + max(1, inp["n_melds"]) + inp["n_cands"]
 
 
@@ -243,18 +244,27 @@ def grouping_check(sample: Sample, net, dims, device, size: int = 512) -> dict:
     }
 
 
+GROUPS = (1, 2, 4, 8, 16)  # 推論の組の数（1 は、分けない）
+
+
 def measure_batches(sample: Sample, net, dims, device, sizes: list[int], seconds: float) -> list[dict]:
-    """1回の推論に載せる判断の数ごとの、推論の時間。抜き取った入力を、その数ずつまとめて推論する。
-    入力を抜き取った並びのまままとめる場合と、トークンの数が近い入力どうしをまとめる場合（詰め物が減る）を測る。"""
-    orders = {"抜き取った並びのまま": sample.items, "トークンの数の順": sorted(sample.items, key=tokens_of)}
+    """推論の時間。抜き取った入力を、1回に推論が要る判断の数（`sizes`）ずつ取り、それをトークンの数の順に何組かに分けて
+    （`GROUPS`。対局の処理と同じ分け方）、組ごとに推論する。1組は 32 件以上にする。"""
     out = []
-    for order, items in orders.items():
-        for size in sizes:
-            head = {"order": order, "decisions_per_inference": size}
-            if size > len(items):
-                out.append(head | {"error": f"抜き取った入力が {len(items)} 個しかない"})
+    for size in sizes:
+        for groups in GROUPS:
+            if groups > 1 and size // groups < 32:
                 continue
-            chunks = [items[i : i + size] for i in range(0, len(items) - size + 1, size)]
+            head = {"decisions_per_inference": size, "groups": groups}
+            if size > len(sample.items):
+                out.append(head | {"error": f"抜き取った入力が {len(sample.items)} 個しかない"})
+                continue
+            chunks = []
+            for i in range(0, len(sample.items) - size + 1, size):
+                items = sample.items[i : i + size]
+                jobs = [(None, None, x) for x in items]
+                chunks += [[items[j] for j in g] for g in play._groups(list(range(size)), jobs, groups, 1)]
+            total = sum(len(c) for c in chunks)
             spent: dict = {}
             n = padded = 0
             try:
@@ -266,9 +276,7 @@ def measure_batches(sample: Sample, net, dims, device, sizes: list[int], seconds
                         n += len(chunk)
                 row = head | {
                     "decisions": n,
-                    "tokens_per_decision": round(
-                        sum(tokens_of(x) for c in chunks for x in c) / (len(chunks) * size), 1
-                    ),
+                    "tokens_per_decision": round(sum(tokens_of(x) for c in chunks for x in c) / total, 1),
                     "padded_tokens_per_decision": round(padded / n, 1),
                     "ms_per_decision": per_decision(spent, n),
                 }
@@ -278,9 +286,7 @@ def measure_batches(sample: Sample, net, dims, device, sizes: list[int], seconds
                     for _ in range(3):
                         for chunk in chunks:
                             infer_once(chunk, net, dims, device, half, half=True)
-                    row["ms_per_decision"]["forward_half"] = round(
-                        half["forward_half"] / (3 * len(chunks) * size) * 1000, 4
-                    )
+                    row["ms_per_decision"]["forward_half"] = round(half["forward_half"] / (3 * total) * 1000, 4)
             except RuntimeError as e:  # GPU のメモリが足りないときなど。ほかの数の結果は残す
                 row = head | {"error": f"{type(e).__name__}: {e}"}
                 if device.type == "cuda":
@@ -331,12 +337,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--tables", default="32,256,1024", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
     )
-    p.add_argument("--half_tables", default="256,1024", help="半精度の推論で測る、同時に進める卓の数（コンマ区切り）")
+    p.add_argument(
+        "--half_tables", default="256,1024,4096", help="半精度の推論で測る、同時に進める卓の数（コンマ区切り）"
+    )
     p.add_argument("--workers", type=int, default=0, help="並列の数（0 なら、使えるコアの全部）")
     p.add_argument("--seconds", type=float, default=900.0, help="卓の数1つあたりの、対局を進める秒数の上限")
     p.add_argument("--sample", type=int, default=2048, help="推論の時間を測るために抜き取る入力の数")
     p.add_argument("--batches", default="32,128,512,2048", help="1回の推論に載せる判断の数（コンマ区切り）")
-    p.add_argument("--batch_seconds", type=float, default=5.0, help="判断の数1つあたりの、推論をくり返す秒数")
+    p.add_argument("--batch_seconds", type=float, default=3.0, help="判断の数1つあたりの、推論をくり返す秒数")
     p.add_argument("--device", default="auto")
     args = p.parse_args(argv)
 

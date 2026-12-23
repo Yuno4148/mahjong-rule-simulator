@@ -146,14 +146,19 @@ def pick(logits: torch.Tensor, values: torch.Tensor, greedy: torch.Tensor) -> tu
     return chosen.tolist(), lp.tolist(), values.tolist()
 
 
-INFER_ROWS = 128  # 1回の推論にまとめる判断の数の目安。これより少ない組には、分けない（少ないと、かえって遅い）
+# 推論の組の分け方。Colab（T4）の計測で決めた。2048 件の判断を、トークンの数の順に4組に分けると、計算するトークンが
+# 1件あたり 117 個から 88 個に減った（本当のトークンは 69 個）。16組では 79 個まで減るが、半精度の推論は1回ごとに
+# 決まった手間（約1ミリ秒）がかかるため、4組より遅かった（1件あたり 0.040 と 0.031 ミリ秒）。
+INFER_ROWS = 128  # 1組の判断の数の下限。これより少ない組には、分けない（少ないと、かえって遅い）
+INFER_GROUPS = 4  # 組の数の上限
 
 
-def _groups(idx: list[int], jobs) -> list[list[int]]:
-    """判断（`jobs` の番号）を、入力のトークンの数の順に並べ、近いものどうしの組に分ける。"""
+def _groups(idx: list[int], jobs, most: int = INFER_GROUPS, rows: int = INFER_ROWS) -> list[list[int]]:
+    """判断（`jobs` の番号）を、入力のトークンの数の順に並べ、近いものどうしの組に分ける。
+    組の数は `most` まで。1組は `rows` 件以上。"""
     # 局・各者・牌の種類・自分の手のトークンの数は、どの判断も同じ。違うのは、捨て牌・副露・候補の数。
     order = sorted(idx, key=lambda j: jobs[j][2]["n_discards"] + jobs[j][2]["n_melds"] + jobs[j][2]["n_cands"])
-    n = max(1, len(order) // INFER_ROWS)
+    n = max(1, min(most, len(order) // rows))
     size = -(-len(order) // n)
     return [order[i : i + size] for i in range(0, len(order), size)]
 

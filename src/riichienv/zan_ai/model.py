@@ -132,46 +132,45 @@ def best(s: Tensor, tie: Tensor) -> Tensor:
     return rank.argmin(dim=1)
 
 
-def _rows(raw: bytes, dim: int) -> np.ndarray:
-    a = np.frombuffer(raw, dtype="<f4")
-    return a.reshape(-1, dim) if dim else a.reshape(0, 0)
+# トークンの数が、どの判断でも同じ種類（その数）と、判断ごとに違う種類（その数が入っている所）。
+FIXED = {"round": 1, "players": 3, "kinds": 35, "hand": 1}
+VARYING = {"discards": "n_discards", "melds": "n_melds", "cands": "n_cands"}
+# 候補ごとの、種類・数のもとになる候補の番号（なければ -1）・同点のときの順位。入っている形と、候補がない所に置く値。
+CAND_META = {"cand_kind": ("u1", -1), "cand_base": ("<i2", -1), "cand_tie": ("<u2", 0)}
 
 
 def collate(items: list[dict], dims: list[int], device: torch.device) -> dict[str, Tensor]:
-    """`zan_inputs` の dict の並びを、詰め物をした tensor にする。"""
+    """`zan_inputs` の dict の並びを、長さをそろえた tensor にする。
+
+    トークンの数が判断ごとに違う種類は、いちばん多い判断に合わせ、少ない判断の後ろに値が0のトークンを足す
+    （`<種類>_mask` が、本当のトークンがある所）。判断を1件ずつ書き込まず、全件のデータをつなげて1回で書き込む。
+    """
     b = len(items)
-    counts = {
-        "round": [1] * b,
-        "players": [3] * b,
-        "discards": [it["n_discards"] for it in items],
-        "melds": [it["n_melds"] for it in items],
-        "kinds": [35] * b,
-        "hand": [1] * b,
-        "cands": [it["n_cands"] for it in items],
-    }
     out: dict[str, Tensor] = {}
     for k, d in zip(KINDS, dims):
-        n = max([1, *counts[k]])
-        arr = np.zeros((b, n, d), dtype=np.float32)
-        mask = np.zeros((b, n), dtype=bool)
-        for i, it in enumerate(items):
-            c = counts[k][i]
-            if c:
-                arr[i, :c] = _rows(it[k], d)
-                mask[i, :c] = True
-        # 空の種類（捨て牌・副露がない）は、1つ目を見える所にして、注意が空にならないようにする。
-        if k in ("discards", "melds"):
-            mask[:, 0] |= ~mask.any(axis=1)
+        flat = np.frombuffer(bytearray().join([it[k] for it in items]), dtype="<f4").reshape(-1, d)
+        if k in FIXED:
+            arr = flat.reshape(b, FIXED[k], d)
+            mask = np.ones((b, FIXED[k]), dtype=bool)
+        else:
+            counts = np.fromiter((it[VARYING[k]] for it in items), dtype=np.int64, count=b)
+            n = max(1, int(counts.max(initial=0)))
+            mask = np.arange(n) < counts[:, None]
+            arr = np.zeros((b, n, d), dtype=np.float32)
+            arr[mask] = flat  # 判断の順、トークンの順に入る（つなげた順と同じ）
+            if k == "cands":
+                cands_mask = mask
+            else:
+                # 空の種類（捨て牌・副露がない）は、1つ目を見える所にして、注意が空にならないようにする。
+                mask = mask.copy()
+                mask[:, 0] |= counts == 0
         out[k] = torch.from_numpy(arr).to(device)
         out[k + "_mask"] = torch.from_numpy(mask).to(device)
     if items and "cand_kind" in items[0]:
-        # 候補ごとの、種類・数のもとになる候補の番号（なければ -1）・同点のときの順位。`ZanValueNet` と `best` が使う。
-        n = out["cands"].shape[1]
-        meta = {"cand_kind": ("u1", -1), "cand_base": ("<i2", -1), "cand_tie": ("<u2", 0)}
-        for key, (dtype, fill) in meta.items():
-            arr = np.full((b, n), fill, dtype=np.int64)
-            for i, it in enumerate(items):
-                arr[i, : it["n_cands"]] = np.frombuffer(it[key], dtype=dtype)
+        # `ZanValueNet` と `best` が使う。
+        for key, (dtype, fill) in CAND_META.items():
+            arr = np.full(cands_mask.shape, fill, dtype=np.int64)
+            arr[cands_mask] = np.frombuffer(b"".join([it[key] for it in items]), dtype=dtype)
             out[key] = torch.from_numpy(arr).to(device)
     return out
 

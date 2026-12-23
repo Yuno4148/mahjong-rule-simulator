@@ -10,10 +10,11 @@ from pathlib import Path
 
 COLAB = Path(__file__).resolve().parents[1] / "colab"
 TRAIN = "ai_colab_zan.ipynb"
+TRAIN2 = "ai_colab_zan2.ipynb"
 MEASURE = "ai_colab_zan_measure.ipynb"
 TEST = "ai_colab_zan_test.ipynb"
-# 学習用でないノートブックと、それが走らせるジョブ。
-OTHERS = {MEASURE: "job_zan_measure.sh", TEST: "job_zan_test.sh"}
+# 学習用（旧）でないノートブックと、それが走らせるジョブ。
+OTHERS = {TRAIN2: "job_zan2.sh", MEASURE: "job_zan_measure.sh", TEST: "job_zan_test.sh"}
 
 
 def _sources(name: str) -> list[str]:

@@ -1146,6 +1146,33 @@ impl RiichiEnv {
         zan_inputs_dict(py, &zan_pack(tokens::build(s, &obs, &legal)))
     }
 
+    /// ZAN games only: the time `zan_inputs` spends in each part for this observation
+    /// (seconds by part name, plus `total`). For `colab/measure_zan.py`.
+    pub fn zan_inputs_profile<'py>(
+        &self,
+        py: Python<'py>,
+        obs: PyRef<'py, riichienv_core::observation_3p::Observation3P>,
+    ) -> PyResult<Py<PyAny>> {
+        use riichienv_core::zan_ai::{profile, tokens};
+        let GameStateVariant::ThreePlayer(s) = &self.variant else {
+            return Err(zan_only());
+        };
+        if !s.is_zan() {
+            return Err(zan_only());
+        }
+        let start = std::time::Instant::now();
+        let (_, times) = profile::run(|| {
+            let legal = s.zan_legal_actions(obs.player_id);
+            tokens::build(s, &obs, &legal)
+        });
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("total", start.elapsed().as_secs_f64())?;
+        for (name, seconds) in profile::PARTS.iter().zip(times) {
+            d.set_item(*name, seconds)?;
+        }
+        Ok(d.unbind().into())
+    }
+
     /// Phase-1 AI tokens for an observation this game gave to a player.
     ///
     /// The rule and the game length are this game's own. Tokens are

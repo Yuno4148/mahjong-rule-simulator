@@ -6,6 +6,7 @@ pub mod bonus;
 pub mod danger;
 pub mod hand;
 pub mod points;
+pub mod profile;
 pub mod standing;
 #[cfg(test)]
 mod tests;

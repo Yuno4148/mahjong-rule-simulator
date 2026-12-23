@@ -14,6 +14,7 @@ use crate::zan_ai::bonus::{ippatsu_tsumo_prob, tobi, ura_expectation};
 use crate::zan_ai::danger::{self, Combos, MAX, SHAPES};
 use crate::zan_ai::hand;
 use crate::zan_ai::points::{RiichiCase, WaitValue, wait_values};
+use crate::zan_ai::profile::{self, timed};
 use crate::zan_ai::standing::{places, rank_swap, settlement_band, settlement_now};
 use crate::zan_ai::view::{FLOWER, KINDS, seen_counts, unseen_counts, unseen_total};
 use crate::zan_eval::next_dora_kind;
@@ -415,28 +416,49 @@ fn hand_values(
     n: &[u8; KINDS],
     total: u32,
 ) -> Vec<f32> {
+    timed(profile::HV_TOTAL, || {
+        hand_values_body(st, obs, hand_tiles, melds, n, total)
+    })
+}
+
+fn hand_values_body(
+    st: &GameState3P,
+    obs: &Observation3P,
+    hand_tiles: &[u8],
+    melds: &[Meld],
+    n: &[u8; KINDS],
+    total: u32,
+) -> Vec<f32> {
     let me = obs.player_id as usize;
     let rule = &st.sanma;
     let mut t = Vec::new();
-    let sh = hand::shanten(hand_tiles);
+    let sh = timed(profile::HV_SHANTEN, || hand::shanten(hand_tiles));
     t.push((sh as f32 + 1.0) / 7.0);
-    let uk = hand::ukeire(hand_tiles);
+    let uk = timed(profile::HV_UKEIRE, || hand::ukeire(hand_tiles));
     let mut mask = [0f32; KINDS];
     for &k in &uk {
         mask[k as usize] = 1.0;
     }
     t.extend(mask);
     t.push(uk.iter().map(|&k| n[k as usize] as f32).sum::<f32>() / 40.0);
-    let waits = hand::waits(hand_tiles, melds, rule);
+    let waits = timed(profile::HV_WAITS, || hand::waits(hand_tiles, melds, rule));
     flag(&mut t, !waits.is_empty());
     let mut wmask = [0f32; KINDS];
     for &w in &waits {
         wmask[w as usize] = 1.0;
     }
     t.extend(wmask);
-    flag(&mut t, hand::furiten(&waits, &obs.discards[me]));
-    flag(&mut t, hand::is_good_shape(hand_tiles, melds, &waits));
-    let rate = hand::good_tenpai_rate(hand_tiles, melds, rule, n);
+    let (furiten, good) = timed(profile::HV_SHAPE, || {
+        (
+            hand::furiten(&waits, &obs.discards[me]),
+            hand::is_good_shape(hand_tiles, melds, &waits),
+        )
+    });
+    flag(&mut t, furiten);
+    flag(&mut t, good);
+    let rate = timed(profile::HV_GOOD_RATE, || {
+        hand::good_tenpai_rate(hand_tiles, melds, rule, n)
+    });
     t.push(rate.unwrap_or(0.0));
     flag(&mut t, rate.is_some());
     t.push(hand::flowers_in_hand(hand_tiles) as f32 / 4.0);
@@ -444,16 +466,18 @@ fn hand_values(
     let menzen = melds.iter().all(|m| m.meld_type == MeldType::Ankan);
     let can_riichi_cases = !obs.riichi_declared[me] && menzen;
     let cases = [RiichiCase::AsIs, RiichiCase::Riichi, RiichiCase::OpenRiichi];
-    let per_case: Vec<Vec<WaitValue>> = cases
-        .iter()
-        .map(|&c| {
-            if waits.is_empty() || (c != RiichiCase::AsIs && !can_riichi_cases) {
-                Vec::new()
-            } else {
-                wait_values(obs, rule, hand_tiles, melds, &waits, n, c)
-            }
-        })
-        .collect();
+    let per_case: Vec<Vec<WaitValue>> = timed(profile::HV_WAIT_VALUES, || {
+        cases
+            .iter()
+            .map(|&c| {
+                if waits.is_empty() || (c != RiichiCase::AsIs && !can_riichi_cases) {
+                    Vec::new()
+                } else {
+                    wait_values(obs, rule, hand_tiles, melds, &waits, n, c)
+                }
+            })
+            .collect()
+    });
     for k in 0..KINDS {
         let pos = waits.iter().position(|&w| w as usize == k);
         let prob = pos.and_then(|i| per_case[0].get(i)).map_or(0.0, |v| v.prob);
@@ -476,7 +500,7 @@ fn hand_values(
             }
         }
         match pos {
-            Some(_) => {
+            Some(_) => timed(profile::HV_URA_TOBI_IPPATSU, || {
                 t.push(ura_expectation(obs, hand_tiles, melds, k as u8, n, total) / 4.0);
                 let v = pos
                     .and_then(|i| per_case[0].get(i))
@@ -487,12 +511,14 @@ fn hand_values(
                     flag(&mut t, ts);
                     flag(&mut t, rn);
                 }
-            }
+            }),
             None => t.extend([0.0; 5]),
         }
     }
     let ip = if obs.ippatsu[me] {
-        ippatsu_tsumo_prob(obs, &waits, n, total)
+        timed(profile::HV_URA_TOBI_IPPATSU, || {
+            ippatsu_tsumo_prob(obs, &waits, n, total)
+        })
     } else {
         0.0
     };
@@ -814,19 +840,21 @@ pub fn build(st: &GameState3P, obs: &Observation3P, legal: &[Action]) -> ZanInpu
     let seen = seen_counts(obs);
     let n = unseen_counts(&seen);
     let total = unseen_total(&n);
-    let danger_now = danger::current(obs, &st.sanma);
+    let danger_now = timed(profile::DANGER_NOW, || danger::current(obs, &st.sanma));
     let (draws, _) = remaining_draws(st);
-    let round = round_token(st, obs, sc);
-    let players = player_tokens(st, obs, &draws);
-    let (discards, n_discards) = discard_tokens(obs);
-    let (melds, n_melds) = meld_tokens(obs);
-    let kinds = kind_tokens(obs, &danger_now);
-    let hand = hand_token(st, obs, &n, total, legal, sc);
-    let candidates = candidates(st, obs, legal);
+    let round = timed(profile::ROUND_PLAYERS, || round_token(st, obs, sc));
+    let players = timed(profile::ROUND_PLAYERS, || player_tokens(st, obs, &draws));
+    let (discards, n_discards) = timed(profile::DISCARDS_MELDS, || discard_tokens(obs));
+    let (melds, n_melds) = timed(profile::DISCARDS_MELDS, || meld_tokens(obs));
+    let kinds = timed(profile::KIND_TOKENS, || kind_tokens(obs, &danger_now));
+    let hand = timed(profile::HAND, || hand_token(st, obs, &n, total, legal, sc));
+    let candidates = timed(profile::CANDIDATES, || candidates(st, obs, legal));
     let mut cands = Vec::new();
-    for c in &candidates {
-        cands.extend(cand_token(st, obs, c, &n, total, &danger_now));
-    }
+    timed(profile::CAND_TOKENS, || {
+        for c in &candidates {
+            cands.extend(cand_token(st, obs, c, &n, total, &danger_now));
+        }
+    });
     let (total_rounds, idx) = round_index(st);
     ZanInputs {
         round,

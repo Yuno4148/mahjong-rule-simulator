@@ -44,6 +44,26 @@ SECTIONS = {
     "forward_half": "推論（半精度。GPU のときだけ）",
 }
 TIMED = ("inputs", "collate", "forward", "pick", "step")
+# 入力の計算の中の部分（本体が、部分ごとの時間を足す。riichienv-core/src/zan_ai/profile.rs）。
+INPUT_PARTS = {
+    "total": "入力の計算の全体（1件。1つのスレッドで）",
+    "danger_now": "いまの局面の危険度",
+    "round_players": "局・各者のトークン",
+    "discards_melds": "捨て牌・副露のトークン",
+    "kinds": "牌の種類のトークン",
+    "hand": "自分の手のトークン（手の値を含む）",
+    "candidates": "候補を作る",
+    "cand_tokens": "候補のトークン（手の値を含む）",
+    "hv_total": "手の値（自分の手と、候補ごと）の合計。以下は、その内訳",
+    "hv_shanten": "手の値：向聴数",
+    "hv_ukeire": "手の値：受け入れ",
+    "hv_waits": "手の値：待ち",
+    "hv_shape": "手の値：フリテン・好形",
+    "hv_good_rate": "手の値：好形テンパイ率",
+    "hv_wait_values": "手の値：待ちごとの打点（リーチなし・リーチ・オープンリーチ）",
+    "hv_ura_tobi_ippatsu": "手の値：裏ドラの見込み・飛び・一発",
+}
+PROFILE_EVERY = 4  # 入力の計算の中身は、判断の4件に1件で測る
 FIXED_TOKENS = 40  # 局1・各者3・牌の種類35・自分の手1
 
 
@@ -92,8 +112,11 @@ def per_decision(seconds: dict, decisions: int) -> dict:
     return {k: round(v / max(1, decisions) * 1000, 4) for k, v in seconds.items()}
 
 
-def measure_play(net, cfg, rule, dims, device, n_tables: int, workers: int, seconds: float, sample: Sample) -> dict:
-    """対局の進め方の内訳。`n_tables` 卓を、半荘の終わりまで（長くても `seconds` 秒）打つ。"""
+def measure_play(
+    net, cfg, rule, dims, device, n_tables: int, workers: int, seconds: float, sample: Sample, parts: dict | None = None
+) -> dict:
+    """対局の進め方の内訳。`n_tables` 卓を、半荘の終わりまで（長くても `seconds` 秒）打つ。
+    `parts` を渡すと、入力の計算の中の部分ごとの時間を、判断の何件かに1件で測って足す（対局の時間には入れない）。"""
     tables = [play.new_table(rule, cfg.game_mode, 12345 + i, [0, 0, 0], False, False) for i in range(n_tables)]
     meter: dict = {}
     inferred = candidates = tokens = inferences = loops = 0
@@ -105,6 +128,14 @@ def measure_play(net, cfg, rule, dims, device, n_tables: int, workers: int, seco
             sample.add(inp)
             candidates += inp["n_cands"]
             tokens += FIXED_TOKENS + max(1, inp["n_discards"]) + max(1, inp["n_melds"]) + inp["n_cands"]
+        if parts is not None:
+            pause, cpu_pause = now(), time.process_time()
+            for t, pid, _ in jobs[::PROFILE_EVERY]:
+                for k, v in t.env.zan_inputs_profile(t.obs[pid]).items():
+                    parts[k] = parts.get(k, 0.0) + v
+                parts["decisions"] = parts.get("decisions", 0) + 1
+            start += now() - pause
+            cpu_start += time.process_time() - cpu_pause
         inferred += len(jobs)
         inferences += bool(jobs)
         chosen = play._infer(jobs, [net], dims, device, meter)
@@ -243,7 +274,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--run", type=Path, default=None, help="学習のフォルダ（設定と重みを読むだけ）")
     p.add_argument("--out", type=Path, default=None, help="結果を書くファイル（JSON）")
     p.add_argument(
-        "--tables", default="32,256,1024", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
+        "--tables", default="32,256", help="同時に進める卓の数（コンマ区切り。それぞれ半荘の終わりまで打つ）"
     )
     p.add_argument("--workers", type=int, default=0, help="並列の数（0 なら、使えるコアの全部）")
     p.add_argument("--seconds", type=float, default=900.0, help="卓の数1つあたりの、対局を進める秒数の上限")
@@ -275,9 +306,23 @@ def main(argv: list[str] | None = None) -> None:
     print(json.dumps({k: result[k] for k in ("environment", "weights", "model")}, ensure_ascii=False), flush=True)
 
     sample = Sample(args.sample)
-    for n in [int(x) for x in args.tables.split(",") if x.strip()]:
-        row = measure_play(net, cfg, rule, dims, device, n, args.workers, args.seconds, sample)
+    parts: dict = {}
+    for i, n in enumerate(int(x) for x in args.tables.split(",") if x.strip()):
+        # 入力の計算の中身は、最初の卓の数のときだけ測る
+        row = measure_play(
+            net, cfg, rule, dims, device, n, args.workers, args.seconds, sample, parts if i == 0 else None
+        )
         result["play"].append(row)
+        if i == 0 and parts.get("decisions"):
+            n_parts = parts.pop("decisions")
+            total = parts.get("total") or 1.0
+            result["inputs_profile"] = {
+                "names": INPUT_PARTS,
+                "decisions": n_parts,
+                "ms_per_decision": per_decision(parts, n_parts),
+                "share_of_total": {k: round(v / total, 4) for k, v in parts.items()},
+            }
+            print(json.dumps(result["inputs_profile"], ensure_ascii=False), flush=True)
         write(args.out, result)
         print(json.dumps(row, ensure_ascii=False), flush=True)
 

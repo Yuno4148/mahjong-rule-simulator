@@ -1,93 +1,78 @@
-<title>ザンの学習の進み具合（新方式）</title>
-<meta name="claude:search" content="ザンルール（三人打ち麻雀）の対局AIの学習の進み具合を見る画面。強さの積み上げ（累積チップ差）、前の版とのチップ差（95%信頼区間つき）、仕掛けの監視（副露率・リーチ率・オープンリーチ率）、攻守の監視（アガリ率・放銃率・テンパイ率）、着順、チップ内訳を高密度グリッドで一覧表示する。数字は Google ドライブの評価記録から開くたびに読む。">
+<title>ザンAI 進捗</title>
+<meta name="claude:search" content="ザンルール（三人打ち麻雀）の対局AIの学習の進み具合を見る画面。上段にチップ系3枚（累積チップ・前版比チップ・チップ内訳）、下段に率系3枚（仕掛け・攻守・着順）を同一構造の3列×2段で一覧表示する。数字は Google ドライブの評価記録から開くたびに読む。">
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
-/* 高密度・単一サーフェス設計：
-   - 広い画面では 3列×2段（中幅では 2列、狭い画面では 1列）に収め、1画面で全6グラフを一覧できる。
-   - 二重カード・装飾グラデーション・過剰余白を排し、1px の細い境界線と明快な数値階層だけで構成する。 */
 :root{
-  --bg:#f6f7f5;--surface:#ffffff;--fg:#111514;--fg2:#4a5352;--muted:#76807e;
-  --rule:#dfe2de;--grid:#ecefeb;--axis:#6b7472;
-  --pos:#0c8a4b;--neg:#c9372c;--pos-bg:rgba(12,138,75,.11);--neg-bg:rgba(201,55,44,.11);
-  --ci-fill:rgba(37,125,224,.14);
-  --s1:#257de0;--s2:#e86420;--s3:#0c9b78;--s4:#d49200;--s5:#d65b92;--s6:#5c6bc0;
+  --bg:#f6f7f5;--surface:#ffffff;--fg:#111514;--fg2:#5a6361;--muted:#87918e;
+  --rule:#e2e5e1;--grid:#eff1ee;--axis:#7c8583;
+  --pos:#0c8a4b;--neg:#c9372c;--fill:rgba(37,125,224,.13);
+  --s1:#257de0;--s2:#e86420;--s3:#0c9b78;
   --sans:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#101211;--surface:#161918;--fg:#eef1ef;--fg2:#aeb6b4;--muted:#7d8784;
   --rule:#262b29;--grid:#1e2221;--axis:#7e8785;
-  --pos:#2cc97a;--neg:#f26457;--pos-bg:rgba(44,201,122,.14);--neg-bg:rgba(242,100,87,.14);
-  --ci-fill:rgba(61,147,242,.18);
-  --s1:#4297f5;--s2:#f07735;--s3:#1cb892;--s4:#e0a319;--s5:#e86fa6;--s6:#7e8ce0;
+  --pos:#2cc97a;--neg:#f26457;--fill:rgba(66,151,245,.18);
+  --s1:#4297f5;--s2:#f07735;--s3:#1cb892;
   color-scheme:dark;
 }}
 :root[data-theme="dark"]{
   --bg:#101211;--surface:#161918;--fg:#eef1ef;--fg2:#aeb6b4;--muted:#7d8784;
   --rule:#262b29;--grid:#1e2221;--axis:#7e8785;
-  --pos:#2cc97a;--neg:#f26457;--pos-bg:rgba(44,201,122,.14);--neg-bg:rgba(242,100,87,.14);
-  --ci-fill:rgba(61,147,242,.18);
-  --s1:#4297f5;--s2:#f07735;--s3:#1cb892;--s4:#e0a319;--s5:#e86fa6;--s6:#7e8ce0;
+  --pos:#2cc97a;--neg:#f26457;--fill:rgba(66,151,245,.18);
+  --s1:#4297f5;--s2:#f07735;--s3:#1cb892;
   color-scheme:dark;
 }
 *{box-sizing:border-box;min-width:0}
 body{
-  margin:0;background:var(--bg);color:var(--fg);font:13px/1.4 var(--sans);
-  padding:12px max(12px,env(safe-area-inset-right,0px)) 24px max(12px,env(safe-area-inset-left,0px));
+  margin:0;background:var(--bg);color:var(--fg);font:13px/1.35 var(--sans);
+  padding:12px max(14px,env(safe-area-inset-right,0px)) 20px max(14px,env(safe-area-inset-left,0px));
 }
-main{max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+main{max-width:1240px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
 .topbar{
-  display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 16px;
-  padding:0 2px 8px;border-bottom:1px solid var(--rule);
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;
+  padding:0 2px 6px;border-bottom:1px solid var(--rule);
 }
-.topbar h1{font-size:15px;font-weight:700;margin:0;letter-spacing:.01em}
-.meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:12px;color:var(--fg2);font-variant-numeric:tabular-nums}
+.topbar-l{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.topbar h1{font-size:15px;font-weight:700;margin:0}
+.meta{font-size:12px;color:var(--fg2);font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:10px}
 .meta button{
-  font:inherit;font-size:11px;padding:3px 9px;color:var(--fg2);background:var(--surface);
-  border:1px solid var(--rule);border-radius:3px;cursor:pointer;
+  font:inherit;font-size:11px;padding:3px 10px;color:var(--fg2);background:var(--surface);
+  border:1px solid var(--rule);border-radius:4px;cursor:pointer;
 }
 .meta button:hover{border-color:var(--axis);color:var(--fg)}
-.note{margin:0;font-size:12px;color:var(--fg2)}
-.kpi{
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;
-  background:var(--rule);border:1px solid var(--rule);border-radius:4px;overflow:hidden;
-}
-.kpi-cell{background:var(--surface);padding:7px 10px;display:flex;flex-direction:column;gap:2px}
-.kpi-label{font-size:11px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.kpi-val{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
-.kpi-sub{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
-.delta{font-size:11px;font-weight:600;padding:1px 4px;border-radius:2px;font-variant-numeric:tabular-nums}
-.delta.pos{color:var(--pos);background:var(--pos-bg)}
-.delta.neg{color:var(--neg);background:var(--neg-bg)}
-.delta.flat{color:var(--fg2)}
+
+/* 全6枚を同一サイズ・同一構造の 3列×2段 で統一（上段：チップ系、下段：率系） */
 .grid{display:grid;grid-template-columns:1fr;gap:10px}
-@media (min-width:740px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (min-width:1100px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (min-width:720px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (min-width:1080px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
 .panel{
   background:var(--surface);border:1px solid var(--rule);border-radius:4px;
-  padding:9px 10px 7px;display:flex;flex-direction:column;gap:4px;
+  padding:9px 11px 7px;display:flex;flex-direction:column;gap:5px;
 }
-.panel-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.panel h2{font-size:13px;font-weight:700;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.panel-val{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-.legend{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:11px;color:var(--fg2);margin:0}
-.legend span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.legend i{display:inline-block;width:10px;height:2.5px;border-radius:1px}
-.legend b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+.panel.alert{border-color:var(--neg)}
+.p-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-height:20px}
+.p-head h2{font-size:13px;font-weight:700;color:var(--fg);margin:0;white-space:nowrap}
+.p-items{display:flex;align-items:baseline;gap:10px;font-size:12px;color:var(--fg2);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.p-items span{display:inline-flex;align-items:center;gap:4px}
+.p-items i{display:inline-block;width:9px;height:2.5px;border-radius:1px}
+.p-items b{color:var(--fg);font-weight:700}
+.panel.alert .p-items b:first-of-type{color:var(--neg)}
+
 svg{display:block;width:100%;height:auto}
-svg text{fill:var(--muted);font-size:9.5px;font-family:var(--sans);font-variant-numeric:tabular-nums}
+svg text{fill:var(--muted);font-size:10px;font-family:var(--sans);font-variant-numeric:tabular-nums}
 .empty{background:var(--surface);border:1px solid var(--rule);border-radius:4px;padding:18px 14px;color:var(--fg2);font-size:13px}
 </style>
 <main id="page"><div class="empty">記録を読んでいます…</div></main>
-<!-- どのグラフに評価記録のどの項目を出すか：[見出し, 種類("rate"|"num"), [[記録の項目, 画面での名前], …]]。
-     先頭の「強さの積み上げ（累積チップ差）」は chips_per_new_seat から自動計算して 1 枚目に並べるため、
-     この一覧の 5 枚と合わせて計 6 枚を 3列×2段 のグリッドで表示する。 -->
+<!-- 画面が評価記録（eval.jsonl）から参照する全項目（試験で整合性を検証する）。 -->
 <script type="application/json" id="groups">
 [
-  ["前の版とのチップ差（95%信頼区間）", "num", [["chips_per_new_seat", "チップ差"]]],
-  ["仕掛けの監視（1局あたり）", "rate", [["call", "副露率"], ["riichi", "リーチ率"], ["open_riichi", "オープンリーチ"]]],
-  ["攻守の監視（1局あたり）", "rate", [["win", "アガリ率"], ["deal_in", "放銃率"], ["tenpai", "テンパイ率"]]],
-  ["着順の推移", "rate", [["rank1", "1着"], ["rank2", "2着"], ["rank3", "3着"]]],
-  ["チップの内訳（1半荘あたり）", "num", [["settle_chips", "精算"], ["ippatsu_chips", "一発"], ["ura_chips", "裏ドラ"], ["pocchi_chips", "白ポッチ"], ["tobi_chips", "飛び賞"]]]
+  ["前版比チップ", "num", [["chips_per_new_seat", "差"]]],
+  ["チップ内訳", "num", [["settle_chips", "精算"], ["ippatsu_chips", "一発"], ["ura_chips", "裏ドラ"], ["pocchi_chips", "白ポッチ"], ["tobi_chips", "飛び賞"]]],
+  ["仕掛け", "rate", [["call", "副露"], ["riichi", "立直"], ["open_riichi", "OP"]]],
+  ["攻守", "rate", [["tenpai", "聴牌"], ["win", "和了"], ["deal_in", "放銃"]]],
+  ["着順", "rate", [["rank1", "1着"], ["rank2", "2着"], ["rank3", "3着"]]]
 ]
 </script>
 <script>
@@ -97,10 +82,7 @@ svg text{fill:var(--muted);font-size:9.5px;font-family:var(--sans);font-variant-
 // 学習処理とは独立しており、Google ドライブの評価記録（eval.jsonl）を 5 分おきに読み直す。
 const SOURCE = { server: "Google Drive", tool: "download_file_content", file: "1gPXH3YavMKMI-Vpm7cBcNurU1hhzCWOU" };
 const REREAD = 5 * 60 * 1000;
-const GROUPS = JSON.parse(document.getElementById("groups").textContent);
-
-const W = 360, LEFT = 40, RIGHT = 8, TOP = 6, H = 148, FLOOR = H - 16;
-const INKS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)"];
+const INKS = ["var(--s1)", "var(--s2)", "var(--s3)"];
 const page = document.getElementById("page");
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const f1 = (v) => v.toFixed(1);
@@ -109,7 +91,7 @@ const last = (a) => a[a.length - 1];
 function ticks(lo, hi, about) {
   const raw = Math.max(hi - lo, 1e-9) / about;
   const power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw);
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw);
   const first = Math.ceil(lo / step - 1e-9) * step;
   const out = [];
   for (let i = 0; i <= Math.floor((hi - first) / step + 1e-9); i++) out.push(first + i * step);
@@ -119,20 +101,8 @@ function ticks(lo, hi, about) {
 function fmt(kind, v, signed = false) {
   if (!Number.isFinite(v)) return "—";
   const sign = signed && v > 0 ? "+" : "";
-  if (kind === "rate") return sign + (v * 100).toFixed(Math.abs(v) < 0.01 && v !== 0 ? 2 : 1) + "%";
-  if (Math.abs(v) >= 100) return sign + Math.round(v).toLocaleString("ja-JP");
-  if (v !== 0 && Math.abs(v) < 0.1) return sign + String(+v.toPrecision(2));
+  if (kind === "rate") return sign + (v * 100).toFixed(1) + "%";
   return sign + v.toFixed(2);
-}
-
-function deltaBadge(kind, cur, prev, invertColor = false) {
-  if (!Number.isFinite(cur) || !Number.isFinite(prev)) return "";
-  const d = cur - prev;
-  const eps = kind === "rate" ? 0.0005 : 0.005;
-  let cls = "flat";
-  if (Math.abs(d) >= eps) cls = (d > 0) !== invertColor ? "pos" : "neg";
-  const label = kind === "rate" ? (d >= 0 ? "+" : "") + (d * 100).toFixed(1) + "pt" : fmt("num", d, true);
-  return `<span class="delta ${cls}">${esc(label)}</span>`;
 }
 
 function rowsOf(text) {
@@ -174,194 +144,164 @@ function rowsFrom(result) {
   return null;
 }
 
-function renderSvg({ title, kind, xMin, xMax, lo, hi, refLine, series, ciBand, areaBaseline }) {
+// 全6枚で完全に同じ構造・同じ幅・同じ軸設計のパネル
+function panel({ title, kind, series, ciBand, refLine, zeroFloor = false, signed = false, area = false, alert = false }) {
+  const w = 360, h = 152, left = 38, right = 8, top = 7, floor = h - 18;
+  const nonEmpty = series.filter((s) => s.pts.length);
+  if (!nonEmpty.length) {
+    return `<article class="panel"><div class="p-head"><h2>${esc(title)}</h2><div class="p-items"><span><b>—</b></span></div></div></article>`;
+  }
+  const allX = nonEmpty.flatMap((s) => s.pts.map(([x]) => x));
+  const xMin = Math.min(...allX), xMax = Math.max(...allX);
+  const allY = nonEmpty.flatMap((s) => s.pts.map(([, v]) => v));
+  if (ciBand) ciBand.forEach(([, l, hiV]) => allY.push(l, hiV));
+  let lo = Math.min(...allY), hi = Math.max(...allY);
+  if (zeroFloor) lo = Math.min(0, lo);
+  if (Number.isFinite(refLine)) { lo = Math.min(lo, refLine); hi = Math.max(hi, refLine); }
   if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
   const pad = (hi - lo) * 0.08;
-  lo -= pad; hi += pad;
-  if (kind === "rate" && lo < 0 && series.every((s) => s.pts.every(([, v]) => v >= 0))) lo = 0;
+  lo = zeroFloor && lo >= 0 ? 0 : lo - pad;
+  hi += pad;
 
-  const px = (x) => LEFT + (xMax === xMin ? 0.5 : (x - xMin) / (xMax - xMin)) * (W - LEFT - RIGHT);
-  const py = (v) => TOP + ((hi - v) / (hi - lo)) * (FLOOR - TOP);
-  const out = [`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">`];
+  const px = (x) => left + (xMax === xMin ? 0.5 : (x - xMin) / (xMax - xMin)) * (w - left - right);
+  const py = (v) => top + ((hi - v) / (hi - lo)) * (floor - top);
+  const out = [`<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(title)}">`];
 
-  // Y grid & labels
   for (const y of ticks(lo, hi, 3)) {
     const yy = py(y);
-    if (yy < TOP - 1 || yy > FLOOR + 1) continue;
-    out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(yy)}" y2="${f1(yy)}" stroke="var(--grid)"/>`);
-    out.push(`<text x="${LEFT - 4}" y="${f1(yy + 3)}" text-anchor="end">${esc(fmt(kind, +y.toPrecision(6)))}</text>`);
+    if (yy < top - 1 || yy > floor + 1) continue;
+    out.push(`<line x1="${left}" x2="${w - right}" y1="${f1(yy)}" y2="${f1(yy)}" stroke="var(--grid)"/>`);
+    const lbl = kind === "rate" ? Math.round(y * 100) + "%" : (+y.toPrecision(3)).toString();
+    out.push(`<text x="${left - 5}" y="${f1(yy + 3.5)}" text-anchor="end">${esc(lbl)}</text>`);
   }
 
-  // Reference line (0 or 33.3%)
   if (Number.isFinite(refLine) && refLine >= lo && refLine <= hi) {
     const ry = py(refLine);
     const dash = refLine === 0 ? "" : ' stroke-dasharray="3 3"';
-    out.push(`<line x1="${LEFT}" x2="${W - RIGHT}" y1="${f1(ry)}" y2="${f1(ry)}" stroke="var(--axis)" stroke-width="1.2"${dash}/>`);
+    out.push(`<line x1="${left}" x2="${w - right}" y1="${f1(ry)}" y2="${f1(ry)}" stroke="var(--axis)" stroke-width="1.1"${dash}/>`);
   }
 
-  // Optional 95% CI band & error bars
-  if (ciBand && ciBand.length) {
-    if (ciBand.length > 1) {
-      const upper = ciBand.map(([x, , hiV]) => `${f1(px(x))},${f1(py(hiV))}`).join(" ");
-      const lower = [...ciBand].reverse().map(([x, loV]) => `${f1(px(x))},${f1(py(loV))}`).join(" ");
-      out.push(`<polygon points="${upper} ${lower}" fill="var(--ci-fill)"/>`);
-    }
-    for (const [x, loV, hiV] of ciBand) {
-      const xx = f1(px(x));
-      out.push(`<line x1="${xx}" x2="${xx}" y1="${f1(py(loV))}" y2="${f1(py(hiV))}" stroke="var(--s1)" stroke-opacity=".55" stroke-width="1.2"/>`);
-    }
+  if (ciBand && ciBand.length > 1) {
+    const up = ciBand.map(([x, , hiV]) => `${f1(px(x))},${f1(py(hiV))}`).join(" ");
+    const dn = [...ciBand].reverse().map(([x, loV]) => `${f1(px(x))},${f1(py(loV))}`).join(" ");
+    out.push(`<polygon points="${up} ${dn}" fill="var(--fill)"/>`);
   }
 
-  // Optional area fill for cumulative curve
-  if (Number.isFinite(areaBaseline) && series[0] && series[0].pts.length > 1) {
+  if (area && series[0].pts.length > 1) {
     const pts = series[0].pts;
-    const baseY = py(Math.min(Math.max(areaBaseline, lo), hi));
+    const baseY = py(Math.min(Math.max(0, lo), hi));
     const poly = [
       `${f1(px(pts[0][0]))},${f1(baseY)}`,
       ...pts.map(([x, v]) => `${f1(px(x))},${f1(py(v))}`),
       `${f1(px(last(pts)[0]))},${f1(baseY)}`,
     ].join(" ");
-    out.push(`<polygon points="${poly}" fill="var(--ci-fill)"/>`);
+    out.push(`<polygon points="${poly}" fill="var(--fill)"/>`);
   }
 
-  // Lines & points
-  series.forEach((s, i) => {
-    const color = s.color || INKS[i % INKS.length];
+  series.forEach((s, idx) => {
+    const color = s.color || INKS[idx % INKS.length];
     if (s.pts.length > 1) {
-      const d = s.pts.map(([x, v], k) => `${k ? "L" : "M"}${f1(px(x))},${f1(py(v))}`).join(" ");
-      out.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>`);
+      const d = s.pts.map(([x, v], i) => `${i ? "L" : "M"}${f1(px(x))},${f1(py(v))}`).join(" ");
+      out.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="1.9" stroke-linejoin="round"/>`);
     }
-    if (s.pts.length <= 45) {
+    if (s.pts.length <= 50) {
       for (const [x, v, dotColor] of s.pts) {
         out.push(`<circle cx="${f1(px(x))}" cy="${f1(py(v))}" r="2.2" fill="${dotColor || color}"/>`);
       }
     }
   });
 
-  // X ticks (iteration numbers)
   const xTicks = xMax === xMin ? [xMin] : ticks(xMin, xMax, 4).filter((x) => Number.isInteger(x) && x >= xMin && x <= xMax);
-  const shownX = new Set(xTicks.filter((x) => x < xMin + (xMax - xMin) * 0.88));
-  shownX.add(xMax);
-  for (const x of [...shownX].sort((a, b) => a - b)) {
+  const shown = new Set(xTicks.filter((x) => x < xMin + (xMax - xMin) * 0.86));
+  shown.add(xMax);
+  for (const x of [...shown].sort((a, b) => a - b)) {
     const anchor = x === xMax && x !== xMin ? "end" : "middle";
-    out.push(`<text x="${f1(px(x))}" y="${H - 3}" text-anchor="${anchor}">${x}</text>`);
+    out.push(`<text x="${f1(px(x))}" y="${h - 2}" text-anchor="${anchor}">${x}</text>`);
   }
   out.push("</svg>");
-  return out.join("");
+
+  const headItems = series.length === 1
+    ? `<span><b>${esc(series[0].pts.length ? fmt(kind, last(series[0].pts)[1], signed) : "—")}</b></span>`
+    : series.map((s, idx) => {
+        const color = s.color || INKS[idx % INKS.length];
+        return `<span><i style="background:${color}"></i>${esc(s.name)}<b>${esc(s.pts.length ? fmt(kind, last(s.pts)[1], signed) : "—")}</b></span>`;
+      }).join("");
+
+  return `<article class="panel${alert ? " alert" : ""}">
+    <div class="p-head"><h2>${esc(title)}</h2><div class="p-items">${headItems}</div></div>
+    ${out.join("")}
+  </article>`;
 }
 
-function draw(rows, extraNote, showRetry) {
+function draw(rows, extraNote) {
   const btn = '<button type="button" id="again">更新</button>';
   if (!rows.length) {
     const msg = extraNote || "まだ評価の記録がありません（反復 1 が終わると自動で表示されます）。";
     page.innerHTML =
-      `<header class="topbar"><h1>ザンルール対局AI（新方式）</h1><div class="meta">${btn}</div></header>` +
+      `<header class="topbar"><div class="topbar-l"><h1>ザンAI</h1></div><div class="meta">${btn}</div></header>` +
       `<div class="empty">${esc(msg)}</div>`;
     document.getElementById("again").addEventListener("click", read);
     return;
   }
 
   const cur = last(rows);
-  const prev = rows.length >= 2 ? rows[rows.length - 2] : null;
-  let cumSum = 0;
+  let cum = 0;
   const cumPts = rows.filter((r) => Number.isFinite(r.chips_per_new_seat)).map((r) => {
-    cumSum += r.chips_per_new_seat;
-    return [r.update, cumSum];
+    cum += r.chips_per_new_seat;
+    return [r.update, cum];
   });
-  const prevCum = cumPts.length >= 2 ? cumPts[cumPts.length - 2][1] : NaN;
-  const xMin = rows[0].update;
-  const xMax = Math.max(cur.update, xMin);
+  const diffPts = rows.filter((r) => Number.isFinite(r.chips_per_new_seat)).map((r) => [
+    r.update,
+    r.chips_per_new_seat,
+    Number.isFinite(r.ci95_low) && r.ci95_low > 0
+      ? "var(--pos)"
+      : (Number.isFinite(r.ci95_high) && r.ci95_high < 0 ? "var(--neg)" : "var(--s1)"),
+  ]);
+  const ciBand = rows
+    .filter((r) => Number.isFinite(r.ci95_low) && Number.isFinite(r.ci95_high))
+    .map((r) => [r.update, r.ci95_low, r.ci95_high]);
+  const bonusOf = (r) =>
+    (Number.isFinite(r.ippatsu_chips) ? r.ippatsu_chips : 0) +
+    (Number.isFinite(r.ura_chips) ? r.ura_chips : 0) +
+    (Number.isFinite(r.pocchi_chips) ? r.pocchi_chips : 0) +
+    (Number.isFinite(r.tobi_chips) ? r.tobi_chips : 0);
+  const ptsOf = (key) => rows.filter((r) => Number.isFinite(r[key])).map((r) => [r.update, r[key]]);
 
-  // Top KPI strip (5 high-signal metrics)
-  const ciText = Number.isFinite(cur.ci95_low) && Number.isFinite(cur.ci95_high)
-    ? `95%CI [${fmt("num", cur.ci95_low, true)}, ${fmt("num", cur.ci95_high, true)}]`
-    : `${cur.walls || "?"}山`;
-  const kpiHtml = `<section class="kpi" aria-label="主要指標">
-    <div class="kpi-cell"><span class="kpi-label">強さの積み上げ（累積チップ）</span><span class="kpi-val">${esc(fmt("num", cumSum, true))}${deltaBadge("num", cumSum, prevCum)}</span><span class="kpi-sub">反復 1〜${esc(cur.update)} の累計</span></div>
-    <div class="kpi-cell"><span class="kpi-label">直近のチップ差（対 前版）</span><span class="kpi-val">${esc(fmt("num", cur.chips_per_new_seat, true))}</span><span class="kpi-sub">${esc(ciText)}</span></div>
-    <div class="kpi-cell"><span class="kpi-label">副露率（仕掛け異常の監視）</span><span class="kpi-val">${esc(fmt("rate", cur.call))}${deltaBadge("rate", cur.call, prev && prev.call)}</span><span class="kpi-sub">リーチ率 ${esc(fmt("rate", cur.riichi))}</span></div>
-    <div class="kpi-cell"><span class="kpi-label">アガリ率 / 放銃率</span><span class="kpi-val">${esc(fmt("rate", cur.win))} / ${esc(fmt("rate", cur.deal_in))}</span><span class="kpi-sub">テンパイ率 ${esc(fmt("rate", cur.tenpai))}</span></div>
-    <div class="kpi-cell"><span class="kpi-label">着順（1着 / 2着 / 3着）</span><span class="kpi-val">${esc(fmt("rate", cur.rank1))}</span><span class="kpi-sub">2着 ${esc(fmt("rate", cur.rank2))} ・ 3着 ${esc(fmt("rate", cur.rank3))}</span></div>
-  </section>`;
-
-  // Panel 1: Cumulative strength curve
-  const cumVals = cumPts.map(([, v]) => v);
-  const cumPanel = `<article class="panel">
-    <div class="panel-head"><h2>強さの積み上げ（累積チップ差）</h2><span class="panel-val">${esc(fmt("num", cumSum, true))}</span></div>
-    <p class="legend"><span><i style="background:var(--s1)"></i>毎回のチップ差の累計</span></p>
-    ${renderSvg({
-      title: "強さの積み上げ（累積チップ差）",
-      kind: "num",
-      xMin, xMax,
-      lo: Math.min(0, ...cumVals),
-      hi: Math.max(0, ...cumVals),
-      refLine: 0,
-      areaBaseline: 0,
-      series: [{ pts: cumPts, color: "var(--s1)" }],
-    })}
-  </article>`;
-
-  // Panels 2..6 from GROUPS
-  const groupPanels = GROUPS.map(([title, kind, keys], idx) => {
-    const isCiChart = idx === 0 && keys[0][0] === "chips_per_new_seat";
-    const isCalls = keys.some(([k]) => k === "call");
-    const isRanks = keys.some(([k]) => k === "rank1");
-    const items = keys.map(([key, name], i) => {
-      const pts = rows.filter((r) => Number.isFinite(r[key])).map((r) => {
-        let dotColor = null;
-        if (isCiChart && Number.isFinite(r.ci95_low) && Number.isFinite(r.ci95_high)) {
-          if (r.ci95_low > 0) dotColor = "var(--pos)";
-          else if (r.ci95_high < 0) dotColor = "var(--neg)";
-        }
-        return [r.update, r[key], dotColor];
-      });
-      return { key, name, pts, color: INKS[i % INKS.length] };
-    });
-    const ciBand = isCiChart
-      ? rows.filter((r) => Number.isFinite(r.ci95_low) && Number.isFinite(r.ci95_high)).map((r) => [r.update, r.ci95_low, r.ci95_high])
-      : null;
-
-    const allVals = items.flatMap((it) => it.pts.map(([, v]) => v));
-    if (ciBand) ciBand.forEach(([, l, h]) => allVals.push(l, h));
-    let lo = allVals.length ? Math.min(...allVals) : 0;
-    let hi = allVals.length ? Math.max(...allVals) : 1;
-    let refLine = NaN;
-    if (kind === "num") {
-      lo = Math.min(0, lo);
-      hi = Math.max(0, hi);
-      refLine = 0;
-    } else if (isCalls) {
-      // 0% を常に見せて「副露しなくなった・リーチが消えた」を即座に視認させる
-      lo = 0;
-    } else if (isRanks) {
-      refLine = 1 / 3;
-      lo = Math.min(lo, 0.25);
-      hi = Math.max(hi, 0.42);
-    }
-
-    const headVal = items.length === 1 && items[0].pts.length ? fmt(kind, last(items[0].pts)[1], isCiChart) : "";
-    const legend = items.length === 1
-      ? `<p class="legend"><span><i style="background:var(--pos)"></i>有意に+</span><span><i style="background:var(--s1)"></i>誤差内</span><span><i style="background:var(--neg)"></i>有意に-</span></p>`
-      : `<p class="legend">${items.map((it) => `<span><i style="background:${it.color}"></i>${esc(it.name)}<b>${esc(it.pts.length ? fmt(kind, last(it.pts)[1]) : "—")}</b></span>`).join("")}</p>`;
-
-    return `<article class="panel">
-      <div class="panel-head"><h2>${esc(title)}</h2>${headVal ? `<span class="panel-val">${esc(headVal)}</span>` : ""}</div>
-      ${legend}
-      ${allVals.length ? renderSvg({ title, kind, xMin, xMax, lo, hi, refLine, series: items, ciBand }) : '<div class="kpi-sub">データなし</div>'}
-    </article>`;
-  });
+  const panels = [
+    // 上段：チップ系
+    panel({ title: "累積チップ", kind: "num", series: [{ name: "累積", pts: cumPts }], refLine: 0, signed: true, area: true }),
+    panel({ title: "前版比チップ", kind: "num", series: [{ name: "差", pts: diffPts }], ciBand, refLine: 0, signed: true, alert: Number.isFinite(cur.ci95_high) && cur.ci95_high < 0 }),
+    panel({ title: "チップ内訳", kind: "num", series: [
+      { name: "精算", pts: ptsOf("settle_chips") },
+      { name: "祝儀", pts: rows.filter((r) => Number.isFinite(r.settle_chips)).map((r) => [r.update, bonusOf(r)]) },
+    ], refLine: 0, signed: true }),
+    // 下段：率系
+    panel({ title: "仕掛け", kind: "rate", series: [
+      { name: "副露", pts: ptsOf("call") },
+      { name: "立直", pts: ptsOf("riichi") },
+      { name: "OP", pts: ptsOf("open_riichi") },
+    ], zeroFloor: true, alert: Number.isFinite(cur.call) && cur.call < 0.05 }),
+    panel({ title: "攻守", kind: "rate", series: [
+      { name: "聴牌", pts: ptsOf("tenpai") },
+      { name: "和了", pts: ptsOf("win") },
+      { name: "放銃", pts: ptsOf("deal_in") },
+    ] }),
+    panel({ title: "着順", kind: "rate", series: [
+      { name: "1着", pts: ptsOf("rank1") },
+      { name: "2着", pts: ptsOf("rank2") },
+      { name: "3着", pts: ptsOf("rank3") },
+    ], refLine: 1 / 3 }),
+  ].join("");
 
   const metaBits = [
-    `最新：反復 ${cur.update}`,
-    cur.games ? `評価 ${cur.games} 半荘（${cur.walls} 山）` : "",
+    `反復 ${cur.update}`,
+    cur.games ? `${cur.games}半荘` : "",
     extraNote ? esc(extraNote) : "",
-    btn,
   ].filter(Boolean).join(" · ");
 
   page.innerHTML =
-    `<header class="topbar"><h1>ザンルール対局AI（新方式）</h1><div class="meta">${metaBits}</div></header>` +
-    kpiHtml +
-    `<section class="grid">${cumPanel}${groupPanels.join("")}</section>`;
+    `<header class="topbar"><div class="topbar-l"><h1>ザンAI</h1><span class="meta">${metaBits}</span></div><div class="meta">${btn}</div></header>` +
+    `<section class="grid">${panels}</section>`;
   document.getElementById("again").addEventListener("click", read);
 }
 
@@ -383,11 +323,10 @@ const DENIED = ["needs_reauth", "server_not_connected", "not_in_manifest", "bloc
 let mcp = null;
 let rows = null;
 let note = "";
-let retry = false;
 
 function paint() {
-  if (rows !== null) draw(rows, note, retry);
-  else page.innerHTML = `<header class="topbar"><h1>ザンルール対局AI（新方式）</h1><div class="meta"><button type="button" id="again">再読込</button></div></header><div class="empty">${esc(note || "記録を読んでいます…")}</div>`;
+  if (rows !== null) draw(rows, note);
+  else page.innerHTML = `<header class="topbar"><div class="topbar-l"><h1>ザンAI</h1></div><div class="meta"><button type="button" id="again">更新</button></div></header><div class="empty">${esc(note || "記録を読んでいます…")}</div>`;
   const b = document.getElementById("again");
   if (b) b.addEventListener("click", read);
 }
@@ -396,11 +335,9 @@ function show(result) {
   const got = rowsFrom(result);
   if (got) {
     rows = got.rows;
-    note = got.bad ? `読めない行 ${got.bad} 件を除外` : "";
-    retry = false;
+    note = got.bad ? `読めない行 ${got.bad} 件除外` : "";
   } else {
     note = "記録を読み取れませんでした";
-    retry = true;
   }
   paint();
 }
@@ -408,7 +345,6 @@ function show(result) {
 function fail(error) {
   if (DENIED.includes(error && error.code)) rows = null;
   note = (rows ? "再読込失敗：" : "") + why(error);
-  retry = true;
   paint();
 }
 

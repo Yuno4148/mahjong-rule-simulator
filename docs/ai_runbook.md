@@ -50,10 +50,10 @@ source "$HOME/.local/bin/env" 2>/dev/null || export PATH="$HOME/.local/bin:$PATH
 ```bash
 git clone https://github.com/<リポジトリの持ち主>/mahjong-rule-simulator.git
 cd mahjong-rule-simulator
-git checkout claude/ai-phase1
+git checkout main
 ```
 
-（すでに取ってあるなら、`git fetch` してから `git checkout claude/ai-phase1` と `git pull`。）
+（すでに取ってあるなら、`git fetch` してから `git checkout main` と `git pull`。）
 
 Python の部品と本体を作る。
 

@@ -10,7 +10,7 @@
 #   入れるので、`uv sync` は使わない。要るのは、numpy・psutil・pyyaml・pygments・boto3（同期）だけ（すでに入っているものは上げない）。
 # - Rust 側（riichienv-core・riichienv-python・Cargo.toml・Cargo.lock）の中身を表す番号を、印のファイル .mj_setup_done に書く。
 #   番号が同じで、import もできるなら飛ばす。Rust 側が変わったときだけ、作り直す（Python 側だけの更新では、作り直さない）。
-# - 最後に、`import riichienv.ai.train` ができること、GPU の種類、PyTorch の版を表示する。
+# - 最後に、`import riichienv.zan_ai.train` ができること、GPU の種類、PyTorch の版を表示する。
 #
 # 環境変数：PYTHON（使う python。既定 python3）
 
@@ -31,10 +31,10 @@ report() {
   "$PY" - <<'EOF'
 import torch
 from riichienv.ai import memory
-import riichienv.ai.train  # noqa: F401  （import できることの確かめ）
+import riichienv.zan_ai.train  # noqa: F401  （import できることの確かめ）
 
 kind = memory.gpu_kind()
-print("import riichienv.ai.train：できた")
+print("import riichienv.zan_ai.train：できた")
 print(f"GPU の種類：{kind or 'なし（CPU だけ）'}", end="")
 if kind == "cuda":
     print(f"（{torch.cuda.get_device_name(0)}、CUDA {torch.version.cuda}）")
@@ -44,7 +44,7 @@ print(f"PyTorch：{torch.__version__}")
 EOF
 }
 
-if [ -f "$MARK" ] && [ "$(cat "$MARK")" = "$STAMP" ] && "$PY" -c "import riichienv.ai.train, boto3" >/dev/null 2>&1; then
+if [ -f "$MARK" ] && [ "$(cat "$MARK")" = "$STAMP" ] && "$PY" -c "import riichienv.zan_ai.train, boto3" >/dev/null 2>&1; then
   echo "準備は済んでいるので飛ばす（Rust 側は変わっていない。$MARK）"
   report
   exit 0

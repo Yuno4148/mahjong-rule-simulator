@@ -89,7 +89,7 @@ cd mahjong-rule-simulator
 ```
 
 ```bash
-git checkout claude/ai-phase1-wip
+git checkout main
 ```
 
 Python の部品と、本体（Rust）を作る。2つ目は数分かかる。**2つ目の `--release` は必須**（付けないと、約10倍遅い）。

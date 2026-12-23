@@ -46,6 +46,7 @@ from ._riichienv import (
     get_yaku_by_id,
     parse_hand,
     parse_tile,
+    zan_inputs_batch,
 )
 from .action import Action, Action3P, ActionType
 from .game_mode import GameType
@@ -86,6 +87,7 @@ __all__ = [
     "check_riichi_candidates",
     "parse_hand",
     "parse_tile",
+    "zan_inputs_batch",
     "Action",
     "Action3P",
     "ActionType",

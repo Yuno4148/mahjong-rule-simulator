@@ -38,6 +38,103 @@ fn f32_bytes<'py>(py: Python<'py>, values: impl IntoIterator<Item = f32>) -> Bou
     PyBytes::new(py, &bytes)
 }
 
+/// `zan_inputs` の1件分を、Python の dict にする。
+fn zan_inputs_dict(
+    py: Python<'_>,
+    inp: &riichienv_core::zan_ai::tokens::ZanInputs,
+) -> PyResult<Py<PyAny>> {
+    use riichienv_core::zan_ai::tokens;
+    let bytes = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("round", pyo3::types::PyBytes::new(py, &bytes(&inp.round)))?;
+    d.set_item(
+        "players",
+        pyo3::types::PyBytes::new(py, &bytes(&inp.players)),
+    )?;
+    d.set_item(
+        "discards",
+        pyo3::types::PyBytes::new(py, &bytes(&inp.discards)),
+    )?;
+    d.set_item("n_discards", inp.n_discards)?;
+    d.set_item("melds", pyo3::types::PyBytes::new(py, &bytes(&inp.melds)))?;
+    d.set_item("n_melds", inp.n_melds)?;
+    d.set_item("kinds", pyo3::types::PyBytes::new(py, &bytes(&inp.kinds)))?;
+    d.set_item("hand", pyo3::types::PyBytes::new(py, &bytes(&inp.hand)))?;
+    d.set_item("cands", pyo3::types::PyBytes::new(py, &bytes(&inp.cands)))?;
+    d.set_item("n_cands", inp.candidates.len())?;
+    let cands = pyo3::types::PyList::empty(py);
+    for c in &inp.candidates {
+        cands.append((c.kind as u8, c.first.clone(), c.second))?;
+    }
+    d.set_item("candidates", cands)?;
+    d.set_item("progress", inp.progress)?;
+    d.set_item("scene", inp.scene)?;
+    d.set_item("dims", tokens::dims().to_vec())?;
+    Ok(d.unbind().into())
+}
+
+/// ZAN games only: `RiichiEnv.zan_inputs` for many observations at once, computed on `threads` threads
+/// (0: every core this process may use). `envs[i]` is the game that gave `obs[i]`. Returns the same dicts,
+/// in the same order.
+#[pyfunction]
+#[pyo3(signature = (envs, obs, threads=0))]
+pub fn zan_inputs_batch<'py>(
+    py: Python<'py>,
+    envs: Vec<PyRef<'py, RiichiEnv>>,
+    obs: Vec<riichienv_core::observation_3p::Observation3P>,
+    threads: usize,
+) -> PyResult<Py<PyAny>> {
+    use riichienv_core::observation_3p::Observation3P;
+    use riichienv_core::state_3p::GameState3P;
+    use riichienv_core::zan_ai::tokens::{self, ZanInputs};
+    if envs.len() != obs.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "zan_inputs_batch needs one game for each observation",
+        ));
+    }
+    let mut states: Vec<&GameState3P> = Vec::with_capacity(envs.len());
+    for e in &envs {
+        match &e.variant {
+            GameStateVariant::ThreePlayer(s) if s.is_zan() => states.push(s),
+            _ => {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "zan_inputs supports ZAN three-player games only",
+                ));
+            }
+        }
+    }
+    let one = |s: &GameState3P, o: &Observation3P| -> ZanInputs {
+        tokens::build(s, o, &s.zan_legal_actions(o.player_id))
+    };
+    let n = states.len();
+    let cores = std::thread::available_parallelism().map_or(1, |x| x.get());
+    let threads = if threads == 0 { cores } else { threads }.min(n.max(1));
+    let mut out: Vec<ZanInputs> = vec![ZanInputs::default(); n];
+    if threads <= 1 {
+        for i in 0..n {
+            out[i] = one(states[i], &obs[i]);
+        }
+    } else {
+        // 件数をほぼ同じに分けて、スレッドごとに計算する。スレッドは、Python のオブジェクトには触らない。
+        let chunk = n.div_ceil(threads);
+        std::thread::scope(|scope| {
+            let parts = states.chunks(chunk).zip(obs.chunks(chunk));
+            for ((st, ob), dst) in parts.zip(out.chunks_mut(chunk)) {
+                scope.spawn(move || {
+                    for i in 0..st.len() {
+                        dst[i] = one(st[i], &ob[i]);
+                    }
+                });
+            }
+        });
+    }
+    let list = pyo3::types::PyList::empty(py);
+    for inp in &out {
+        list.append(zan_inputs_dict(py, inp)?)?;
+    }
+    Ok(list.unbind().into())
+}
+
 /// Dispatch macro for immutable access to the inner variant.
 /// Both GameState and GameState3P share identical field names.
 macro_rules! with_variant {
@@ -948,34 +1045,7 @@ impl RiichiEnv {
             ));
         }
         let legal = s.zan_legal_actions(obs.player_id);
-        let inp = tokens::build(s, &obs, &legal);
-        let bytes = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
-        let d = pyo3::types::PyDict::new(py);
-        d.set_item("round", pyo3::types::PyBytes::new(py, &bytes(&inp.round)))?;
-        d.set_item(
-            "players",
-            pyo3::types::PyBytes::new(py, &bytes(&inp.players)),
-        )?;
-        d.set_item(
-            "discards",
-            pyo3::types::PyBytes::new(py, &bytes(&inp.discards)),
-        )?;
-        d.set_item("n_discards", inp.n_discards)?;
-        d.set_item("melds", pyo3::types::PyBytes::new(py, &bytes(&inp.melds)))?;
-        d.set_item("n_melds", inp.n_melds)?;
-        d.set_item("kinds", pyo3::types::PyBytes::new(py, &bytes(&inp.kinds)))?;
-        d.set_item("hand", pyo3::types::PyBytes::new(py, &bytes(&inp.hand)))?;
-        d.set_item("cands", pyo3::types::PyBytes::new(py, &bytes(&inp.cands)))?;
-        d.set_item("n_cands", inp.candidates.len())?;
-        let cands = pyo3::types::PyList::empty(py);
-        for c in &inp.candidates {
-            cands.append((c.kind as u8, c.first.clone(), c.second))?;
-        }
-        d.set_item("candidates", cands)?;
-        d.set_item("progress", inp.progress)?;
-        d.set_item("scene", inp.scene)?;
-        d.set_item("dims", tokens::dims().to_vec())?;
-        Ok(d.unbind().into())
+        zan_inputs_dict(py, &tokens::build(s, &obs, &legal))
     }
 
     /// Phase-1 AI tokens for an observation this game gave to a player.

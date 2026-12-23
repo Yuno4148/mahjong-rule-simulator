@@ -8,11 +8,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from riichienv import SanmaRule
+from riichienv import SanmaRule, zan_inputs_batch
+from riichienv.zan_ai import play
 from riichienv.zan_ai.model import KINDS, ZanNet, adapt_state
 from riichienv.zan_ai.play import Decision, gae
 from riichienv.zan_ai.stats import _wins
-from riichienv.zan_ai.train import main
+from riichienv.zan_ai.train import input_dims, main
 
 
 def _d(kyoku: int, vb: float, vs: float) -> Decision:
@@ -158,3 +159,86 @@ def test_saved_weights_carry_over_when_declaration_inputs_are_removed():
     # いまの幅の重みには、何もしない。
     again, changed = adapt_state(new.state_dict(), new)
     assert not changed and all(torch.equal(again[k], v) for k, v in new.state_dict().items())
+
+
+def _net(dims: list[int]) -> ZanNet:
+    torch.manual_seed(0)
+    return ZanNet(dims, 32, 1, 2, 64).eval()
+
+
+def _play(record: bool, greedy: bool, n: int, seed: int = 777) -> tuple[list, dict]:
+    """同じ山・同じ重みで半荘を打つ。チップと、対局の進め方の計測の値を返す。"""
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", seed + i, [0, 0, 0], record, greedy) for i in range(n)]
+    meter: dict = {}
+    play.play(tables, [_net(dims)], dims, torch.device("cpu"), None, 2, meter)
+    return [t.env.chips() for t in tables], meter
+
+
+def test_inputs_computed_together_equal_inputs_computed_one_by_one():
+    # 対局の途中のいろいろな場面で、まとめて（並列に）計算した入力が、1件ずつ計算した入力と同じ。
+    rule = play.make_rule("zan")
+    dims = input_dims(rule)
+    tables = [play.new_table(rule, "3p-red-half", 4242 + i, [0, 0, 0], True, False) for i in range(3)]
+    net = _net(dims)
+    seen = 0
+    for _ in range(60):
+        waiting = [(t, pid) for t in tables if not t.done for pid in sorted(t.obs) if t.obs[pid].legal_actions()]
+        envs, obs = [t.env for t, _ in waiting], [t.obs[pid] for t, pid in waiting]
+        one = [t.env.zan_inputs(t.obs[pid]) for t, pid in waiting]
+        for threads in (1, 4):
+            got = zan_inputs_batch(envs, obs, threads)
+            assert len(got) == len(one)
+            for x, y in zip(got, one):
+                assert x.keys() == y.keys()
+                for k in x:
+                    if k == "candidates":
+                        assert [(c[0], c[2]) for c in x[k]] == [(c[0], c[2]) for c in y[k]]
+                        assert [c[1].to_dict() for c in x[k]] == [c[1].to_dict() for c in y[k]]
+                    else:
+                        assert x[k] == y[k], k
+        seen += len(one)
+        chosen = play._infer(play._gather(tables, 2), [net], dims, torch.device("cpu"))
+        for t in tables:
+            if not t.done:
+                play._act(t, chosen)
+    assert seen > 60
+    assert zan_inputs_batch([], [], 0) == []
+
+
+def test_skipping_forced_decisions_does_not_change_the_game():
+    # 選べる行動が1つしかない判断は、残さない卓では推論せずに打つ。値の最も高い候補を選ぶ打ち方なら、残す卓
+    # （すべての判断を推論する）と、結果が同じ。
+    chips_skip, meter_skip = _play(record=False, greedy=True, n=2)
+    chips_all, meter_all = _play(record=True, greedy=True, n=2)
+    assert chips_skip == chips_all
+    assert "forced" not in meter_all
+    assert {"inputs", "collate", "forward", "pick", "step"} <= set(meter_skip)
+
+
+def test_forced_decisions_are_played_without_inference():
+    # 確率で選ぶ打ち方では、学習前の重みでもリーチが起こり、その後のツモ切りは選べる行動が1つになる
+    # （起こるまで、山を替えて打つ）。残す卓では、その判断も推論する。
+    forced = 0
+    for k in range(6):
+        _, meter = _play(record=False, greedy=False, n=4, seed=777 + 10 * k)
+        forced = meter.get("forced", 0)
+        if forced:
+            break
+    assert forced > 0
+    _, meter = _play(record=True, greedy=False, n=1)
+    assert "forced" not in meter
+
+
+def test_pick_takes_the_best_candidate_when_greedy_and_a_legal_one_otherwise():
+    logits = torch.tensor([[0.1, 2.0, float("-inf")], [3.0, float("-inf"), float("-inf")], [0.0, 0.0, 5.0]])
+    values = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    cs, lps, vs = play.pick(logits, values, torch.tensor([True, True, True]))
+    assert cs == [1, 0, 2]
+    assert np.allclose(lps, torch.log_softmax(logits, -1)[[0, 1, 2], [1, 0, 2]].tolist())
+    assert vs == values.tolist()
+    torch.manual_seed(0)
+    for _ in range(20):  # 確率で選ぶときも、選べない候補（-inf）は選ばない。greedy の行は、値の最も高い候補のまま
+        cs, _, _ = play.pick(logits, values, torch.tensor([False, False, True]))
+        assert cs[0] in (0, 1) and cs[1] == 0 and cs[2] == 2

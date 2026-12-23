@@ -123,7 +123,7 @@ class Runner:
                 seed = self.cfg.seed * 10**7 + self.games
                 self.games += 1
                 tables.append(new_table(self.rule, self.cfg.game_mode, seed, seats, True, False))
-            play(tables, nets, self.dims, self.device, self.rng)
+            play(tables, nets, self.dims, self.device, self.rng, self.cfg.workers)
             for t in tables:
                 for pid in range(3):
                     ds = t.traces[pid].decisions
@@ -208,7 +208,7 @@ class Runner:
                 for rot in range(3):
                     seats = setup[rot:] + setup[:rot]
                     tables.append(new_table(self.rule, self.cfg.game_mode, seed, seats, False, True))
-            play(tables, nets, self.dims, self.device, self.rng)
+            play(tables, nets, self.dims, self.device, self.rng, self.cfg.workers)
             vals = []
             for t in tables:
                 chips = t.env.chips()

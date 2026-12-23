@@ -3,17 +3,22 @@
 多数の卓を同時に進め、判断の場面ごとに、席に座ったモデル（最新の重みか、過去の世代の重み）で行動を選ぶ。
 2段の行動（リーチして打牌、ポンして打牌）は、1つの候補として選び、2つ目の打牌は続けて自動で渡す。
 最新の重みの席の判断を、学習のデータとして残す。
+
+速さのための作り：入力の計算は、判断の要る席の分をまとめて、本体の側でコアの数だけ並列に計算する
+（`zan_inputs_batch`）。選べる行動が1つしかなく、学習のデータにも残さない判断は、入力の計算も推論もせずに、その
+行動を渡す。推論の結果（選んだ候補・その対数確率・価値）は、まとめて1回で取り出す。
 """
 
 from __future__ import annotations
 
 import random
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 
-from riichienv import ActionType, RiichiEnv, SanmaRule
+from riichienv import ActionType, RiichiEnv, SanmaRule, zan_inputs_batch
 
 from .model import ZanNet, collate
 
@@ -83,22 +88,55 @@ def _auto_second(t: Table, pid: int, legal) -> object | None:
     return None
 
 
-def _gather(tables: list[Table]) -> list[tuple[Table, int, dict]]:
-    """判断の要る席（2段の行動の2つ目を除く）の入力を集める。"""
-    jobs = []
+def _recorded(t: Table, pid: int) -> bool:
+    """この席の判断を、学習のデータに残すか。"""
+    return t.record and t.seats[pid] == 0
+
+
+def _forced(t: Table, pid: int, legal) -> bool:
+    """選べる行動が1つしかなく、学習のデータにも残さない判断か（入力の計算も推論もしない）。"""
+    return len(legal) == 1 and not _recorded(t, pid)
+
+
+def _tick(meter: dict | None, key: str, start: float, device: torch.device | None = None) -> None:
+    """時間の計測（colab/measure_zan.py）のとき、区間の時間を足す。ふだん（meter が None）は何もしない。"""
+    if meter is None:
+        return
+    if device is not None and device.type == "cuda":
+        torch.cuda.synchronize()  # GPU の計算が終わるのを待つ（待たないと、時間が後の区間に付く）
+    meter[key] = meter.get(key, 0.0) + time.perf_counter() - start
+
+
+def _gather(tables: list[Table], workers: int = 0, meter: dict | None = None) -> list[tuple[Table, int, dict]]:
+    """判断の要る席（2段の行動の2つ目と、選べる行動が1つで残さない判断を除く）の入力を、まとめて計算する。"""
+    waiting = []
     for t in tables:
         if t.done:
             continue
         for pid in sorted(t.obs):
             legal = t.obs[pid].legal_actions()
-            if not legal or _auto_second(t, pid, legal) is not None:
+            if not legal or _auto_second(t, pid, legal) is not None or _forced(t, pid, legal):
                 continue
             t.pending.pop(pid, None)
-            jobs.append((t, pid, t.env.zan_inputs(t.obs[pid])))
-    return jobs
+            waiting.append((t, pid))
+    start = time.perf_counter()
+    inputs = zan_inputs_batch([t.env for t, _ in waiting], [t.obs[pid] for t, pid in waiting], workers)
+    _tick(meter, "inputs", start)
+    return [(t, pid, inp) for (t, pid), inp in zip(waiting, inputs)]
 
 
-def _infer(jobs, nets: list[ZanNet], dims: list[int], device: torch.device) -> dict:
+def pick(logits: torch.Tensor, values: torch.Tensor, greedy: torch.Tensor) -> tuple[list, list, list]:
+    """推論の結果から、判断ごとに候補を選ぶ（greedy なら値の最も高い候補、そうでなければ確率で）。
+    選んだ候補・その対数確率・価値を、まとめて1回で取り出す。"""
+    logp = torch.log_softmax(logits, dim=-1)
+    chosen = logp.argmax(dim=-1)
+    if not bool(greedy.all()):
+        chosen = torch.where(greedy, chosen, torch.multinomial(logp.exp(), 1).squeeze(1))
+    lp = logp.gather(1, chosen[:, None]).squeeze(1)
+    return chosen.tolist(), lp.tolist(), values.tolist()
+
+
+def _infer(jobs, nets: list[ZanNet], dims: list[int], device: torch.device, meter: dict | None = None) -> dict:
     """モデルごとにまとめて推論し、選んだ候補・その対数確率・価値を返す。"""
     chosen: dict[tuple[int, int], tuple] = {}
     by_net: dict[int, list[int]] = {}
@@ -106,18 +144,23 @@ def _infer(jobs, nets: list[ZanNet], dims: list[int], device: torch.device) -> d
         by_net.setdefault(t.seats[pid], []).append(j)
     with torch.no_grad():
         for net_id, idx in by_net.items():
+            start = time.perf_counter()
             batch = collate([jobs[j][2] for j in idx], dims, device)
+            _tick(meter, "collate", start, device)
+            start = time.perf_counter()
             logits, values = nets[net_id](batch)
-            logp = torch.log_softmax(logits, dim=-1)
-            for row, j in enumerate(idx):
+            _tick(meter, "forward", start, device)
+            start = time.perf_counter()
+            greedy = torch.tensor([jobs[j][0].greedy for j in idx], device=device)
+            cs, lps, vs = pick(logits, values, greedy)
+            for j, c, lp, v in zip(idx, cs, lps, vs):
                 t, pid, inp = jobs[j]
-                lp = logp[row, : inp["n_cands"]]
-                c = int(torch.argmax(lp).item()) if t.greedy else int(torch.multinomial(lp.exp(), 1).item())
-                chosen[(id(t), pid)] = (inp, c, float(lp[c].item()), values[row].tolist())
+                chosen[(id(t), pid)] = (inp, c, lp, v)
+            _tick(meter, "pick", start)
     return chosen
 
 
-def _act(t: Table, chosen: dict) -> None:
+def _act(t: Table, chosen: dict, meter: dict | None = None) -> None:
     """1つの卓に行動を渡し、局の区切りと終わりを記録する。"""
     actions = {}
     for pid in sorted(t.obs):
@@ -129,17 +172,25 @@ def _act(t: Table, chosen: dict) -> None:
             actions[pid] = auto
             t.pending.pop(pid, None)
             continue
+        if _forced(t, pid, legal):
+            actions[pid] = legal[0]
+            t.pending.pop(pid, None)
+            if meter is not None:
+                meter["forced"] = meter.get("forced", 0) + 1
+            continue
         inp, c, lp, v = chosen[(id(t), pid)]
         _, first, second = inp["candidates"][c]
         actions[pid] = first
         if second is not None:
             t.pending[pid] = second
-        if t.record and t.seats[pid] == 0:
+        if _recorded(t, pid):
             t.traces[pid].decisions.append(
                 Decision(inp, c, lp, (v[0], v[1]), inp["progress"], t.kyoku, _bonus(t.env)[pid])
             )
     if actions:
+        start = time.perf_counter()
         t.obs = t.env.step(actions)
+        _tick(meter, "step", start)
     if t.env.done():
         t.kyoku_end_bonus.append(_bonus(t.env))
         t.done = True
@@ -155,13 +206,21 @@ def _act(t: Table, chosen: dict) -> None:
         t.obs = t.env.get_observations()
 
 
-def play(tables: list[Table], nets: list[ZanNet], dims: list[int], device: torch.device, rng: random.Random) -> None:
-    """卓をすべて終わりまで進める。"""
+def play(
+    tables: list[Table],
+    nets: list[ZanNet],
+    dims: list[int],
+    device: torch.device,
+    rng: random.Random,
+    workers: int = 0,
+    meter: dict | None = None,
+) -> None:
+    """卓をすべて終わりまで進める。`workers` は、入力の計算を並列にする数（0 なら、使えるコアの全部）。"""
     while not all(t.done for t in tables):
-        chosen = _infer(_gather(tables), nets, dims, device)
+        chosen = _infer(_gather(tables, workers, meter), nets, dims, device, meter)
         for t in tables:
             if not t.done:
-                _act(t, chosen)
+                _act(t, chosen, meter)
 
 
 def returns(t: Table, pid: int, cfg) -> list[tuple]:

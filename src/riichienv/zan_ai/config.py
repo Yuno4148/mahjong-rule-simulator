@@ -19,6 +19,7 @@ class ZanConfig:
     game_mode: str = "3p-red-half"
     rule: str = "zan"
     n_envs: int = 32  # 同時に進める対局の数
+    workers: int = 0  # 入力の計算を並列にする数（0 なら、使えるコアの全部）
 
     # --- 報酬の尺度：価値の目標は、チップをこれで割った値 ---
     bonus_scale: float = 2.0  # 祝儀・飛び賞のチップ

@@ -809,6 +809,7 @@ def test_rollin_endval_and_aux_work_end_to_end(tmp_path):
         half=False,
         chunk_size=2,
         games_override=2,
+        keep_data_iters=1,
         endval_min_games=2,
         batch_size=16,
         eval_walls=1,

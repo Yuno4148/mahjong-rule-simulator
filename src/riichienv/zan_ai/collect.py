@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import random
 from collections.abc import Callable
@@ -781,14 +782,32 @@ def chunk_paths(out_dir: Path, chunk_idx: int) -> tuple[Path, Path]:
     return out_dir / f"{stem}.pt", out_dir / f"{stem}.done"
 
 
+def load_chunk_payload(data_path: Path) -> dict:
+    """塊のファイルを読み込む（軽量圧縮と旧無圧縮の両方に対応）。"""
+    with data_path.open("rb") as f:
+        magic = f.read(2)
+    if magic == b"\x1f\x8b":
+        with gzip.open(data_path, "rb") as f:
+            return torch.load(f, map_location="cpu", weights_only=False)
+    return torch.load(data_path, map_location="cpu", weights_only=False)
+
+
+def iter_chunk_paths(out_dir: Path) -> list[Path]:
+    """終わった印のある塊のファイル一覧を、番号の順で返す。"""
+    if not out_dir.exists():
+        return []
+    return [done_path.with_suffix(".pt") for done_path in sorted(out_dir.glob("chunk_*.done"))]
+
+
 def save_chunk(
     out_dir: Path, chunk_idx: int, records: list[dict], stats: dict, end_states: list[dict] | None = None
 ) -> Path:
-    """塊のデータを一時ファイルに書いてから名前を替え、最後に終わった印を書く（設計書 6.2）。"""
+    """塊のデータを軽量圧縮で一時ファイルに書いてから名前を替え、最後に終わった印を書く（設計書 6.2）。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     data_path, done_path = chunk_paths(out_dir, chunk_idx)
     tmp = data_path.with_suffix(".pt.tmp")
-    torch.save({"records": records, "stats": stats, "end_states": end_states or []}, tmp)
+    with gzip.open(tmp, "wb", compresslevel=1) as f:
+        torch.save({"records": records, "stats": stats, "end_states": end_states or []}, f)
     tmp.replace(data_path)
     done_tmp = done_path.with_suffix(".done.tmp")
     done_tmp.write_text("ok\n", encoding="utf-8")
@@ -799,11 +818,8 @@ def save_chunk(
 def load_chunks(out_dir: Path) -> list[dict]:
     """終わった印のある塊のデータを、番号の順に全て読み込む。"""
     records: list[dict] = []
-    if not out_dir.exists():
-        return records
-    for done_path in sorted(out_dir.glob("chunk_*.done")):
-        data_path = done_path.with_suffix(".pt")
-        payload = torch.load(data_path, map_location="cpu", weights_only=False)
+    for data_path in iter_chunk_paths(out_dir):
+        payload = load_chunk_payload(data_path)
         records.extend(payload["records"])
     return records
 
@@ -811,11 +827,8 @@ def load_chunks(out_dir: Path) -> list[dict]:
 def load_chunk_end_states(out_dir: Path) -> list[dict]:
     """終わった印のある塊の本線の局終了記録を、番号の順に全て読み込む。"""
     states: list[dict] = []
-    if not out_dir.exists():
-        return states
-    for done_path in sorted(out_dir.glob("chunk_*.done")):
-        data_path = done_path.with_suffix(".pt")
-        payload = torch.load(data_path, map_location="cpu", weights_only=False)
+    for data_path in iter_chunk_paths(out_dir):
+        payload = load_chunk_payload(data_path)
         states.extend(payload.get("end_states", []))
     return states
 
@@ -846,7 +859,7 @@ def collect_chunks(
     for chunk_idx in range(n_chunks):
         data_path, done_path = chunk_paths(out_dir, chunk_idx)
         if done_path.exists() and data_path.exists():
-            payload = torch.load(data_path, map_location="cpu", weights_only=False)
+            payload = load_chunk_payload(data_path)
             total_records += len(payload["records"])
             total_rollouts += payload.get("stats", {}).get("rollouts", 0)
             skipped += 1

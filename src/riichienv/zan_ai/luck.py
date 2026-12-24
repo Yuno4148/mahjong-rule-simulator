@@ -92,80 +92,107 @@ def _clip_luck(x: np.ndarray) -> np.ndarray:
     return out
 
 
-def _fit_ridge(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
-    """最小二乗（縮めの強さ `RIDGE`）で係数ベクトルを求める。"""
-    d = xs.shape[1]
-    xtx = xs.T @ xs + RIDGE * np.eye(d, dtype=np.float64)
-    xty = xs.T @ ys
-    return np.linalg.solve(xtx, xty)
+def _solve_ridge(xtx: np.ndarray, xty: np.ndarray) -> np.ndarray:
+    """正規方程式（縮めの強さ `RIDGE`）から係数ベクトルを求める。"""
+    d = xtx.shape[0]
+    return np.linalg.solve(xtx + RIDGE * np.eye(d, dtype=np.float64), xty)
 
 
-def _centered_pairs(recs: list[dict]) -> tuple[np.ndarray, np.ndarray]:
-    """データ1件ごとに測った候補の平均を引いた `(X_centered, y_centered)` を縦に積んで返す。"""
-    xs_list, ys_list = [], []
-    for r in recs:
-        luck = r.get("luck")
-        if not luck:
-            continue
-        idx = [i for i, m in enumerate(r["measured"]) if m]
-        if len(idx) < 2:
-            continue
-        x = _clip_luck(np.array([luck[i] for i in idx], dtype=np.float64))
-        y = np.array([r["values"][i] for i in idx], dtype=np.float64)
-        xs_list.append(x - x.mean(axis=0, keepdims=True))
-        ys_list.append(y - y.mean())
-    if not xs_list:
-        return np.zeros((0, LUCK_DIM), dtype=np.float64), np.zeros((0,), dtype=np.float64)
-    return np.concatenate(xs_list, axis=0), np.concatenate(ys_list, axis=0)
+class LuckModel:
+    """偶数・奇数半荘ごとの交差リッジ係数。塊ごとにストリーム適用できる。"""
+
+    def __init__(self, global_w: list[np.ndarray | None], kind_w: list[dict[str, np.ndarray]]):
+        self.global_w = global_w
+        self.kind_w = kind_w
+
+    def adjust_records(self, records: list[dict]) -> tuple[list[dict], float, float]:
+        """レコード群から運の分を引き、`(調整後レコード, 調整前の分散和, 調整後の分散和)` を返す。"""
+        adjusted: list[dict] = []
+        var_before = 0.0
+        var_after = 0.0
+        for r in records:
+            other = 1 - (r["game_id"] % 2)
+            w = self.kind_w[other].get(r["kind"], self.global_w[other])
+            luck = r.get("luck")
+            if w is None or not luck:
+                adjusted.append(r)
+                continue
+            idx = [i for i, m in enumerate(r["measured"]) if m]
+            if len(idx) < 2:
+                adjusted.append(r)
+                continue
+            x = _clip_luck(np.array([luck[i] for i in idx], dtype=np.float64))
+            y = np.array([r["values"][i] for i in idx], dtype=np.float64)
+            xc = x - x.mean(axis=0, keepdims=True)
+            yc = y - y.mean()
+            adj = yc - xc @ w
+            var_before += float((yc**2).sum())
+            var_after += float((adj**2).sum())
+            new_vals = list(r["values"])
+            for pos, cand_i in enumerate(idx):
+                new_vals[cand_i] = float(y[pos] - (x[pos] @ w))
+            adjusted.append({**r, "values": new_vals})
+        return adjusted, var_before, var_after
+
+
+class LuckAccumulator:
+    """全塊をメモリに溜めず、塊ごとに正規方程式の和だけを集めて `LuckModel` を作る。"""
+
+    def __init__(self) -> None:
+        self.g_xtx = [np.zeros((LUCK_DIM, LUCK_DIM), dtype=np.float64) for _ in (0, 1)]
+        self.g_xty = [np.zeros((LUCK_DIM,), dtype=np.float64) for _ in (0, 1)]
+        self.g_n = [0, 0]
+        self.k_xtx: list[dict[str, np.ndarray]] = [{}, {}]
+        self.k_xty: list[dict[str, np.ndarray]] = [{}, {}]
+        self.k_n: list[dict[str, int]] = [{}, {}]
+
+    def add_records(self, records: list[dict]) -> None:
+        for r in records:
+            luck = r.get("luck")
+            if not luck:
+                continue
+            idx = [i for i, m in enumerate(r["measured"]) if m]
+            if len(idx) < 2:
+                continue
+            h = r["game_id"] % 2
+            kind = r["kind"]
+            x = _clip_luck(np.array([luck[i] for i in idx], dtype=np.float64))
+            y = np.array([r["values"][i] for i in idx], dtype=np.float64)
+            xc = x - x.mean(axis=0, keepdims=True)
+            yc = y - y.mean()
+            xtx = xc.T @ xc
+            xty = xc.T @ yc
+            n = len(yc)
+            self.g_xtx[h] += xtx
+            self.g_xty[h] += xty
+            self.g_n[h] += n
+            if kind not in self.k_xtx[h]:
+                self.k_xtx[h][kind] = xtx.copy()
+                self.k_xty[h][kind] = xty.copy()
+                self.k_n[h][kind] = n
+            else:
+                self.k_xtx[h][kind] += xtx
+                self.k_xty[h][kind] += xty
+                self.k_n[h][kind] += n
+
+    def fit(self) -> LuckModel:
+        min_rows = MIN_SAMPLES_PER_FEATURE * LUCK_DIM
+        global_w: list[np.ndarray | None] = [None, None]
+        kind_w: list[dict[str, np.ndarray]] = [{}, {}]
+        for h in (0, 1):
+            if self.g_n[h] >= min_rows:
+                global_w[h] = _solve_ridge(self.g_xtx[h], self.g_xty[h])
+            for kind, n in self.k_n[h].items():
+                if n >= min_rows:
+                    kind_w[h][kind] = _solve_ridge(self.k_xtx[h][kind], self.k_xty[h][kind])
+        return LuckModel(global_w, kind_w)
 
 
 def apply_luck_adjustment(records: list[dict]) -> tuple[list[dict], float]:
     """全レコードに対し、偶数・奇数半荘の交差最小二乗で運の分を引いた実測値と効き目 R を返す（設計書 5.7）。"""
-    min_rows = MIN_SAMPLES_PER_FEATURE * LUCK_DIM
-    halves = [
-        [r for r in records if r["game_id"] % 2 == 0],
-        [r for r in records if r["game_id"] % 2 == 1],
-    ]
-    # 各半組（偶数・奇数）について、全体係数と種類別係数を求める。
-    global_w: list[np.ndarray | None] = [None, None]
-    kind_w: list[dict[str, np.ndarray]] = [{}, {}]
-    for h in (0, 1):
-        gx, gy = _centered_pairs(halves[h])
-        if len(gy) >= min_rows:
-            global_w[h] = _fit_ridge(gx, gy)
-        by_kind: dict[str, list[dict]] = {}
-        for r in halves[h]:
-            by_kind.setdefault(r["kind"], []).append(r)
-        for kind, k_recs in by_kind.items():
-            kx, ky = _centered_pairs(k_recs)
-            if len(ky) >= min_rows:
-                kind_w[h][kind] = _fit_ridge(kx, ky)
-
-    adjusted: list[dict] = []
-    var_before = 0.0
-    var_after = 0.0
-    for r in records:
-        other = 1 - (r["game_id"] % 2)
-        w = kind_w[other].get(r["kind"], global_w[other])
-        luck = r.get("luck")
-        if w is None or not luck:
-            adjusted.append(r)
-            continue
-        idx = [i for i, m in enumerate(r["measured"]) if m]
-        if len(idx) < 2:
-            adjusted.append(r)
-            continue
-        x = _clip_luck(np.array([luck[i] for i in idx], dtype=np.float64))
-        y = np.array([r["values"][i] for i in idx], dtype=np.float64)
-        xc = x - x.mean(axis=0, keepdims=True)
-        yc = y - y.mean()
-        adj = yc - xc @ w
-        var_before += float((yc**2).sum())
-        var_after += float((adj**2).sum())
-        new_vals = list(r["values"])
-        for pos, cand_i in enumerate(idx):
-            new_vals[cand_i] = float(y[pos] - (x[pos] @ w))
-        adjusted.append({**r, "values": new_vals})
-
+    acc = LuckAccumulator()
+    acc.add_records(records)
+    model = acc.fit()
+    adjusted, var_before, var_after = model.adjust_records(records)
     eff_r = max(0.0, 1.0 - var_after / var_before) if var_before > 1e-12 else 0.0
     return adjusted, eff_r

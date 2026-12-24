@@ -8,6 +8,7 @@ cd "$MJ_REPO"
 python -m riichienv.zan_ai.iterate \
   --run "$MJ_BASE/runs/zan2" \
   --iterations 1000 \
+  --keep_data_iters 0 \
   2>&1 | tee -a "$MJ_BASE/status/zan_zan2.log"
 CODE="${PIPESTATUS[0]}"
 echo "学習の終了コード：$CODE"

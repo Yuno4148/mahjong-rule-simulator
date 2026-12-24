@@ -14,9 +14,12 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import gc
 import json
 import math
 import shutil
+import sys
 import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -51,7 +54,7 @@ class IterConfig:
     random_rate: float = collect.DEFAULT_RANDOM_RATE
     chunk_size: int = 256
     games_override: int = 0  # 0 なら設計書 5.2 の表の半荘数。試験用に上書きしたいときだけ正の数
-    keep_data_iters: int = 2
+    keep_data_iters: int = 0
 
     # --- 学習（設計書 5.8） ---
     batch_size: int = 4096
@@ -124,6 +127,197 @@ def _prepare_minibatch(
     return batch, measured, vals, lams
 
 
+def _release_ram() -> None:
+    """使い終わった Python/CUDA/OS ヒープのメモリを明示的に解放する。"""
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if sys.platform == "linux":
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except OSError:
+            pass
+
+
+def _truncate_and_remove_file(path: Path) -> None:
+    """巨大ファイルがドライブのゴミ箱やキャッシュに残らないよう、0 バイトに空にしてから消す。"""
+    if not path.exists():
+        return
+    try:
+        if path.is_file() and path.stat().st_size > 0:
+            with path.open("wb"):
+                pass
+    except OSError:
+        pass
+    path.unlink(missing_ok=True)
+
+
+def _truncate_and_remove_dir(path: Path) -> None:
+    """ディレクトリ内の全ファイルを 0 バイトにしてから削除する。"""
+    if not path.exists():
+        return
+    for item in path.rglob("*"):
+        if item.is_file():
+            _truncate_and_remove_file(item)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _train_step(
+    net: ZanValueNet,
+    frozen: ZanValueNet,
+    opt: torch.optim.Optimizer,
+    mb: list[dict],
+    dims: list[int],
+    device: torch.device,
+    k: float,
+    lr: float,
+    micro: int,
+    max_grad_norm: float,
+) -> float:
+    for group in opt.param_groups:
+        group["lr"] = lr
+    opt.zero_grad()
+    step_loss = 0.0
+    n_mb = len(mb)
+    for m_start in range(0, n_mb, micro):
+        sub = mb[m_start : m_start + micro]
+        batch, measured, vals, lams = _prepare_minibatch(sub, dims, device)
+        with torch.no_grad():
+            teach = fit.teaching(frozen(batch), vals, k)
+        s, opp_pred, outcome_pred = net.forward_with_aux(batch, measured)
+        main_l = fit.loss(s, teach, measured, lams, k, batch["cand_kind"])
+        aux_l = aux_head.aux_loss(opp_pred, outcome_pred, sub, measured, batch["cand_kind"], device)
+        val = (main_l + k * aux_l) * (len(sub) / n_mb)
+        val.backward()
+        step_loss += float(val.item())
+    torch.nn.utils.clip_grad_norm_(net.parameters(), max_grad_norm)
+    opt.step()
+    return step_loss
+
+
+def _eval_val_chunk(
+    net: ZanValueNet,
+    frozen: ZanValueNet,
+    val_recs: list[dict],
+    dims: list[int],
+    device: torch.device,
+    k: float,
+    micro: int,
+) -> tuple[float, int]:
+    v_sum = 0.0
+    v_count = 0
+    was_training = net.training
+    net.eval()
+    with torch.no_grad():
+        for start in range(0, len(val_recs), micro):
+            sub = val_recs[start : start + micro]
+            batch, measured, vals, lams = _prepare_minibatch(sub, dims, device)
+            teach = fit.teaching(frozen(batch), vals, k)
+            s = net(batch, measured)
+            v_sum += float(fit.loss(s, teach, measured, lams, k, batch["cand_kind"]).item()) * len(sub)
+            v_count += len(sub)
+    if was_training:
+        net.train()
+    return v_sum, v_count
+
+
+def _fit_luck_from_dir(chunk_paths: list[Path]) -> tuple[luck.LuckModel, int, int]:
+    acc = luck.LuckAccumulator()
+    n_train = 0
+    n_val = 0
+    for path in chunk_paths:
+        recs = collect.load_chunk_payload(path)["records"]
+        acc.add_records(recs)
+        for r in recs:
+            if r["is_val"]:
+                n_val += 1
+            else:
+                n_train += 1
+        del recs
+    model = acc.fit()
+    del acc
+    _release_ram()
+    return model, n_train, n_val
+
+
+def train_one_iteration_from_dir(
+    net: ZanValueNet,
+    data_dir: Path,
+    dims: list[int],
+    device: torch.device,
+    iteration: int,
+    cfg: IterConfig,
+    r_prev: float = 0.0,
+) -> dict:
+    """塊を1つずつ読みながら学習し、1反復分のメモリ消費を一定に抑える。"""
+    k = fit.gain(iteration, r_prev)
+    chunk_paths = collect.iter_chunk_paths(data_dir)
+    luck_model, n_train, n_val = _fit_luck_from_dir(chunk_paths)
+    if n_train == 0:
+        return {
+            "k": k,
+            "luck_r": 0.0,
+            "steps": 0,
+            "train_records": 0,
+            "val_records": n_val,
+            "train_loss": 0.0,
+            "val_loss": None,
+        }
+
+    frozen = ZanValueNet(dims, cfg.width, cfg.layers, cfg.heads, cfg.ff).to(device)
+    frozen.load_state_dict(net.state_dict())
+    frozen.eval()
+    opt = torch.optim.Adam(net.parameters(), lr=cfg.lr_peak, weight_decay=0.0)
+    rng = np.random.default_rng(cfg.seed + iteration)
+    total_steps = min(cfg.max_steps, math.ceil(n_train / cfg.batch_size))
+    micro = max(1, min(cfg.batch_size, cfg.micro_batch))
+
+    net.train()
+    step, loss_sum, v_sum, v_count, var_before, var_after = 0, 0.0, 0.0, 0, 0.0, 0.0
+    buf: list[dict] = []
+
+    for c_idx in rng.permutation(len(chunk_paths)):
+        recs = collect.load_chunk_payload(chunk_paths[int(c_idx)])["records"]
+        adj, vb, va = luck_model.adjust_records(recs)
+        var_before += vb
+        var_after += va
+        c_val = [r for r in adj if r["is_val"]]
+        c_train = [r for r in adj if not r["is_val"]]
+        del recs, adj
+        if c_val:
+            vs, vc = _eval_val_chunk(net, frozen, c_val, dims, device, k, micro)
+            v_sum += vs
+            v_count += vc
+        if c_train:
+            order = rng.permutation(len(c_train))
+            buf.extend(c_train[int(i)] for i in order)
+        del c_val, c_train
+        while len(buf) >= cfg.batch_size and step < total_steps:
+            mb, buf = buf[: cfg.batch_size], buf[cfg.batch_size :]
+            lr = lr_at(step, total_steps, k, cfg.lr_peak, cfg.lr_min, cfg.warmup_share)
+            loss_sum += _train_step(net, frozen, opt, mb, dims, device, k, lr, micro, cfg.max_grad_norm)
+            step += 1
+
+    if buf and step < total_steps:
+        lr = lr_at(step, total_steps, k, cfg.lr_peak, cfg.lr_min, cfg.warmup_share)
+        loss_sum += _train_step(net, frozen, opt, buf, dims, device, k, lr, micro, cfg.max_grad_norm)
+        step += 1
+    buf.clear()
+    del frozen, opt
+    _release_ram()
+
+    eff_r = max(0.0, 1.0 - var_after / var_before) if var_before > 1e-12 else 0.0
+    return {
+        "k": k,
+        "luck_r": eff_r,
+        "steps": step,
+        "train_records": n_train,
+        "val_records": n_val,
+        "train_loss": loss_sum / max(1, step),
+        "val_loss": v_sum / v_count if v_count > 0 else None,
+    }
+
+
 def train_one_iteration(
     net: ZanValueNet,
     records: list[dict],
@@ -157,48 +351,19 @@ def train_one_iteration(
     rng = np.random.default_rng(cfg.seed + iteration)
     order = rng.permutation(len(train_recs))
     total_steps = min(cfg.max_steps, math.ceil(len(train_recs) / cfg.batch_size))
+    micro = max(1, min(cfg.batch_size, cfg.micro_batch))
 
     net.train()
-    micro = max(1, min(cfg.batch_size, cfg.micro_batch))
     loss_sum = 0.0
     for step in range(total_steps):
         lr = lr_at(step, total_steps, k, cfg.lr_peak, cfg.lr_min, cfg.warmup_share)
-        for group in opt.param_groups:
-            group["lr"] = lr
         start = step * cfg.batch_size
-        mb_idx = order[start : start + cfg.batch_size]
-        mb = [train_recs[int(i)] for i in mb_idx]
-        opt.zero_grad()
-        step_loss = 0.0
-        n_mb = len(mb)
-        for m_start in range(0, n_mb, micro):
-            sub = mb[m_start : m_start + micro]
-            batch, measured, vals, lams = _prepare_minibatch(sub, dims, device)
-            with torch.no_grad():
-                teach = fit.teaching(frozen(batch), vals, k)
-            s, opp_pred, outcome_pred = net.forward_with_aux(batch, measured)
-            main_l = fit.loss(s, teach, measured, lams, k, batch["cand_kind"])
-            aux_l = aux_head.aux_loss(opp_pred, outcome_pred, sub, measured, batch["cand_kind"], device)
-            val = (main_l + k * aux_l) * (len(sub) / n_mb)
-            val.backward()
-            step_loss += float(val.item())
-        torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.max_grad_norm)
-        opt.step()
-        loss_sum += step_loss
+        mb = [train_recs[int(i)] for i in order[start : start + cfg.batch_size]]
+        loss_sum += _train_step(net, frozen, opt, mb, dims, device, k, lr, micro, cfg.max_grad_norm)
 
     val_loss = None
     if val_recs:
-        net.eval()
-        v_sum = 0.0
-        v_count = 0
-        with torch.no_grad():
-            for start in range(0, len(val_recs), micro):
-                sub = val_recs[start : start + micro]
-                batch, measured, vals, lams = _prepare_minibatch(sub, dims, device)
-                teach = fit.teaching(frozen(batch), vals, k)
-                s = net(batch, measured)
-                v_sum += float(fit.loss(s, teach, measured, lams, k, batch["cand_kind"]).item()) * len(sub)
-                v_count += len(sub)
+        v_sum, v_count = _eval_val_chunk(net, frozen, val_recs, dims, device, k, micro)
         val_loss = v_sum / max(1, v_count)
 
     return {
@@ -346,6 +511,8 @@ class IterRunner:
             tmp = v1.with_suffix(".pt.tmp")
             torch.save(net.state_dict(), tmp)
             tmp.replace(v1)
+        # 起動時に、学習まで完了済みの過去反復の収集データを即座に掃除する。
+        self._cleanup_completed_data()
 
     def _new_net(self) -> ZanValueNet:
         c = self.cfg
@@ -370,9 +537,19 @@ class IterRunner:
     def _cleanup_old_data(self, current_iter: int) -> None:
         cutoff = current_iter - self.cfg.keep_data_iters
         for t in range(1, cutoff + 1):
-            data_dir = self.run / f"iter_{t:06d}" / "data"
-            if data_dir.exists():
-                shutil.rmtree(data_dir)
+            t_dir = self.run / f"iter_{t:06d}"
+            data_dir = t_dir / "data"
+            if data_dir.exists() and (t_dir / "stage3_train.done").exists():
+                _truncate_and_remove_dir(data_dir)
+
+    def _cleanup_completed_data(self) -> None:
+        done_iters = [
+            int(p.name.split("_")[1])
+            for p in self.run.glob("iter_*")
+            if p.is_dir() and (p / "stage3_train.done").exists()
+        ]
+        if done_iters:
+            self._cleanup_old_data(max(done_iters))
 
     def _run_stage4(self, iteration: int, t_dir: Path, log_row: dict, times: dict[str, float]) -> None:
         s4 = t_dir / "stage4_eval.done"
@@ -399,7 +576,9 @@ class IterRunner:
         _append_jsonl(self.run / "eval.jsonl", ev)
         _append_jsonl(self.run / "log.jsonl", log_row)
         _write_done(s4)
+        _truncate_and_remove_file(t_dir / "trained.pt")
         self._cleanup_old_data(iteration)
+        _release_ram()
 
     def _load_past_end_states(self, up_to_iter: int) -> list[tuple[int, list[dict]]]:
         out: list[tuple[int, list[dict]]] = []
@@ -496,8 +675,8 @@ class IterRunner:
             a = time.perf_counter()
             net = self.load_version(iteration)
             r_prev = self._prev_luck_r(iteration, bool(ev_info.get("switched_from_initial")))
-            t_stats = train_one_iteration(
-                net, collect.load_chunks(data_dir), self.dims, self.device, iteration, self.cfg, r_prev=r_prev
+            t_stats = train_one_iteration_from_dir(
+                net, data_dir, self.dims, self.device, iteration, self.cfg, r_prev=r_prev
             )
             tmp = trained_path.with_suffix(".pt.tmp")
             torch.save(net.state_dict(), tmp)
@@ -505,6 +684,9 @@ class IterRunner:
             times["stage3_s"] = round(time.perf_counter() - a, 2)
             _write_done(s3_meta, json.dumps(t_stats, ensure_ascii=False))
             _write_done(s3)
+            del net
+            self._cleanup_old_data(iteration)
+            _release_ram()
         else:
             t_stats = json.loads(s3_meta.read_text(encoding="utf-8"))
 

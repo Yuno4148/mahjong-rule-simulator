@@ -13,8 +13,9 @@ on:
     paths:
       - "src/riichienv/zan_ai/progress.html"
       - ".github/workflows/progress-pages.yml"
+      - ".github/scripts/build_progress_page.py"
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:

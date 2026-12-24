@@ -1,0 +1,46 @@
+name: progress-pages
+
+# 学習状況確認用画面（正本: src/riichienv/zan_ai/progress.html）を
+# GitHub Pages で公開する。正本のデータ取得部分（Claude MCP 経由の
+# Google ドライブ読み取り）だけを、リンク閲覧可の eval.jsonl を
+# ブラウザから直接 fetch する形に差し替えて生成する。
+# 画面のレイアウト・計算は正本のまま。eval.jsonl はページが
+# 5 分おきに読み直すため、数字は常に最新になる。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/riichienv/zan_ai/progress.html"
+      - ".github/workflows/progress-pages.yml"
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: progress-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build page from progress.html
+        run: python3 .github/scripts/build_progress_page.py
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

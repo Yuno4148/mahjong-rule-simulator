@@ -55,6 +55,7 @@ class IterConfig:
 
     # --- 学習（設計書 5.8） ---
     batch_size: int = 4096
+    micro_batch: int = 512
     max_steps: int = 2000
     lr_peak: float = 0.0012
     lr_min: float = 0.00006
@@ -158,6 +159,7 @@ def train_one_iteration(
     total_steps = min(cfg.max_steps, math.ceil(len(train_recs) / cfg.batch_size))
 
     net.train()
+    micro = max(1, min(cfg.batch_size, cfg.micro_batch))
     loss_sum = 0.0
     for step in range(total_steps):
         lr = lr_at(step, total_steps, k, cfg.lr_peak, cfg.lr_min, cfg.warmup_share)
@@ -166,34 +168,38 @@ def train_one_iteration(
         start = step * cfg.batch_size
         mb_idx = order[start : start + cfg.batch_size]
         mb = [train_recs[int(i)] for i in mb_idx]
-        batch, measured, vals, lams = _prepare_minibatch(mb, dims, device)
-        with torch.no_grad():
-            s_frozen = frozen(batch)
-            teach = fit.teaching(s_frozen, vals, k)
-        s, opp_pred, outcome_pred = net.forward_with_aux(batch, measured)
-        main_l = fit.loss(s, teach, measured, lams, k, batch["cand_kind"])
-        aux_l = aux_head.aux_loss(opp_pred, outcome_pred, mb, measured, batch["cand_kind"], device)
-        val = main_l + k * aux_l
         opt.zero_grad()
-        val.backward()
+        step_loss = 0.0
+        n_mb = len(mb)
+        for m_start in range(0, n_mb, micro):
+            sub = mb[m_start : m_start + micro]
+            batch, measured, vals, lams = _prepare_minibatch(sub, dims, device)
+            with torch.no_grad():
+                teach = fit.teaching(frozen(batch), vals, k)
+            s, opp_pred, outcome_pred = net.forward_with_aux(batch, measured)
+            main_l = fit.loss(s, teach, measured, lams, k, batch["cand_kind"])
+            aux_l = aux_head.aux_loss(opp_pred, outcome_pred, sub, measured, batch["cand_kind"], device)
+            val = (main_l + k * aux_l) * (len(sub) / n_mb)
+            val.backward()
+            step_loss += float(val.item())
         torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.max_grad_norm)
         opt.step()
-        loss_sum += float(val.item())
+        loss_sum += step_loss
 
     val_loss = None
     if val_recs:
         net.eval()
         v_sum = 0.0
-        v_batches = 0
+        v_count = 0
         with torch.no_grad():
-            for start in range(0, len(val_recs), cfg.batch_size):
-                mb = val_recs[start : start + cfg.batch_size]
-                batch, measured, vals, lams = _prepare_minibatch(mb, dims, device)
+            for start in range(0, len(val_recs), micro):
+                sub = val_recs[start : start + micro]
+                batch, measured, vals, lams = _prepare_minibatch(sub, dims, device)
                 teach = fit.teaching(frozen(batch), vals, k)
                 s = net(batch, measured)
-                v_sum += float(fit.loss(s, teach, measured, lams, k, batch["cand_kind"]).item())
-                v_batches += 1
-        val_loss = v_sum / max(1, v_batches)
+                v_sum += float(fit.loss(s, teach, measured, lams, k, batch["cand_kind"]).item()) * len(sub)
+                v_count += len(sub)
+        val_loss = v_sum / max(1, v_count)
 
     return {
         "k": k,

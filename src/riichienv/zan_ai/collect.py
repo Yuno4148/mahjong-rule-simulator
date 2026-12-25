@@ -34,7 +34,7 @@ SAMPLE_RATES: dict[str, float] = {
     "discard_late": 0.0312,
     "discard_attacked": 0.104,
     "riichi": 0.104,
-    "call": 0.104,
+    "call": 0.20,
     "kan": 0.104,
     "kita": 0.104,
     "win": 0.104,
@@ -50,7 +50,7 @@ ROLLIN_RATES: dict[str, float] = {
     "discard_late": 0.002,
     "discard_attacked": 0.03,
     "riichi": 0.03,
-    "call": 0.03,
+    "call": 0.10,
     "kan": 0.03,
     "kita": 0.03,
     "win": 0.03,
@@ -204,7 +204,8 @@ def select_candidates(
         add(best_of((zm.PON,)))
         add(best_of((zm.PASS,)))
     if any(k in (zm.RIICHI, zm.OPEN_RIICHI) for k in kinds):
-        add(best_of((zm.RIICHI, zm.OPEN_RIICHI)))
+        add(best_of((zm.RIICHI,)))
+        add(best_of((zm.OPEN_RIICHI,)))
         add(best_of((zm.DISCARD,)))
     if any(k in (zm.ANKAN, zm.KAKAN, zm.DAIMINKAN) for k in kinds):
         add(best_of((zm.ANKAN, zm.KAKAN, zm.DAIMINKAN)))
@@ -243,9 +244,13 @@ def pick_rollin_candidate(
     scores: list[float],
     tie: list[int],
     rng: random.Random,
+    played: int | None = None,
 ) -> int:
-    """手を替える候補を、比べる候補の中から数の順位に応じた重みで1つ引く（設計書 5.6）。"""
-    ordered = sorted(compare, key=lambda i: (-scores[i], tie[i]))
+    """手を替える候補を、実際に打った候補以外から数の順位に応じた重みで1つ引く（設計書 5.6）。"""
+    cands = [i for i in compare if i != played]
+    if not cands:
+        return played if played is not None else compare[0]
+    ordered = sorted(cands, key=lambda i: (-scores[i], tie[i]))
     n = len(ordered)
     geom = [0.5**r for r in range(n)]
     g_sum = sum(geom)
@@ -551,6 +556,7 @@ def _maybe_spawn_rollin(
         scores,
         tie,
         random.Random(_hash_u64("rollin_pick", train_seed, iteration, b.game_id, d_no)),
+        played=played,
     )
     if alt_c == played:
         return None

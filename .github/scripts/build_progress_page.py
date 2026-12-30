@@ -2,8 +2,9 @@
 
 データ取得部分（Claude MCP 経由の Google ドライブ読み取り）だけを、
 同一オリジンの eval.jsonl を fetch する形に差し替える。
-eval.jsonl 自体は生成時にリンク閲覧可の Google ドライブから取得して
-_site に同梱する（ブラウザから Drive への直接 fetch は CORS で読めないため）。
+eval.jsonl 自体は生成時に、このリポジトリの progress-data ブランチから取得して
+_site に同梱する。そこへ送るのは、学習を回している端末の
+src/riichienv/zan_ai/progress_upload.py（学習とは別のプロセス）。
 画面のレイアウト・計算は正本のまま。
 """
 import pathlib
@@ -11,12 +12,7 @@ import re
 import sys
 import urllib.request
 
-EVAL_FILE_ID = "1gPXH3YavMKMI-Vpm7cBcNurU1hhzCWOU"
-EVAL_URL = (
-    "https://drive.usercontent.google.com/download?id="
-    + EVAL_FILE_ID
-    + "&export=download"
-)
+EVAL_URL = "https://raw.githubusercontent.com/Yuno4148/mahjong-rule-simulator/progress-data/eval.jsonl"
 
 REPLACEMENT = """async function read() {
   try {
